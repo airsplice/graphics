@@ -6,6 +6,7 @@ mod data;
 mod design;
 mod inspector;
 mod playout;
+mod samples;
 mod settings;
 mod status_bar;
 mod title_bar;
@@ -44,7 +45,7 @@ impl Studio {
     }
 
     /// A picture fitted in its box, over a checkerboard where it is clear.
-    fn picture(image: Option<std::sync::Arc<gpui::RenderImage>>, id: &'static str) -> gpui::Stateful<gpui::Div> {
+    fn picture(image: Option<std::sync::Arc<gpui::RenderImage>>, id: impl Into<ElementId>) -> gpui::Stateful<gpui::Div> {
         div().id(id).relative().size_full().bg(rgb(0x1b1e24)).child(checker()).children(image.map(|i| img(i).absolute().inset_0().size_full().object_fit(ObjectFit::Fill)))
     }
 }
@@ -90,6 +91,7 @@ impl Render for Studio {
             View::Data => self.render_data(cx),
         };
         let settings = self.render_settings(window, cx);
+        let samples = self.render_samples(window, cx);
         div()
             .id("root")
             .key_context(context)
@@ -113,6 +115,9 @@ impl Render for Studio {
             .on_action(cx.listener(Self::open_project))
             .on_action(cx.listener(Self::save_project))
             .on_action(cx.listener(Self::save_project_as))
+            .on_action(cx.listener(Self::undo))
+            .on_action(cx.listener(Self::redo))
+            .on_action(cx.listener(Self::open_samples))
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
                 this.commit_editing(cx);
                 this.settings_open = !this.settings_open;
@@ -142,5 +147,6 @@ impl Render for Studio {
             .child(div().flex_1().min_h_0().flex().child(center))
             .child(self.render_status_bar())
             .children(settings)
+            .children(samples)
     }
 }

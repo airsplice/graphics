@@ -38,6 +38,13 @@ docker run --rm -v "$PWD/airsplice-player:/work/airsplice-player" \
 
 A change to airsplice-player's crates also needs that repository's gates.
 
+Each sample set in each theme, drawn as a contact sheet over a
+checkerboard, to look at (a set and a theme to draw only those):
+
+```sh
+cargo run --release --example samples -- <folder> [set] [theme]
+```
+
 The renderer's timings at 1920×1080:
 
 ```sh

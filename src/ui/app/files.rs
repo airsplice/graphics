@@ -5,10 +5,23 @@ use std::path::Path;
 
 use gpui::{PathPromptOptions, PromptLevel};
 
+use crate::graphic::samples::{self, Set};
+use crate::graphic::theme::THEMES;
 use crate::graphic::{Feed, Project};
 use crate::project;
 
 use super::*;
+
+/// The samples chooser: the set and theme chosen, and their templates
+/// drawn small.
+pub struct Samples {
+    pub set: Set,
+    /// Into `THEMES`.
+    pub theme: usize,
+    pub previews: Vec<std::sync::Arc<gpui::RenderImage>>,
+    /// What the previews show: set, theme and canvas.
+    drawn: Option<(Set, usize, u32, u32)>,
+}
 
 impl Studio {
     fn is_empty(&self) -> bool {
@@ -18,6 +31,7 @@ impl Studio {
     /// Put `project` in place, with nothing on air.
     fn load_project(&mut self, project: Project, file: Option<PathBuf>) {
         self.playout = Playout::default();
+        self.history = super::history::History::new(&project);
         self.project = project;
         self.doc.file = file;
         self.doc.dirty = false;
@@ -58,6 +72,113 @@ impl Studio {
 
     pub(in crate::ui) fn new_project(&mut self, _: &NewProject, window: &mut Window, cx: &mut Context<Self>) {
         self.replace_project(Project::default(), None, window, cx);
+    }
+
+    /// Open the samples chooser (or close it).
+    pub(in crate::ui) fn open_samples(&mut self, _: &OpenSamples, _: &mut Window, cx: &mut Context<Self>) {
+        self.commit_editing(cx);
+        self.settings_open = false;
+        self.samples = match self.samples.take() {
+            Some(_) => None,
+            None => Some(Samples { set: Set::Streamer, theme: 0, previews: Vec::new(), drawn: None }),
+        };
+        cx.notify();
+    }
+
+    pub(in crate::ui) fn close_samples(&mut self, cx: &mut Context<Self>) {
+        // The previews' images are let go of on the next tick.
+        if let Some(s) = self.samples.as_mut() {
+            s.drawn = None;
+        }
+        self.samples_closing = true;
+        cx.notify();
+    }
+
+    pub(in crate::ui) fn choose_sample(&mut self, set: Option<Set>, theme: Option<usize>, cx: &mut Context<Self>) {
+        if let Some(s) = self.samples.as_mut() {
+            s.set = set.unwrap_or(s.set);
+            s.theme = theme.unwrap_or(s.theme).min(THEMES.len() - 1);
+        }
+        cx.notify();
+    }
+
+    /// The chosen samples, made for this project's canvas.
+    fn chosen_samples(&self) -> Option<(Project, String)> {
+        let s = self.samples.as_ref()?;
+        let theme = &THEMES[s.theme];
+        Some((samples::sample(s.set, theme, self.project.width, self.project.height), format!("{} in {}", s.set.label(), theme.name)))
+    }
+
+    /// Open the chosen samples as a new, unsaved project.
+    pub(in crate::ui) fn open_chosen_samples(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((project, _)) = self.chosen_samples() else { return };
+        self.close_samples(cx);
+        self.replace_project(project, None, window, cx);
+    }
+
+    /// Add the chosen samples' templates and rundown to this project.
+    pub(in crate::ui) fn add_chosen_samples(&mut self, cx: &mut Context<Self>) {
+        let Some((samples, what)) = self.chosen_samples() else { return };
+        let mut ids = std::collections::BTreeMap::new();
+        for mut t in samples.templates {
+            let id = self.project.next_template_id();
+            ids.insert(t.id.clone(), id.clone());
+            t.id = id;
+            // Names stay unique: "Name strap 2".
+            let base = t.name.clone();
+            let mut n = 1;
+            while self.project.templates.iter().any(|o| o.name == t.name) {
+                n += 1;
+                t.name = format!("{base} {n}");
+            }
+            self.project.templates.push(t);
+        }
+        for mut item in samples.rundown {
+            item.id = self.project.next_item_id();
+            item.template = ids.get(&item.template).cloned().unwrap_or(item.template);
+            self.project.rundown.push(item);
+        }
+        self.close_samples(cx);
+        self.template = ids.values().next().cloned().or(self.template.take());
+        self.layer = None;
+        self.set_notice(format!("Added {what}"), false);
+        self.changed(cx);
+    }
+
+    /// Draw the chooser's previews when its choice changes; let go of them
+    /// when it closes. Whether anything was drawn.
+    pub(super) fn draw_sample_previews(&mut self, window: &mut Window) -> bool {
+        if self.samples_closing {
+            self.samples_closing = false;
+            if let Some(s) = self.samples.take() {
+                for old in s.previews {
+                    let _ = window.drop_image(old);
+                }
+            }
+            return true;
+        }
+        let Some(s) = self.samples.as_ref() else { return false };
+        let want = (s.set, s.theme, self.project.width, self.project.height);
+        if s.drawn == Some(want) {
+            return false;
+        }
+        let Some((project, _)) = self.chosen_samples() else { return false };
+        let local = Self::local_time();
+        let previews: Vec<_> = project
+            .templates
+            .iter()
+            .map(|t| {
+                let scene = Playout::still(&project, &t.id, None, &crate::graphic::text::NoData, local);
+                super::to_render_image(&self.renderer.render(&scene, project.width, project.height))
+            })
+            .collect();
+        if let Some(s) = self.samples.as_mut() {
+            for old in std::mem::replace(&mut s.previews, previews) {
+                let _ = window.drop_image(old);
+            }
+            s.drawn = Some(want);
+        }
+        true
     }
 
     pub(in crate::ui) fn open_project(&mut self, _: &OpenProject, window: &mut Window, cx: &mut Context<Self>) {

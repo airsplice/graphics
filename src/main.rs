@@ -1,6 +1,6 @@
 use gpui::{App, Application, Bounds, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions, point, prelude::*, px, size};
 
-use airsplice_graphics::ui::app::{self, NewProject, OpenProject, OpenSettings, Quit, SaveProject, SaveProjectAs, Studio};
+use airsplice_graphics::ui::app::{self, NewProject, OpenProject, OpenSamples, OpenSettings, Quit, Redo, SaveProject, SaveProjectAs, Studio, Undo};
 use airsplice_graphics::ui::icons::Assets;
 
 fn main() {
@@ -19,11 +19,13 @@ fn main() {
                 items: vec![
                     MenuItem::action("New Project", NewProject),
                     MenuItem::action("Open…", OpenProject),
+                    MenuItem::action("Samples…", OpenSamples),
                     MenuItem::separator(),
                     MenuItem::action("Save", SaveProject),
                     MenuItem::action("Save As…", SaveProjectAs),
                 ],
             },
+            Menu { name: "Edit".into(), items: vec![MenuItem::action("Undo", Undo), MenuItem::action("Redo", Redo)] },
         ]);
         let bounds = Bounds::centered(None, size(px(1440.), px(860.)), cx);
         cx.open_window(

@@ -190,6 +190,21 @@ fn valign_offset(valign: VAlign, h: f32, text_h: f32) -> i32 {
     }
 }
 
+/// The weight closest to `wanted` that `family` has on this computer, as
+/// CSS picks one: without it, a family lacking the exact weight (Georgia
+/// has no 500) is passed over for another family altogether. `wanted` as
+/// it is when the family is not installed.
+pub(super) fn nearest_weight(fonts: &FontSystem, family: &str, wanted: u16) -> u16 {
+    let wanted = wanted.clamp(100, 900);
+    fonts
+        .db()
+        .faces()
+        .filter(|f| f.families.iter().any(|(name, _)| name.eq_ignore_ascii_case(family)))
+        .map(|f| f.weight.0)
+        .min_by_key(|w| (w.abs_diff(wanted), *w))
+        .unwrap_or(wanted)
+}
+
 /// Shapes and lays out `text`: its glyphs placed from the box's top left,
 /// the widest line's advance and the total height.
 fn shape(fonts: &mut FontSystem, text: &str, style: &TextStyle, size: f32, width: Option<f32>) -> (Vec<Glyph>, f32, f32) {
@@ -198,9 +213,10 @@ fn shape(fonts: &mut FontSystem, text: &str, style: &TextStyle, size: f32, width
     buffer.set_size(width, None);
     let font = style.font.trim();
     let family = if font.is_empty() { Family::SansSerif } else { Family::Name(font) };
+    let weight = if font.is_empty() { style.weight.clamp(100, 900) } else { nearest_weight(fonts, font, style.weight) };
     let attrs = Attrs::new()
         .family(family)
-        .weight(Weight(style.weight.clamp(100, 900)))
+        .weight(Weight(weight))
         .style(if style.italic { Style::Italic } else { Style::Normal });
     let align = match (width, style.align) {
         (None, _) | (_, Align::Left) => cosmic_text::Align::Left,
@@ -358,6 +374,22 @@ fn box_pass(src: &[u8], dst: &mut [u8], stride: usize, n: usize, r: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_family_without_the_weight_asked_for_gives_its_nearest() {
+        let fonts = FontSystem::new();
+        // The first installed family with a regular face, whatever this
+        // computer has.
+        let Some(family) = fonts.db().faces().find(|f| f.weight.0 == 400).and_then(|f| f.families.first().map(|(n, _)| n.clone())) else {
+            println!("no fonts installed: skipped");
+            return;
+        };
+        let weights: Vec<u16> = fonts.db().faces().filter(|f| f.families.iter().any(|(n, _)| *n == family)).map(|f| f.weight.0).collect();
+        let got = nearest_weight(&fonts, &family, 450);
+        assert!(weights.contains(&got), "{family}: {got} is one of {weights:?}");
+        assert!(weights.iter().all(|w| w.abs_diff(450) >= got.abs_diff(450)));
+        assert_eq!(nearest_weight(&fonts, "No Such Family Anywhere", 450), 450);
+    }
 
     #[test]
     fn mul_rounds_and_keeps_the_ends() {

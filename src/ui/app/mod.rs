@@ -16,6 +16,7 @@ mod design;
 pub mod document;
 pub mod field;
 mod files;
+pub mod history;
 mod rundown;
 mod settings;
 mod typing;
@@ -28,6 +29,7 @@ use gpui::{App, Context, FocusHandle, KeyBinding, RenderImage, Task, Window, act
 
 pub use document::{Document, Screen, Settings};
 pub use settings::Display;
+pub use files::Samples;
 pub use field::{Editing, Field, Hue, Typed, Way};
 
 use crate::data::Feeds;
@@ -55,6 +57,9 @@ actions!(
         OpenProject,
         SaveProject,
         SaveProjectAs,
+        Undo,
+        Redo,
+        OpenSamples,
         Quit,
     ]
 );
@@ -83,6 +88,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-o", OpenProject, None),
         KeyBinding::new("secondary-s", SaveProject, None),
         KeyBinding::new("secondary-shift-s", SaveProjectAs, None),
+        KeyBinding::new("secondary-z", Undo, None),
+        KeyBinding::new("secondary-shift-z", Redo, None),
         KeyBinding::new("secondary-q", Quit, None),
     ]);
 }
@@ -97,11 +104,14 @@ pub enum View {
 pub struct Studio {
     pub(super) project: Project,
     pub(super) doc: Document,
+    /// Changes to the project, to undo and redo.
+    pub(super) history: history::History,
     pub(super) settings: Settings,
     pub(super) playout: Playout,
     pub(super) engine: Engine,
     pub(super) feeds: Feeds,
-    /// Draws the designer's canvas, on the window's thread.
+    /// Draws the designer's canvas and the samples' previews, on the
+    /// window's thread.
     renderer: Renderer,
     epoch: Instant,
     #[cfg(test)]
@@ -118,6 +128,10 @@ pub struct Studio {
     /// The field whose last typed value was refused.
     pub(super) invalid: Option<Field>,
     pub(super) settings_open: bool,
+    /// The samples chooser, while it is open.
+    pub(super) samples: Option<Samples>,
+    /// The chooser is closing: its previews go on the next tick.
+    samples_closing: bool,
     /// A message for the status bar, and whether it is a problem.
     pub(super) notice: Option<(String, bool)>,
     /// The program picture and the designer's, as the window draws them.
@@ -173,6 +187,7 @@ impl Studio {
             }
         });
         let mut studio = Studio {
+            history: history::History::new(&project),
             project,
             doc,
             settings,
@@ -191,6 +206,8 @@ impl Studio {
             editing: None,
             invalid: None,
             settings_open: false,
+            samples: None,
+            samples_closing: false,
             notice: None,
             program: None,
             program_key: None,
@@ -229,6 +246,7 @@ impl Studio {
 
     /// The project changed: keep it, draw again, and redraw.
     pub(super) fn changed(&mut self, cx: &mut Context<Self>) {
+        self.history.changed(&self.project);
         self.doc.dirty = true;
         self.doc.keep(&self.project);
         self.design_stale = true;
@@ -290,6 +308,9 @@ impl Studio {
             self.draw_design(window);
             redraw = true;
         }
+        if self.draw_sample_previews(window) {
+            redraw = true;
+        }
         self.sync_screens(window, cx);
         if redraw {
             cx.notify();
@@ -331,9 +352,49 @@ impl Studio {
         cx.notify();
     }
 
+    /// Take back the last change to the project.
+    pub(super) fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
+        // What was being typed is let go, not set.
+        self.editing = None;
+        let Some(before) = self.history.undo(&self.project) else { return };
+        self.restore(before, cx);
+    }
+
+    pub(super) fn redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
+        self.editing = None;
+        let Some(after) = self.history.redo(&self.project) else { return };
+        self.restore(after, cx);
+    }
+
+    /// Put an earlier (or later) state of the project in place, keeping
+    /// what is selected where it still exists.
+    fn restore(&mut self, project: Project, cx: &mut Context<Self>) {
+        let feeds_changed = project.feeds != self.project.feeds;
+        self.project = project;
+        if self.template.as_deref().is_none_or(|id| self.project.template(id).is_none()) {
+            self.template = self.project.templates.first().map(|t| t.id.clone());
+            self.layer = None;
+        }
+        let layers = self.current_template().map_or(0, |t| t.layers.len());
+        self.layer = self.layer.filter(|l| *l < layers);
+        self.item = self.item.filter(|i| *i < self.project.rundown.len());
+        if feeds_changed {
+            self.reload_feeds();
+        }
+        let now = self.now();
+        self.playout.tick(&self.project, now);
+        self.doc.dirty = true;
+        self.doc.keep(&self.project);
+        self.design_stale = true;
+        self.program_stale = true;
+        cx.notify();
+    }
+
     pub(super) fn escape(&mut self, _: &Escape, _: &mut Window, cx: &mut Context<Self>) {
         if self.settings_open {
             self.settings_open = false;
+        } else if self.samples.is_some() {
+            self.close_samples(cx);
         } else if self.view == View::Design {
             self.layer = None;
         }

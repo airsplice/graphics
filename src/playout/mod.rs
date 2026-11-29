@@ -213,7 +213,8 @@ fn item_scene(project: &Project, item: &Item, data: &dyn Data, now: f64, local: 
             LayerKind::Image { path, fit } => Content::Image { path: path.clone(), fit: *fit },
             LayerKind::Ticker { items, style, speed, separator } => {
                 let items = match items {
-                    TickerItems::Lines(lines) => lines.lines().map(|l| fill(l, &fields, data).trim().to_string()).filter(|l| !l.is_empty()).collect(),
+                    // Filled first: a field can hold several lines.
+                    TickerItems::Lines(lines) => fill(lines, &fields, data).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect(),
                     TickerItems::Feed(reference) => match reference.split_once(':') {
                         Some((feed, r)) => data.values(feed.trim(), r.trim()).into_iter().filter(|v| !v.trim().is_empty()).collect(),
                         None => Vec::new(),
@@ -350,6 +351,17 @@ mod tests {
         assert_eq!(po.phase(&p, 1, 3.1), Some(Phase::Out));
         po.tick(&p, 3.6);
         assert!(po.is_empty());
+    }
+
+    #[test]
+    fn a_ticker_takes_one_item_a_line_of_its_filled_in_text() {
+        let p = crate::graphic::samples::streamer(1920, 1080);
+        let s = Playout::still(&p, "schedule", None, &NoData, 0.0);
+        let items = s.layers.iter().find_map(|d| match &d.content {
+            Content::Ticker { items, .. } => Some(items.clone()),
+            _ => None,
+        });
+        assert_eq!(items.map(|i| i.len()), Some(4), "the field's four lines are four items");
     }
 
     #[test]

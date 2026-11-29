@@ -11,7 +11,7 @@ below it.
 | Render | `src/render/` | drawing a scene off screen at the canvas size, with alpha |
 | Data | `src/data/` | data feeds: CSV, JSON and spreadsheet files, watched |
 | Remote | `src/remote/` | OSC, MIDI and MIDI Show Control listeners turning messages into commands |
-| Project | `src/graphic/`, `src/project.rs` | the project (templates, layers, animations, the rundown, feeds), placeholders, starting templates, and the `.airsplice` file |
+| Project | `src/graphic/`, `src/project.rs` | the project (templates, layers, animations, the rundown, feeds), placeholders, starting templates, the sample sets and their themes, and the `.airsplice` file |
 
 Rules that hold the layers apart:
 
@@ -62,6 +62,7 @@ models, each with plain unit tests:
 |---|---|
 | `document` | the project's file, unsaved changes, the working project and this computer's settings |
 | `field` | the fields that can be typed in, and the text of the one being typed in |
+| `history` | the project before each change, to undo, and what was undone, to redo |
 
 What acts across them is `impl Studio`, one module per area: `design`
 (templates and layers; a template's fields follow the placeholders its

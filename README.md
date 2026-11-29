@@ -33,6 +33,30 @@ in and goes out its own way:
 
 with a length, a delay (to stagger layers) and an easing.
 
+Cmd-Z undoes the last change to the project (a field set, a layer moved,
+an item added), up to 200 of them, and Cmd-Shift-Z redoes. What is on air
+is not undone.
+
+**Samples.** File > Samples (or Samples under New) opens ready-made sets
+to use as they are or change, each with a rundown that plays them in the
+order a show runs. Pick a set and a theme, see every graphic drawn small,
+then open them as a new project or add them to this one.
+
+| Set | Graphics |
+|---|---|
+| Streamer | Starting soon (with a countdown), Be right back, Thanks for watching, new follower alert, socials tag, now playing, webcam frame, topic strap, stream timer, schedule ticker |
+| News | name strap, breaking, headlines ticker, location bug, full-screen headline, quote, clock |
+| Sports | scorebug with a game clock, player strap, goal, final score, player stats, up next |
+| Esports | versus, match bar, caster strap, player cam tag, break countdown, winner |
+| Podcast | episode title, guest straps left and right, chapter, subscribe, on air, end card |
+| Conference | session title, speaker strap, agenda, questions, break countdown, sponsor thanks, Wi-Fi |
+| Worship | welcome, lyrics, scripture, speaker strap, notices ticker, countdown |
+
+Themes: Midnight, Daylight, Neon, Mono, Sunset, Forest, Ocean, Crimson,
+Gold and Pastel. Every theme's text is checked to read clearly (WCAG
+contrast) on its panels and backdrops. Full screens go on layer 1, so each
+replaces the last; straps, cards and bugs stack above.
+
 **Fields.** Text with `{Name}` in it shows the value an item gives Name.
 A template's fields are the names its text uses; each has a default.
 `{Feed:ref}` shows a value from a data feed (below), in text, ticker items
@@ -119,7 +143,6 @@ and saving one keeps the others. See [docs/file-format.md](docs/file-format.md).
 ## Known limitations
 
 - Data feeds are files; URLs are not read yet.
-- No undo.
 - Text is edited at its end only (no cursor movement), as in the other
   AirSplice tools.
 - Shadows are cut at their text's box: leave a little room under text with

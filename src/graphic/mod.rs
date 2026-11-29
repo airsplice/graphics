@@ -18,6 +18,8 @@ use std::path::PathBuf;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 pub mod presets;
+pub mod samples;
+pub mod theme;
 pub mod text;
 
 /// Canvas sizes a project can be made at.

@@ -113,7 +113,9 @@ impl Studio {
                     .children(templates),
             )
             .child(div().px(px(10.)).pt(px(8.)).text_xs().text_color(Theme::text_muted()).child("New"))
-            .child(div().px(px(10.)).pt(px(4.)).flex().flex_wrap().gap(px(4.)).children(presets))
+            .child(div().px(px(10.)).pt(px(4.)).flex().flex_wrap().gap(px(4.)).children(presets).child(
+                pill("presets-samples", "Samples…", false).debug_selector(|| "presets-samples".into()).on_click(cx.listener(|this, _, window, cx| this.open_samples(&OpenSamples, window, cx))),
+            ))
             .when(has_template, |el| {
                 el.child(
                     div()
@@ -173,7 +175,14 @@ impl Studio {
             .justify_center()
             .bg(Theme::editor_bg())
             .child(match self.template {
-                None => div().text_sm().text_color(Theme::text_placeholder()).child("No template").into_any_element(),
+                None => div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(div().text_sm().text_color(Theme::text_placeholder()).child("No template"))
+                    .child(button("open-samples", "Samples", None, Tone::Plain, true).debug_selector(|| "open-samples".into()).on_click(cx.listener(|this, _, window, cx| this.open_samples(&OpenSamples, window, cx))))
+                    .into_any_element(),
                 Some(_) => div()
                     .id("canvas")
                     .debug_selector(|| "canvas".into())
