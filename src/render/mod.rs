@@ -1,0 +1,8 @@
+//! Drawing a scene off screen at the canvas size, with alpha.
+
+mod draw;
+pub mod scene;
+mod text;
+
+pub use draw::Renderer;
+pub use scene::{Content, Drawn, Look, Picture, Scene};

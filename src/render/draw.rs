@@ -1,0 +1,783 @@
+//! Drawing a scene: tiny-skia for shapes, gradients and pictures, cosmic-text
+//! for text, into a premultiplied canvas turned into straight BGRA at the
+//! end.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use rayon::prelude::*;
+use tiny_skia::{FillRule, FilterQuality, GradientStop, IntSize, LinearGradient, Mask, Paint, PathBuilder, Pattern, Pixmap, Point, Rect, Shader, SpreadMode, Transform};
+
+use super::scene::{Content, Drawn, Picture, Scene};
+use super::text::{self, Text};
+use crate::graphic::{self, Color, Fit, Frame, TextStyle};
+
+/// Frames an unused picture is kept for.
+const KEEP_FRAMES: u64 = 600;
+/// Coordinates beyond this are treated as nonsense and not drawn.
+const FAR: f32 = 1e7;
+
+pub struct Renderer {
+    text: Text,
+    images: HashMap<PathBuf, Image>,
+    canvas: Option<Pixmap>,
+    mask: Option<Mask>,
+    frame: u64,
+}
+
+/// A decoded picture, with what its file was when read.
+struct Image {
+    modified: Option<SystemTime>,
+    len: u64,
+    /// None when the file would not decode.
+    pixmap: Option<Pixmap>,
+    used: u64,
+}
+
+impl Renderer {
+    pub fn new() -> Self {
+        Renderer { text: Text::new(), images: HashMap::new(), canvas: None, mask: None, frame: 0 }
+    }
+
+    pub fn render(&mut self, scene: &Scene, width: u32, height: u32) -> Picture {
+        self.frame += 1;
+        let picture = self.draw(scene, width, height).unwrap_or_else(|| Picture::clear(width, height));
+        self.text.end_frame();
+        let frame = self.frame;
+        self.images.retain(|_, i| i.used + KEEP_FRAMES >= frame);
+        picture
+    }
+
+    fn draw(&mut self, scene: &Scene, width: u32, height: u32) -> Option<Picture> {
+        if scene.layers.is_empty() {
+            return None;
+        }
+        let mut canvas = match self.canvas.take() {
+            Some(c) if c.width() == width && c.height() == height => c,
+            _ => Pixmap::new(width, height)?,
+        };
+        canvas.data_mut().fill(0);
+        let mut drew = false;
+        for layer in &scene.layers {
+            drew |= self.layer(&mut canvas, layer);
+        }
+        let picture = drew.then(|| to_bgra(&canvas));
+        self.canvas = Some(canvas);
+        picture
+    }
+
+    /// Draws one layer; false when it was skipped.
+    fn layer(&mut self, canvas: &mut Pixmap, layer: &Drawn) -> bool {
+        let Some(f) = sane_frame(layer.frame) else { return false };
+        let look = layer.look;
+        let (dx, dy, s) = (look.dx, look.dy, look.scale);
+        if !(dx.is_finite() && dy.is_finite() && dx.abs() < FAR && dy.abs() < FAR && s.is_finite() && s > 0.0 && s < 1e4) {
+            return false;
+        }
+        if look.opacity.is_nan() || look.opacity <= 0.0 {
+            return false;
+        }
+        let opacity = look.opacity.min(1.0);
+        let (cx, cy) = (f.x + f.w / 2.0, f.y + f.h / 2.0);
+        let transform = Transform::from_row(s, 0.0, 0.0, s, cx * (1.0 - s) + dx, cy * (1.0 - s) + dy);
+        let (cw, ch) = (canvas.width() as f32, canvas.height() as f32);
+        // Everything a layer draws is inside its frame: skip it off canvas.
+        let visible = Rect::from_xywh(cx + dx - f.w * s / 2.0, cy + dy - f.h * s / 2.0, f.w * s, f.h * s).and_then(|r| r.intersect(&Rect::from_xywh(0.0, 0.0, cw, ch)?));
+        let Some(visible) = visible else { return false };
+        let mut use_mask = false;
+        if let Some(clip) = look.clip {
+            let Some(c) = sane_frame(clip).and_then(|c| Rect::from_xywh(c.x, c.y, c.w, c.h)) else { return false };
+            let Some(c) = c.intersect(&visible) else { return false };
+            if c.width() < 1.0 / 256.0 || c.height() < 1.0 / 256.0 {
+                return false;
+            }
+            if !(c.left() <= visible.left() && c.top() <= visible.top() && c.right() >= visible.right() && c.bottom() >= visible.bottom()) {
+                let Some(mask) = self.clip_mask(canvas.width(), canvas.height(), c) else { return false };
+                self.mask = Some(mask);
+                use_mask = true;
+            }
+        }
+        let mask = if use_mask { self.mask.as_ref() } else { None };
+        let max = (canvas.width().saturating_mul(2), canvas.height().saturating_mul(2));
+        let blit = Blit { transform, opacity, mask, crisp: s == 1.0, dx, dy };
+        match &layer.content {
+            Content::Shape { fill, radius, stroke } => shape(canvas, f, *fill, *radius, *stroke, &blit),
+            Content::Image { path, fit } => {
+                if let Some(pixmap) = image(&mut self.images, self.frame, path) {
+                    picture(canvas, f, pixmap, *fit, &blit);
+                }
+            }
+            Content::Text { text, style } => {
+                if let Some(r) = self.text.block(text, style, f.w, f.h, max) {
+                    blit.draw(canvas, &r.pixmap, f.x + r.x as f32, f.y + r.y as f32, f);
+                }
+            }
+            Content::Ticker { items, separator, style, speed, elapsed } => ticker(canvas, &mut self.text, f, items, separator, style, *speed, *elapsed, max, &blit),
+        }
+        true
+    }
+
+    /// A mask letting through `clip` (canvas pixels), reusing the last one.
+    fn clip_mask(&mut self, w: u32, h: u32, clip: Rect) -> Option<Mask> {
+        let mut mask = match self.mask.take() {
+            Some(m) if m.width() == w && m.height() == h => m,
+            _ => Mask::new(w, h)?,
+        };
+        mask.clear();
+        mask.fill_path(&PathBuilder::from_rect(clip), FillRule::Winding, true, Transform::identity());
+        Some(mask)
+    }
+}
+
+impl Default for Renderer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// A frame with finite, positive size, its numbers kept in reach; none
+/// for one that cannot be drawn.
+fn sane_frame(f: Frame) -> Option<Frame> {
+    let ok = [f.x, f.y, f.w, f.h].iter().all(|v| v.is_finite()) && f.w > 0.0 && f.h > 0.0 && f.x.abs() < FAR && f.y.abs() < FAR;
+    ok.then(|| Frame { w: f.w.min(FAR), h: f.h.min(FAR), ..f })
+}
+
+/// How a layer goes onto the canvas.
+struct Blit<'a> {
+    transform: Transform,
+    opacity: f32,
+    mask: Option<&'a Mask>,
+    /// Unscaled: pixmaps go on whole pixels, unfiltered, staying sharp.
+    crisp: bool,
+    dx: f32,
+    dy: f32,
+}
+
+impl Blit<'_> {
+    /// Draws a pixmap with its top left at `x`, `y` (layer space), only
+    /// inside `within`.
+    fn draw(&self, canvas: &mut Pixmap, pixmap: &Pixmap, x: f32, y: f32, within: Frame) {
+        let (x, y, quality) = if self.crisp { ((x + self.dx).round() - self.dx, (y + self.dy).round() - self.dy, FilterQuality::Nearest) } else { (x, y, FilterQuality::Bilinear) };
+        let Some(area) = Rect::from_xywh(x, y, pixmap.width() as f32, pixmap.height() as f32).and_then(|r| r.intersect(&Rect::from_xywh(within.x, within.y, within.w, within.h)?)) else { return };
+        let paint = Paint { shader: Pattern::new(pixmap.as_ref(), SpreadMode::Pad, quality, self.opacity, Transform::from_translate(x, y)), ..Paint::default() };
+        canvas.fill_rect(area, &paint, self.transform, self.mask);
+    }
+}
+
+fn color(c: Color, opacity: f32) -> tiny_skia::Color {
+    let mut color = tiny_skia::Color::from_rgba8(c.r, c.g, c.b, 255);
+    color.set_alpha((c.a as f32 / 255.0 * opacity).clamp(0.0, 1.0));
+    color
+}
+
+/// A rectangle with corners rounded by `r`.
+fn rounded(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
+    let rect = Rect::from_xywh(x, y, w, h)?;
+    let r = if r.is_finite() { r.clamp(0.0, w.min(h) / 2.0) } else { 0.0 };
+    if r < 0.01 {
+        return Some(PathBuilder::from_rect(rect));
+    }
+    // Control point distance for a quarter circle from cubics.
+    let k = r * 0.552_284_8;
+    let (l, t, rt, b) = (x, y, x + w, y + h);
+    let mut p = PathBuilder::new();
+    p.move_to(l + r, t);
+    p.line_to(rt - r, t);
+    p.cubic_to(rt - r + k, t, rt, t + r - k, rt, t + r);
+    p.line_to(rt, b - r);
+    p.cubic_to(rt, b - r + k, rt - r + k, b, rt - r, b);
+    p.line_to(l + r, b);
+    p.cubic_to(l + r - k, b, l, b - r + k, l, b - r);
+    p.line_to(l, t + r);
+    p.cubic_to(l, t + r - k, l + r - k, t, l + r, t);
+    p.close();
+    p.finish()
+}
+
+fn shape(canvas: &mut Pixmap, f: Frame, fill: graphic::Paint, radius: f32, stroke: Option<graphic::Stroke>, blit: &Blit) {
+    let radius = if radius.is_finite() { radius.clamp(0.0, f.w.min(f.h) / 2.0) } else { 0.0 };
+    let Some(path) = rounded(f.x, f.y, f.w, f.h, radius) else { return };
+    let shader = match fill {
+        graphic::Paint::Solid(c) => Shader::SolidColor(color(c, blit.opacity)),
+        graphic::Paint::Gradient { from, to, angle } => {
+            let a = if angle.is_finite() { angle.to_radians() } else { 0.0 };
+            let (cos, sin) = (a.cos(), a.sin());
+            // Half the frame's extent along the gradient's direction.
+            let half = (f.w * cos.abs() + f.h * sin.abs()) / 2.0;
+            let (cx, cy) = (f.x + f.w / 2.0, f.y + f.h / 2.0);
+            let stops = vec![GradientStop::new(0.0, color(from, blit.opacity)), GradientStop::new(1.0, color(to, blit.opacity))];
+            LinearGradient::new(Point::from_xy(cx - cos * half, cy - sin * half), Point::from_xy(cx + cos * half, cy + sin * half), stops, SpreadMode::Pad, Transform::identity())
+                .unwrap_or(Shader::SolidColor(color(from, blit.opacity)))
+        }
+    };
+    canvas.fill_path(&path, &Paint { shader, ..Paint::default() }, FillRule::Winding, blit.transform, blit.mask);
+    let Some(stroke) = stroke.filter(|s| s.width.is_finite() && s.width > 0.0 && s.color.a > 0) else { return };
+    let paint = Paint { shader: Shader::SolidColor(color(stroke.color, blit.opacity)), ..Paint::default() };
+    let half = f.w.min(f.h) / 2.0;
+    if stroke.width >= half - 0.01 {
+        // The outline meets in the middle: it covers the whole shape.
+        canvas.fill_path(&path, &paint, FillRule::Winding, blit.transform, blit.mask);
+        return;
+    }
+    let sw = stroke.width;
+    let Some(inner) = rounded(f.x + sw / 2.0, f.y + sw / 2.0, f.w - sw, f.h - sw, (radius - sw / 2.0).max(0.0)) else { return };
+    canvas.stroke_path(&inner, &paint, &tiny_skia::Stroke { width: sw, ..tiny_skia::Stroke::default() }, blit.transform, blit.mask);
+}
+
+/// The decoded picture at `path`, read again when the file changes; none
+/// when it is missing or will not decode.
+fn image<'a>(images: &'a mut HashMap<PathBuf, Image>, frame: u64, path: &Path) -> Option<&'a Pixmap> {
+    let Ok(meta) = std::fs::metadata(path) else {
+        images.remove(path);
+        return None;
+    };
+    let (modified, len) = (meta.modified().ok(), meta.len());
+    let fresh = images.get(path).is_some_and(|i| i.modified == modified && i.len == len);
+    if !fresh {
+        images.insert(path.to_owned(), Image { modified, len, pixmap: decode(path), used: frame });
+    }
+    let image = images.get_mut(path)?;
+    image.used = frame;
+    image.pixmap.as_ref()
+}
+
+fn decode(path: &Path) -> Option<Pixmap> {
+    let decoded = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.decode();
+    let rgba = match decoded {
+        Ok(d) => d.into_rgba8(),
+        Err(e) => {
+            log::warn!("cannot read the picture {}: {e}", path.display());
+            return None;
+        }
+    };
+    let (w, h) = rgba.dimensions();
+    let mut data = rgba.into_raw();
+    data.par_chunks_exact_mut(4).for_each(|p| {
+        let a = p[3] as u32;
+        if a < 255 {
+            for c in &mut p[..3] {
+                *c = ((*c as u32 * a + 127) / 255) as u8;
+            }
+        }
+    });
+    Pixmap::from_vec(data, IntSize::from_wh(w, h)?)
+}
+
+fn picture(canvas: &mut Pixmap, f: Frame, pixmap: &Pixmap, fit: Fit, blit: &Blit) {
+    let (iw, ih) = (pixmap.width() as f32, pixmap.height() as f32);
+    let (sx, sy) = match fit {
+        Fit::Stretch => (f.w / iw, f.h / ih),
+        Fit::Contain => {
+            let s = (f.w / iw).min(f.h / ih);
+            (s, s)
+        }
+        Fit::Cover => {
+            let s = (f.w / iw).max(f.h / ih);
+            (s, s)
+        }
+    };
+    let (dw, dh) = (iw * sx, ih * sy);
+    let (x, y) = (f.x + (f.w - dw) / 2.0, f.y + (f.h - dh) / 2.0);
+    let Some(area) = Rect::from_xywh(x, y, dw, dh).and_then(|r| r.intersect(&Rect::from_xywh(f.x, f.y, f.w, f.h)?)) else { return };
+    let exact = blit.crisp && sx == 1.0 && sy == 1.0 && (x + blit.dx).fract() == 0.0 && (y + blit.dy).fract() == 0.0;
+    let quality = if exact { FilterQuality::Nearest } else { FilterQuality::Bilinear };
+    let paint = Paint { shader: Pattern::new(pixmap.as_ref(), SpreadMode::Pad, quality, blit.opacity, Transform::from_row(sx, 0.0, 0.0, sy, x, y)), ..Paint::default() };
+    canvas.fill_rect(area, &paint, blit.transform, blit.mask);
+}
+
+/// Items scrolling right to left through the frame: item, separator, item,
+/// separator, and round again; the first item starts at the right edge.
+#[allow(clippy::too_many_arguments)]
+fn ticker(canvas: &mut Pixmap, text: &mut Text, f: Frame, items: &[String], separator: &str, style: &TextStyle, speed: f32, elapsed: f64, max: (u32, u32), blit: &Blit) {
+    let Some(size) = text::size(style) else { return };
+    let items: Vec<&str> = items.iter().map(String::as_str).filter(|i| !i.trim().is_empty()).collect();
+    if items.is_empty() {
+        return;
+    }
+    let sep_w = if separator.is_empty() { 0.0 } else { separator_width(text, separator, style, f.h, max) };
+    let widths: Vec<f32> = items.iter().map(|i| text.width(i, style, f.h, max)).collect();
+    let cycle: f64 = widths.iter().map(|w| (w + sep_w) as f64).sum();
+    let offset = elapsed * speed as f64;
+    if cycle.is_nan() || cycle < 1.0 || !offset.is_finite() {
+        return;
+    }
+    let (left, right) = (f.x as f64, (f.x + f.w) as f64);
+    let start = right - offset;
+    if start >= right {
+        return;
+    }
+    // Whole cycles already gone past the left edge.
+    let gone = if start + cycle < left { ((left - start) / cycle).floor() - 1.0 } else { 0.0 };
+    let mut x = start + gone.max(0.0) * cycle;
+    let slack = size as f64 * 2.0;
+    // Enough pieces to cross the frame, whatever their widths.
+    let mut budget = 100_000;
+    'cycles: while x < right {
+        for (item, &w) in items.iter().zip(&widths) {
+            for (piece, w) in [(*item, w), (separator, sep_w)] {
+                if x >= right || budget == 0 {
+                    break 'cycles;
+                }
+                budget -= 1;
+                if w > 0.0
+                    && x + w as f64 + slack > left
+                    && let Some(r) = text.line(piece, style, f.h, max)
+                {
+                    blit.draw(canvas, &r.pixmap, (x as f32) + r.x as f32, f.y + r.y as f32, f);
+                }
+                x += w as f64;
+            }
+        }
+    }
+}
+
+/// A separator's advance; one of only spaces still takes room.
+fn separator_width(text: &mut Text, separator: &str, style: &TextStyle, h: f32, max: (u32, u32)) -> f32 {
+    if !separator.trim().is_empty() {
+        return text.width(separator, style, h, max);
+    }
+    // Spaces have no ink to draw but do have width: measure between marks.
+    let marked = format!("|{separator}|");
+    (text.width(&marked, style, h, max) - text.width("||", style, h, max)).max(0.0)
+}
+
+/// Premultiplied RGBA to straight BGRA.
+fn to_bgra(canvas: &Pixmap) -> Picture {
+    let (w, h) = (canvas.width(), canvas.height());
+    let mut bgra = vec![0u8; w as usize * h as usize * 4];
+    let row = w as usize * 4;
+    bgra.par_chunks_mut(row).zip(canvas.data().par_chunks(row)).for_each(|(out, src)| {
+        for (o, p) in out.as_chunks_mut::<4>().0.iter_mut().zip(src.as_chunks::<4>().0) {
+            let a = p[3];
+            if a == 255 {
+                o.copy_from_slice(&[p[2], p[1], p[0], 255]);
+            } else if a > 0 {
+                let a32 = a as u32;
+                let un = |c: u8| ((c as u32 * 255 + a32 / 2) / a32).min(255) as u8;
+                o.copy_from_slice(&[un(p[2]), un(p[1]), un(p[0]), a]);
+            }
+        }
+    });
+    Picture { width: w, height: h, bgra }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Mutex, MutexGuard, OnceLock};
+
+    use super::*;
+    use crate::graphic::{Align, Paint as Fill, Shadow, Stroke, VAlign};
+    use crate::render::scene::Look;
+
+    /// One renderer for every test: loading the system's fonts is slow.
+    fn renderer() -> MutexGuard<'static, Renderer> {
+        static R: OnceLock<Mutex<Renderer>> = OnceLock::new();
+        R.get_or_init(|| Mutex::new(Renderer::new())).lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    const RED: Color = Color { r: 255, g: 0, b: 0, a: 255 };
+    const BLUE: Color = Color { r: 0, g: 0, b: 255, a: 255 };
+
+    fn frame(x: f32, y: f32, w: f32, h: f32) -> Frame {
+        Frame { x, y, w, h }
+    }
+
+    fn layer(frame: Frame, content: Content) -> Drawn {
+        Drawn { frame, content, look: Look::default() }
+    }
+
+    fn solid(c: Color) -> Content {
+        Content::Shape { fill: Fill::Solid(c), radius: 0.0, stroke: None }
+    }
+
+    fn render(layers: Vec<Drawn>, w: u32, h: u32) -> Picture {
+        renderer().render(&Scene { layers }, w, h)
+    }
+
+    fn px(p: &Picture, x: u32, y: u32) -> [u8; 4] {
+        let i = (y * p.width + x) as usize * 4;
+        p.bgra[i..i + 4].try_into().unwrap()
+    }
+
+    /// Bounding box of pixels with any alpha: (left, top, right, bottom),
+    /// inclusive.
+    fn ink(p: &Picture) -> Option<(u32, u32, u32, u32)> {
+        let mut b: Option<(u32, u32, u32, u32)> = None;
+        for y in 0..p.height {
+            for x in 0..p.width {
+                if px(p, x, y)[3] > 0 {
+                    b = Some(b.map_or((x, y, x, y), |(l, t, r, bt)| (l.min(x), t.min(y), r.max(x), bt.max(y))));
+                }
+            }
+        }
+        b
+    }
+
+    /// Alpha-weighted centre of the ink.
+    fn ink_centre(p: &Picture) -> (f32, f32) {
+        let (mut sx, mut sy, mut sum) = (0.0, 0.0, 0.0);
+        for y in 0..p.height {
+            for x in 0..p.width {
+                let a = px(p, x, y)[3] as f32;
+                sx += a * x as f32;
+                sy += a * y as f32;
+                sum += a;
+            }
+        }
+        (sx / sum, sy / sum)
+    }
+
+    fn has_fonts() -> bool {
+        let ok = renderer().text.has_fonts();
+        if !ok {
+            println!("no system font found: text test skipped");
+        }
+        ok
+    }
+
+    fn style(size: f32, align: Align, valign: VAlign) -> TextStyle {
+        TextStyle { size, align, valign, ..TextStyle::default() }
+    }
+
+    #[test]
+    fn empty_scene_is_clear() {
+        let p = render(vec![], 8, 4);
+        assert_eq!((p.width, p.height, p.bgra.len()), (8, 4, 128));
+        assert!(p.bgra.iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn solid_shape_is_straight_bgra_inside_and_clear_outside() {
+        let p = render(vec![layer(frame(10.0, 10.0, 20.0, 10.0), solid(RED))], 40, 30);
+        assert_eq!(px(&p, 15, 15), [0, 0, 255, 255]);
+        assert_eq!(px(&p, 29, 19), [0, 0, 255, 255]);
+        assert_eq!(px(&p, 9, 15), [0, 0, 0, 0]);
+        assert_eq!(px(&p, 30, 15), [0, 0, 0, 0]);
+        assert_eq!(px(&p, 15, 20), [0, 0, 0, 0]);
+        assert_eq!(ink(&p), Some((10, 10, 29, 19)));
+    }
+
+    #[test]
+    fn layers_go_bottom_first_source_over() {
+        let mut top = layer(frame(0.0, 0.0, 10.0, 10.0), solid(BLUE));
+        top.look.opacity = 0.5;
+        let p = render(vec![layer(frame(0.0, 0.0, 10.0, 10.0), solid(RED)), top], 10, 10);
+        let [b, g, r, a] = px(&p, 5, 5);
+        assert_eq!((g, a), (0, 255));
+        assert!((b as i32 - 128).abs() <= 1 && (r as i32 - 127).abs() <= 1, "{b} {r}");
+    }
+
+    #[test]
+    fn opacity_scales_alpha_and_keeps_the_color() {
+        let mut l = layer(frame(0.0, 0.0, 10.0, 10.0), solid(RED));
+        l.look.opacity = 0.5;
+        let [b, g, r, a] = px(&render(vec![l], 10, 10), 5, 5);
+        assert!((a as i32 - 128).abs() <= 1, "alpha {a}");
+        assert_eq!((b, g), (0, 0));
+        assert!(r >= 253, "red {r}");
+        // The color's own alpha multiplies too.
+        let mut l = layer(frame(0.0, 0.0, 10.0, 10.0), solid(Color { a: 128, ..RED }));
+        l.look.opacity = 0.5;
+        let a = px(&render(vec![l], 10, 10), 5, 5)[3];
+        assert!((a as i32 - 64).abs() <= 1, "alpha {a}");
+    }
+
+    #[test]
+    fn opacity_zero_and_empty_clip_skip_the_layer() {
+        let mut l = layer(frame(0.0, 0.0, 10.0, 10.0), solid(RED));
+        l.look.opacity = 0.0;
+        assert!(render(vec![l.clone()], 10, 10).bgra.iter().all(|&b| b == 0));
+        l.look.opacity = 1.0;
+        l.look.clip = Some(frame(2.0, 2.0, 0.0, 5.0));
+        assert!(render(vec![l.clone()], 10, 10).bgra.iter().all(|&b| b == 0));
+        l.look.clip = Some(frame(20.0, 20.0, 5.0, 5.0));
+        assert!(render(vec![l], 10, 10).bgra.iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn gradient_runs_along_its_angle() {
+        let g = |angle| Content::Shape { fill: Fill::Gradient { from: RED, to: BLUE, angle }, radius: 0.0, stroke: None };
+        let p = render(vec![layer(frame(0.0, 0.0, 100.0, 50.0), g(0.0))], 100, 50);
+        let (l, r) = (px(&p, 1, 25), px(&p, 98, 25));
+        assert!(l[2] > 240 && l[0] < 15, "left {l:?}");
+        assert!(r[0] > 240 && r[2] < 15, "right {r:?}");
+        assert_eq!(px(&p, 50, 1), px(&p, 50, 48));
+        let p = render(vec![layer(frame(0.0, 0.0, 100.0, 50.0), g(90.0))], 100, 50);
+        let (t, b) = (px(&p, 50, 0), px(&p, 50, 49));
+        assert!(t[2] > 230 && b[0] > 230, "top {t:?} bottom {b:?}");
+        assert_eq!(px(&p, 1, 25), px(&p, 98, 25));
+    }
+
+    #[test]
+    fn radius_rounds_the_corners_and_stroke_stays_inside() {
+        let c = Content::Shape { fill: Fill::Solid(RED), radius: 1000.0, stroke: Some(Stroke { color: BLUE, width: 4.0 }) };
+        let p = render(vec![layer(frame(10.0, 10.0, 40.0, 20.0), c)], 60, 40);
+        // Radius clamped to 10: the corner is clear, the middle filled.
+        assert_eq!(px(&p, 10, 10)[3], 0);
+        assert_eq!(px(&p, 30, 20), [0, 0, 255, 255]);
+        // Stroke inside the frame: blue at the edge, nothing past it.
+        assert_eq!(px(&p, 30, 11), [255, 0, 0, 255]);
+        assert_eq!(px(&p, 30, 9)[3], 0);
+        assert_eq!(ink(&p).map(|b| (b.1, b.3)), Some((10, 29)));
+    }
+
+    #[test]
+    fn clip_limits_drawing_in_canvas_space() {
+        let mut l = layer(frame(0.0, 0.0, 40.0, 10.0), solid(RED));
+        l.look.clip = Some(frame(10.0, 0.0, 10.0, 10.0));
+        l.look.dx = 5.0;
+        let p = render(vec![l], 40, 10);
+        assert_eq!(ink(&p), Some((10, 0, 19, 9)));
+    }
+
+    #[test]
+    fn dx_and_dy_move_the_layer() {
+        let mut l = layer(frame(0.0, 0.0, 10.0, 10.0), solid(RED));
+        l.look.dx = 7.0;
+        l.look.dy = 3.0;
+        assert_eq!(ink(&render(vec![l], 30, 20)), Some((7, 3, 16, 12)));
+    }
+
+    #[test]
+    fn scale_shrinks_about_the_centre() {
+        let mut l = layer(frame(10.0, 10.0, 20.0, 20.0), solid(RED));
+        l.look.scale = 0.5;
+        assert_eq!(ink(&render(vec![l], 40, 40)), Some((15, 15, 24, 24)));
+    }
+
+    #[test]
+    fn odd_input_does_not_panic() {
+        let nan = f32::NAN;
+        let odd = [frame(nan, 0.0, 10.0, 10.0), frame(0.0, 0.0, -5.0, 10.0), frame(0.0, 0.0, 0.0, 0.0), frame(-1e30, -1e30, 1e30, 1e30), frame(0.0, 0.0, f32::INFINITY, 10.0), frame(0.0, 0.0, 1e9, 1e9)];
+        let mut layers = Vec::new();
+        for f in odd {
+            layers.push(layer(f, Content::Shape { fill: Fill::Gradient { from: RED, to: BLUE, angle: nan }, radius: nan, stroke: Some(Stroke { color: BLUE, width: nan }) }));
+            layers.push(layer(f, Content::Text { text: String::new(), style: TextStyle::default() }));
+            layers.push(layer(f, Content::Text { text: "Hi".into(), style: TextStyle { size: nan, ..TextStyle::default() } }));
+            layers.push(layer(f, Content::Text { text: "Hi".into(), style: TextStyle { size: 1e9, shadow: Some(Shadow { color: RED, dx: nan, dy: 1e9, blur: 1e9 }), ..TextStyle::default() } }));
+            layers.push(layer(f, Content::Image { path: "/nonexistent/picture.png".into(), fit: Fit::Cover }));
+            layers.push(layer(f, Content::Ticker { items: vec!["a".into(), String::new()], separator: String::new(), style: TextStyle::default(), speed: nan, elapsed: f64::INFINITY }));
+            layers.push(layer(f, Content::Ticker { items: vec!["a".into()], separator: " ".into(), style: TextStyle::default(), speed: 1e30, elapsed: 1e30 }));
+        }
+        let mut weird = layer(frame(0.0, 0.0, 10.0, 10.0), solid(RED));
+        weird.look = Look { dx: nan, dy: 0.0, scale: nan, opacity: nan, clip: Some(frame(nan, nan, nan, nan)) };
+        layers.push(weird);
+        let mut weird = layer(frame(0.0, 0.0, 10.0, 10.0), solid(RED));
+        weird.look = Look { dx: 0.0, dy: 0.0, scale: -1.0, opacity: 7.0, clip: None };
+        layers.push(weird);
+        for (w, h) in [(0, 0), (0, 10), (10, 0), (64, 32)] {
+            let p = render(layers.clone(), w, h);
+            assert_eq!(p.bgra.len(), w as usize * h as usize * 4);
+        }
+    }
+
+    /// A picture `w` by `h`, left half red and right half blue, written as
+    /// a PNG to a fresh temporary file.
+    fn png(name: &str, w: u32, h: u32) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("airsplice-graphics-render-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(name);
+        let img = image::RgbaImage::from_fn(w, h, |x, _| if x < w / 2 { image::Rgba([255, 0, 0, 255]) } else { image::Rgba([0, 0, 255, 255]) });
+        img.save(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn images_fit_contain_cover_and_stretch() {
+        let path = png("fit.png", 20, 10);
+        let draw = |fit| render(vec![layer(frame(0.0, 0.0, 40.0, 40.0), Content::Image { path: path.clone(), fit })], 40, 40);
+        // Contain: 40 by 20, centred vertically.
+        let p = draw(Fit::Contain);
+        assert_eq!(ink(&p), Some((0, 10, 39, 29)));
+        assert_eq!(px(&p, 5, 20), [0, 0, 255, 255]);
+        assert_eq!(px(&p, 35, 20), [255, 0, 0, 255]);
+        // Cover: 80 by 40 centred, cut to the frame: the middle of the
+        // picture, red on the left, blue on the right.
+        let p = draw(Fit::Cover);
+        assert_eq!(ink(&p), Some((0, 0, 39, 39)));
+        assert_eq!(px(&p, 5, 5), [0, 0, 255, 255]);
+        assert_eq!(px(&p, 35, 35), [255, 0, 0, 255]);
+        // Stretch: the whole frame, the halves 20 wide.
+        let p = draw(Fit::Stretch);
+        assert_eq!(ink(&p), Some((0, 0, 39, 39)));
+        assert_eq!(px(&p, 17, 2), [0, 0, 255, 255]);
+        assert_eq!(px(&p, 22, 37), [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn an_edited_image_reloads_and_a_missing_one_draws_nothing() {
+        let path = png("edit.png", 4, 4);
+        let draw = || render(vec![layer(frame(0.0, 0.0, 4.0, 4.0), Content::Image { path: path.clone(), fit: Fit::Stretch })], 4, 4);
+        assert_eq!(px(&draw(), 0, 0), [0, 0, 255, 255]);
+        // A different size, so the edit shows even within the same second.
+        image::RgbaImage::from_pixel(2, 2, image::Rgba([0, 255, 0, 255])).save(&path).unwrap();
+        assert_eq!(px(&draw(), 0, 0), [0, 255, 0, 255]);
+        std::fs::write(&path, b"not a picture").unwrap();
+        assert!(draw().bgra.iter().all(|&b| b == 0));
+        std::fs::remove_file(&path).unwrap();
+        assert!(draw().bgra.iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn text_draws_inside_its_frame_only() {
+        if !has_fonts() {
+            return;
+        }
+        let f = frame(20.0, 10.0, 100.0, 30.0);
+        let long = "A very long line of text that wraps and overflows the frame many times over";
+        let p = render(vec![layer(f, Content::Text { text: long.into(), style: style(24.0, Align::Left, VAlign::Top) })], 160, 60);
+        let (l, t, r, b) = ink(&p).expect("text draws");
+        assert!(l >= 20 && t >= 10 && r < 120 && b < 40, "{:?}", (l, t, r, b));
+        assert!(r > 80, "wraps to the frame width {r}");
+    }
+
+    #[test]
+    fn text_aligns_in_its_frame() {
+        if !has_fonts() {
+            return;
+        }
+        let f = frame(0.0, 0.0, 200.0, 100.0);
+        let draw = |align, valign| render(vec![layer(f, Content::Text { text: "Hello".into(), style: style(24.0, align, valign) })], 200, 100);
+        let (cx, cy) = ink_centre(&draw(Align::Center, VAlign::Middle));
+        assert!((cx - 100.0).abs() < 6.0 && (cy - 50.0).abs() < 8.0, "centre {cx} {cy}");
+        let (l, ..) = ink(&draw(Align::Left, VAlign::Top)).unwrap();
+        let (.., r, b) = ink(&draw(Align::Right, VAlign::Bottom)).unwrap();
+        assert!(l < 6 && r > 192 && b > 85, "{l} {r} {b}");
+    }
+
+    #[test]
+    fn text_color_alpha_and_shadow() {
+        if !has_fonts() {
+            return;
+        }
+        let f = frame(0.0, 0.0, 120.0, 60.0);
+        let plain = TextStyle { color: Color { a: 128, ..RED }, ..style(40.0, Align::Left, VAlign::Top) };
+        let p = render(vec![layer(f, Content::Text { text: "I".into(), style: plain.clone() })], 120, 60);
+        let max_a = p.bgra.as_chunks::<4>().0.iter().map(|c| c[3]).max().unwrap();
+        assert!((max_a as i32 - 128).abs() <= 2, "alpha {max_a}");
+        let shadowed = TextStyle { shadow: Some(Shadow { color: BLUE, dx: 10.0, dy: 0.0, blur: 0.0 }), ..plain };
+        let s = render(vec![layer(f, Content::Text { text: "I".into(), style: shadowed })], 120, 60);
+        let (pl, _, pr, _) = ink(&p).unwrap();
+        let (sl, _, sr, _) = ink(&s).unwrap();
+        assert_eq!(sl, pl);
+        assert!(sr >= pr + 9, "shadow to the right: {pr} {sr}");
+        assert_eq!(px(&s, sr, 20)[0], 255, "shadow is blue");
+    }
+
+    #[test]
+    fn weight_and_family_change_the_text() {
+        if !has_fonts() {
+            return;
+        }
+        let f = frame(0.0, 0.0, 300.0, 60.0);
+        let coverage = |style: TextStyle| render(vec![layer(f, Content::Text { text: "Weight".into(), style })], 300, 60).bgra.as_chunks::<4>().0.iter().map(|c| c[3] as u32).sum::<u32>();
+        let regular = coverage(style(40.0, Align::Left, VAlign::Top));
+        let bold = coverage(TextStyle { weight: 900, ..style(40.0, Align::Left, VAlign::Top) });
+        assert!(bold > regular * 11 / 10, "bold {bold} regular {regular}");
+        // A family that is not installed falls back to one that is.
+        let missing = coverage(TextStyle { font: "No Such Family 12345".into(), ..style(40.0, Align::Left, VAlign::Top) });
+        assert!(missing > 0);
+    }
+
+    fn ticker_at(elapsed: f64) -> Picture {
+        let content = Content::Ticker { items: vec!["One".into(), "Two".into()], separator: " | ".into(), style: style(20.0, Align::Left, VAlign::Middle), speed: 100.0, elapsed };
+        render(vec![layer(frame(50.0, 10.0, 200.0, 30.0), content)], 300, 50)
+    }
+
+    #[test]
+    fn ticker_starts_at_the_right_edge_and_moves_left() {
+        if !has_fonts() {
+            return;
+        }
+        assert_eq!(ink(&ticker_at(0.0)), None);
+        let (l1, t, r1, b) = ink(&ticker_at(0.5)).expect("ink after half a second");
+        assert!(l1 >= 200 && r1 < 250 && t >= 10 && b < 40, "{:?}", (l1, t, r1, b));
+        let (l2, ..) = ink(&ticker_at(0.8)).unwrap();
+        assert!((l1 as i32 - l2 as i32 - 30).abs() <= 1, "moves 30 px: {l1} {l2}");
+        // Long after, it fills the frame and stays clipped to it.
+        let (l, _, r, _) = ink(&ticker_at(1000.0)).unwrap();
+        assert!((50..70).contains(&l) && (231..250).contains(&r), "{l} {r}");
+    }
+
+    #[test]
+    fn ticker_repeats_seamlessly() {
+        if !has_fonts() {
+            return;
+        }
+        let mut r = renderer();
+        let st = style(20.0, Align::Left, VAlign::Middle);
+        let max = (600, 100);
+        let cycle = ["One", "Two"].iter().map(|i| r.text.width(i, &st, 30.0, max)).sum::<f32>() + 2.0 * separator_width(&mut r.text, " | ", &st, 30.0, max);
+        drop(r);
+        // A whole number of cycles later, after it has filled the frame,
+        // the picture is the same.
+        let t = 10.0;
+        let a = ticker_at(t);
+        let b = ticker_at(t + 3.0 * cycle as f64 / 100.0);
+        let diff = a.bgra.iter().zip(&b.bgra).filter(|(x, y)| x.abs_diff(**y) > 8).count();
+        assert!(diff < 40, "{diff} bytes differ");
+    }
+
+    #[test]
+    fn ticker_with_no_items_draws_nothing() {
+        let content = Content::Ticker { items: vec![], separator: " | ".into(), style: TextStyle::default(), speed: 100.0, elapsed: 5.0 };
+        assert!(render(vec![layer(frame(0.0, 0.0, 100.0, 30.0), content)], 100, 30).bgra.iter().all(|&b| b == 0));
+    }
+
+    /// Times for typical scenes at 1080p:
+    /// `cargo test --lib render::draw::tests::timings -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn timings() {
+        let (w, h) = (1920, 1080);
+        let mut r = Renderer::new();
+        let path = {
+            let dir = std::env::temp_dir().join(format!("airsplice-graphics-render-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("full.png");
+            image::RgbaImage::from_fn(w, h, |x, y| image::Rgba([(x % 256) as u8, (y % 256) as u8, 128, 255])).save(&path).unwrap();
+            path
+        };
+        let name = TextStyle { size: 56.0, weight: 700, shadow: Some(Shadow { color: Color::BLACK, dx: 2.0, dy: 2.0, blur: 6.0 }), ..TextStyle::default() };
+        let lower = vec![
+            layer(frame(100.0, 860.0, 900.0, 140.0), Content::Shape { fill: Fill::Gradient { from: Color { r: 20, g: 40, b: 120, a: 255 }, to: Color { r: 20, g: 40, b: 120, a: 0 }, angle: 0.0 }, radius: 12.0, stroke: None }),
+            layer(frame(130.0, 870.0, 840.0, 70.0), Content::Text { text: "Jane Example".into(), style: name }),
+            layer(frame(130.0, 940.0, 840.0, 50.0), Content::Text { text: "Correspondent, somewhere".into(), style: TextStyle { size: 36.0, ..TextStyle::default() } }),
+        ];
+        let mut sliding = lower.clone();
+        for l in &mut sliding {
+            l.look.dx = 0.0;
+        }
+        let image = vec![layer(frame(0.0, 0.0, w as f32, h as f32), Content::Image { path, fit: Fit::Cover })];
+        let items: Vec<String> = (1..=10).map(|i| format!("Headline number {i}: something happened today")).collect();
+        let ticker = |t: f64| vec![
+            layer(frame(0.0, 1000.0, w as f32, 60.0), solid(Color { r: 0, g: 0, b: 0, a: 200 })),
+            layer(frame(0.0, 1000.0, w as f32, 60.0), Content::Ticker { items: items.clone(), separator: "   •   ".into(), style: TextStyle { size: 36.0, ..TextStyle::default() }, speed: 120.0, elapsed: t }),
+        ];
+        let time = |label: &str, r: &mut Renderer, scene: &dyn Fn(usize) -> Vec<Drawn>| {
+            let first = std::time::Instant::now();
+            r.render(&Scene { layers: scene(0) }, w, h);
+            let first = first.elapsed();
+            let n = 60;
+            let start = std::time::Instant::now();
+            for i in 1..=n {
+                r.render(&Scene { layers: scene(i) }, w, h);
+            }
+            println!("{label}: first {:.2} ms, then {:.2} ms a frame", first.as_secs_f64() * 1e3, start.elapsed().as_secs_f64() * 1e3 / n as f64);
+        };
+        time("empty", &mut r, &|_| vec![]);
+        time("lower third", &mut r, &|_| lower.clone());
+        time("lower third sliding, fading and wiping in", &mut r, &|i| {
+            let mut s = sliding.clone();
+            for l in &mut s {
+                l.look.dx = -(60 - i as i32) as f32 * 10.0;
+                l.look.opacity = i as f32 / 60.0;
+                l.look.clip = Some(frame(100.0, 0.0, 15.0 * i as f32, 1080.0));
+            }
+            s
+        });
+        time("full screen image", &mut r, &|_| image.clone());
+        time("ticker", &mut r, &|i| ticker(i as f64 / 60.0 + 30.0));
+    }
+}

@@ -1,0 +1,384 @@
+//! Text for the renderer: shaped with cosmic-text from the system's
+//! fonts, rasterised once into a pixmap (shadow included) and kept while
+//! it is drawn, so a graphic on air costs a blit a frame.
+
+use std::collections::HashMap;
+
+use cosmic_text::{Attrs, Buffer, CacheKey, Family, FontSystem, Metrics, Shaping, Style, SwashCache, SwashContent, Weight, Wrap};
+use tiny_skia::Pixmap;
+
+use crate::graphic::{Align, Color, TextStyle, VAlign};
+
+/// Frames an unused entry is kept for.
+const KEEP_FRAMES: u64 = 120;
+/// Glyph images kept before the glyph cache is emptied and refilled.
+const MAX_GLYPHS: usize = 20_000;
+/// Largest font size drawn, in pixels.
+const MAX_SIZE: f32 = 1024.0;
+/// Largest side of a text pixmap.
+const MAX_SIDE: u32 = 8192;
+
+/// Laid out text as a premultiplied pixmap, its top left at `x`, `y` from
+/// the box it was laid out in.
+pub(super) struct Raster {
+    pub pixmap: Pixmap,
+    pub x: i32,
+    pub y: i32,
+}
+
+/// What a laid out text is keyed by: everything that changes its pixels.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Key {
+    text: String,
+    font: String,
+    size: u32,
+    weight: u16,
+    italic: bool,
+    color: Color,
+    align: u8,
+    valign: u8,
+    shadow: Option<(Color, u32, u32, u32)>,
+    /// Wrapping width; none for a ticker's one line.
+    width: Option<u32>,
+    /// Box height.
+    height: u32,
+    /// Largest pixmap allowed.
+    max: (u32, u32),
+}
+
+#[derive(Clone, Copy)]
+struct Glyph {
+    key: CacheKey,
+    x: i32,
+    y: i32,
+}
+
+struct Entry {
+    glyphs: Vec<Glyph>,
+    /// Widest line's advance, and the lines' total height.
+    width: f32,
+    height: f32,
+    /// Rasterised on first draw; none when it has no ink.
+    raster: Option<Option<Raster>>,
+    used: u64,
+}
+
+pub(super) struct Text {
+    fonts: FontSystem,
+    swash: SwashCache,
+    laid: HashMap<Key, Entry>,
+    frame: u64,
+}
+
+/// A usable font size, or none for one that draws nothing.
+pub(super) fn size(style: &TextStyle) -> Option<f32> {
+    (style.size.is_finite() && style.size >= 0.5).then(|| style.size.min(MAX_SIZE))
+}
+
+impl Text {
+    pub fn new() -> Self {
+        Text { fonts: FontSystem::new(), swash: SwashCache::new(), laid: HashMap::new(), frame: 0 }
+    }
+
+    /// Whether any font was found.
+    #[cfg(test)]
+    pub fn has_fonts(&self) -> bool {
+        self.fonts.db().faces().next().is_some()
+    }
+
+    /// Text wrapped to `w`, aligned in a `w` by `h` box, as a pixmap the
+    /// box's size (at most `max`): what spills out of the box is cut.
+    pub fn block(&mut self, text: &str, style: &TextStyle, w: f32, h: f32, max: (u32, u32)) -> Option<&Raster> {
+        let max = (max.0.clamp(1, MAX_SIDE), max.1.clamp(1, MAX_SIDE));
+        let key = self.key(text, style, Some(w), h, max)?;
+        let entry = self.entry(key.clone(), text, style)?;
+        if entry.raster.is_none() {
+            let voff = valign_offset(style.valign, h, entry.height);
+            let rw = (w.ceil() as u32).min(max.0);
+            let rh = (h.ceil() as u32).min(max.1);
+            let glyphs = std::mem::take(&mut entry.glyphs);
+            let raster = rasterise(&mut self.fonts, &mut self.swash, &glyphs, style, 0, -voff, rw, rh).map(|pixmap| Raster { pixmap, x: 0, y: 0 });
+            let entry = self.laid.get_mut(&key)?;
+            entry.glyphs = glyphs;
+            entry.raster = Some(raster);
+        }
+        self.laid.get(&key)?.raster.as_ref()?.as_ref()
+    }
+
+    /// The advance of `text` on one line.
+    pub fn width(&mut self, text: &str, style: &TextStyle, h: f32, max: (u32, u32)) -> f32 {
+        let max = (max.0.clamp(1, MAX_SIDE), max.1.clamp(1, MAX_SIDE));
+        let Some(key) = self.key(text, style, None, h, max) else { return 0.0 };
+        self.entry(key, text, style).map_or(0.0, |e| e.width)
+    }
+
+    /// `text` on one line, aligned vertically in a box `h` high, as a
+    /// pixmap from a little left of its start to a little past its
+    /// advance, so overhanging glyphs and the shadow are kept.
+    pub fn line(&mut self, text: &str, style: &TextStyle, h: f32, max: (u32, u32)) -> Option<&Raster> {
+        let max = (max.0.clamp(1, MAX_SIDE), max.1.clamp(1, MAX_SIDE));
+        let key = self.key(text, style, None, h, max)?;
+        let size = size(style)?;
+        let entry = self.entry(key.clone(), text, style)?;
+        if entry.raster.is_none() {
+            let voff = valign_offset(style.valign, h, entry.height);
+            let shadow = style.shadow.map_or(0.0, |s| s.dx.abs().max(s.dy.abs()) + s.blur.max(0.0) * 2.0);
+            let pad = (size * 0.5 + shadow.min(MAX_SIZE)).ceil() as i32;
+            let rw = ((entry.width.ceil() as i64 + 2 * pad as i64).max(0) as u32).min(MAX_SIDE);
+            let rh = (h.ceil() as u32).min(max.1);
+            let glyphs = std::mem::take(&mut entry.glyphs);
+            let raster = rasterise(&mut self.fonts, &mut self.swash, &glyphs, style, -pad, -voff, rw, rh).map(|pixmap| Raster { pixmap, x: -pad, y: 0 });
+            let entry = self.laid.get_mut(&key)?;
+            entry.glyphs = glyphs;
+            entry.raster = Some(raster);
+        }
+        self.laid.get(&key)?.raster.as_ref()?.as_ref()
+    }
+
+    /// Forgets what was not drawn for a while.
+    pub fn end_frame(&mut self) {
+        self.frame += 1;
+        let frame = self.frame;
+        self.laid.retain(|_, e| e.used + KEEP_FRAMES >= frame);
+        if self.swash.image_cache.len() > MAX_GLYPHS {
+            self.swash.image_cache.clear();
+        }
+    }
+
+    fn key(&self, text: &str, style: &TextStyle, width: Option<f32>, h: f32, max: (u32, u32)) -> Option<Key> {
+        let size = size(style)?;
+        if text.trim().is_empty() || !h.is_finite() || h <= 0.0 || width.is_some_and(|w| !w.is_finite() || w <= 0.0) {
+            return None;
+        }
+        let bits = |v: f32| if v.is_finite() { v.to_bits() } else { 0 };
+        Some(Key {
+            text: text.to_owned(),
+            font: style.font.trim().to_owned(),
+            size: size.to_bits(),
+            weight: style.weight.clamp(100, 900),
+            italic: style.italic,
+            color: style.color,
+            align: style.align as u8,
+            valign: style.valign as u8,
+            shadow: style.shadow.map(|s| (s.color, bits(s.dx), bits(s.dy), bits(s.blur))),
+            width: width.map(|w| w.min(1e6).to_bits()),
+            height: h.min(1e6).to_bits(),
+            max,
+        })
+    }
+
+    fn entry(&mut self, key: Key, text: &str, style: &TextStyle) -> Option<&mut Entry> {
+        let frame = self.frame;
+        if !self.laid.contains_key(&key) {
+            let size = size(style)?;
+            let width = key.width.map(f32::from_bits);
+            let (glyphs, w, h) = shape(&mut self.fonts, text, style, size, width);
+            self.laid.insert(key.clone(), Entry { glyphs, width: w, height: h, raster: None, used: frame });
+        }
+        let entry = self.laid.get_mut(&key)?;
+        entry.used = frame;
+        Some(entry)
+    }
+}
+
+fn valign_offset(valign: VAlign, h: f32, text_h: f32) -> i32 {
+    let spare = h.min(1e6) - text_h;
+    match valign {
+        VAlign::Top => 0,
+        VAlign::Middle => (spare / 2.0).round() as i32,
+        VAlign::Bottom => spare.round() as i32,
+    }
+}
+
+/// Shapes and lays out `text`: its glyphs placed from the box's top left,
+/// the widest line's advance and the total height.
+fn shape(fonts: &mut FontSystem, text: &str, style: &TextStyle, size: f32, width: Option<f32>) -> (Vec<Glyph>, f32, f32) {
+    let mut buffer = Buffer::new(fonts, Metrics::new(size, size * 1.2));
+    buffer.set_wrap(if width.is_some() { Wrap::WordOrGlyph } else { Wrap::None });
+    buffer.set_size(width, None);
+    let font = style.font.trim();
+    let family = if font.is_empty() { Family::SansSerif } else { Family::Name(font) };
+    let attrs = Attrs::new()
+        .family(family)
+        .weight(Weight(style.weight.clamp(100, 900)))
+        .style(if style.italic { Style::Italic } else { Style::Normal });
+    let align = match (width, style.align) {
+        (None, _) | (_, Align::Left) => cosmic_text::Align::Left,
+        (_, Align::Center) => cosmic_text::Align::Center,
+        (_, Align::Right) => cosmic_text::Align::Right,
+    };
+    buffer.set_text(text, &attrs, Shaping::Advanced, Some(align));
+    buffer.shape_until_scroll(fonts, false);
+    let (mut glyphs, mut w, mut h) = (Vec::new(), 0.0f32, 0.0f32);
+    for run in buffer.layout_runs() {
+        w = w.max(run.line_w);
+        h = h.max(run.line_top + run.line_height);
+        for g in run.glyphs {
+            let p = g.physical((0.0, run.line_y), 1.0);
+            glyphs.push(Glyph { key: p.cache_key, x: p.x, y: p.y });
+        }
+    }
+    (glyphs, w, h)
+}
+
+/// Draws `glyphs` (and the style's shadow) into a new `rw` by `rh`
+/// pixmap whose top left pixel is at `ox`, `oy` in layout space. None
+/// when nothing would show.
+#[allow(clippy::too_many_arguments)]
+fn rasterise(fonts: &mut FontSystem, swash: &mut SwashCache, glyphs: &[Glyph], style: &TextStyle, ox: i32, oy: i32, rw: u32, rh: u32) -> Option<Pixmap> {
+    if glyphs.is_empty() || rw == 0 || rh == 0 {
+        return None;
+    }
+    let mut pixmap = Pixmap::new(rw, rh)?;
+    let (w, h) = (rw as usize, rh as usize);
+    if let Some(shadow) = style.shadow.filter(|s| s.color.a > 0 && s.dx.is_finite() && s.dy.is_finite()) {
+        let mut alpha = vec![0u8; w * h];
+        let sx = ox - shadow.dx.clamp(-1e5, 1e5).round() as i32;
+        let sy = oy - shadow.dy.clamp(-1e5, 1e5).round() as i32;
+        each_glyph_pixel(fonts, swash, glyphs, sx, sy, w, h, |i, cov, _| {
+            alpha[i] = over(alpha[i], cov);
+        });
+        let radius = if shadow.blur.is_finite() { (shadow.blur.clamp(0.0, 200.0) / 2.0).round() as usize } else { 0 };
+        if radius > 0 {
+            blur(&mut alpha, w, h, radius);
+        }
+        let c = shadow.color;
+        for (px, &a) in pixmap.data_mut().as_chunks_mut::<4>().0.iter_mut().zip(&alpha) {
+            if a > 0 {
+                let a = mul(a, c.a);
+                px.copy_from_slice(&[mul(c.r, a), mul(c.g, a), mul(c.b, a), a]);
+            }
+        }
+    }
+    let c = style.color;
+    let data = pixmap.data_mut();
+    each_glyph_pixel(fonts, swash, glyphs, ox, oy, w, h, |i, cov, rgb| {
+        let (r, g, b) = rgb.unwrap_or((c.r, c.g, c.b));
+        let a = mul(cov, c.a);
+        if a > 0 {
+            let px = &mut data[i * 4..i * 4 + 4];
+            let keep = 255 - a;
+            px[0] = mul(r, a).saturating_add(mul(px[0], keep));
+            px[1] = mul(g, a).saturating_add(mul(px[1], keep));
+            px[2] = mul(b, a).saturating_add(mul(px[2], keep));
+            px[3] = a.saturating_add(mul(px[3], keep));
+        }
+    });
+    Some(pixmap)
+}
+
+/// Calls `f(index, coverage, colour)` for every pixel of every glyph that
+/// falls in the `w` by `h` raster at `ox`, `oy`; colour is some for a
+/// colour glyph (emoji).
+#[allow(clippy::too_many_arguments)]
+fn each_glyph_pixel(fonts: &mut FontSystem, swash: &mut SwashCache, glyphs: &[Glyph], ox: i32, oy: i32, w: usize, h: usize, mut f: impl FnMut(usize, u8, Option<(u8, u8, u8)>)) {
+    for g in glyphs {
+        let Some(image) = swash.get_image(fonts, g.key) else { continue };
+        let p = image.placement;
+        let left = g.x as i64 + p.left as i64 - ox as i64;
+        let top = g.y as i64 - p.top as i64 - oy as i64;
+        let (gw, gh) = (p.width as i64, p.height as i64);
+        let bpp = match image.content {
+            SwashContent::Mask => 1,
+            SwashContent::Color => 4,
+            SwashContent::SubpixelMask => continue,
+        };
+        if image.data.len() < (gw * gh * bpp) as usize {
+            continue;
+        }
+        let x0 = left.max(0);
+        let x1 = (left + gw).min(w as i64);
+        let y0 = top.max(0);
+        let y1 = (top + gh).min(h as i64);
+        for y in y0..y1 {
+            let row = (y - top) * gw;
+            for x in x0..x1 {
+                let s = ((row + x - left) * bpp) as usize;
+                let i = y as usize * w + x as usize;
+                if bpp == 1 {
+                    let cov = image.data[s];
+                    if cov > 0 {
+                        f(i, cov, None);
+                    }
+                } else {
+                    let d = &image.data[s..s + 4];
+                    if d[3] > 0 {
+                        f(i, d[3], Some((d[0], d[1], d[2])));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `a` times `b`, both 0 to 255, rounded.
+fn mul(a: u8, b: u8) -> u8 {
+    let t = a as u32 * b as u32 + 128;
+    ((t + (t >> 8)) >> 8) as u8
+}
+
+/// Coverage `b` over coverage `a`.
+fn over(a: u8, b: u8) -> u8 {
+    b.saturating_add(mul(a, 255 - b))
+}
+
+/// Three box blurs, near enough a Gaussian.
+fn blur(alpha: &mut [u8], w: usize, h: usize, radius: usize) {
+    let mut tmp = vec![0u8; alpha.len()];
+    for _ in 0..3 {
+        for y in 0..h {
+            box_pass(&alpha[y * w..(y + 1) * w], &mut tmp[y * w..(y + 1) * w], 1, w, radius);
+        }
+        let mut col = vec![0u8; h];
+        let mut out = vec![0u8; h];
+        for x in 0..w {
+            for y in 0..h {
+                col[y] = tmp[y * w + x];
+            }
+            box_pass(&col, &mut out, 1, h, radius);
+            for y in 0..h {
+                alpha[y * w + x] = out[y];
+            }
+        }
+    }
+}
+
+/// One box blur of `n` samples `stride` apart, edges clear.
+fn box_pass(src: &[u8], dst: &mut [u8], stride: usize, n: usize, r: usize) {
+    let width = (2 * r + 1) as u32;
+    let at = |i: isize| if i < 0 || i as usize >= n { 0 } else { src[i as usize * stride] as u32 };
+    let mut sum: u32 = (0..=r as isize).map(at).sum();
+    for i in 0..n {
+        dst[i * stride] = ((sum + width / 2) / width) as u8;
+        sum += at(i as isize + r as isize + 1);
+        sum -= at(i as isize - r as isize);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mul_rounds_and_keeps_the_ends() {
+        assert_eq!((mul(255, 255), mul(0, 255), mul(255, 128), mul(128, 128)), (255, 0, 128, 64));
+        assert_eq!(over(128, 128), 192);
+    }
+
+    #[test]
+    fn blur_spreads_a_dot_and_keeps_its_total_roughly() {
+        let (w, h) = (21, 21);
+        let mut a = vec![0u8; w * h];
+        for y in 8..13 {
+            for x in 8..13 {
+                a[y * w + x] = 255;
+            }
+        }
+        blur(&mut a, w, h, 2);
+        assert!(a[10 * w + 10] > 100 && a[10 * w + 10] < 255);
+        assert!(a[10 * w + 5] > 0);
+        assert_eq!(a[0], 0);
+        let total: u32 = a.iter().map(|&v| v as u32).sum();
+        assert!((total as i64 - 25 * 255).abs() < 25 * 255 / 10, "{total}");
+    }
+}

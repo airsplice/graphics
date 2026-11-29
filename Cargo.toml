@@ -1,0 +1,83 @@
+[package]
+name = "airsplice-graphics"
+version = "0.1.0"
+edition = "2024"
+description = "Broadcast graphics with a Zed-style UI: templates of text, shapes, images, tickers and clocks, a rundown to play them, with alpha over OMT, Syphon, Spout and a full-screen window"
+license = "Apache-2.0"
+
+[dependencies]
+# UI: Zed's own GPU-accelerated UI framework, as in airsplice-player.
+gpui = "0.2.2"
+anyhow = "1"
+log = "0.4"
+env_logger = "0.11"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+dirs = "7.0.0"
+# Drawing graphics off screen, with alpha: shapes, gradients and pictures
+# (tiny-skia), and shaped, wrapped text from the system's fonts
+# (cosmic-text). Both pure Rust.
+tiny-skia = "0.12.0"
+cosmic-text = "0.19.0"
+# Pictures in templates, and the frame type GPUI draws.
+image = { version = "0.25.1", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+rayon = "1.10"
+# The time of day, for clocks (the system's time zone).
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
+# Projects are saved in .airsplice files, the documents AirSplice tools
+# share, under a `graphics` section. The crate lives in airsplice-player,
+# checked out beside this repository.
+airsplice-file = { path = "../airsplice-player/crates/file" }
+serde_norway = "0.9.42"
+# Outputs: OMT, shared with airsplice-player and airsplice-display.
+airsplice-omt = { path = "../airsplice-player/crates/omt" }
+# Data feeds: CSV, and XLSX and ODS spreadsheets (pure Rust); files are
+# watched for changes.
+csv = "1.4.0"
+calamine = "0.38.0"
+notify = "8"
+# Remote control: OSC, and sockets shared with other show software.
+rosc = "0.11.4"
+socket2 = { version = "0.6.5", features = ["all"] }
+async-channel = "2.5.0"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Compile GPUI's Metal shaders at launch (no separate Metal Toolchain).
+gpui = { version = "0.2.2", features = ["runtime_shaders"] }
+airsplice-syphon = { path = "../airsplice-player/crates/syphon" }
+# The output windows' native window, to place them over the menu bar.
+objc2 = "0.6"
+objc2-core-foundation = "0.3.2"
+raw-window-handle = "0.6"
+# MIDI Show Control and MIDI in through CoreMIDI (0.8: 0.9 needs a newer
+# core-foundation than GPUI's).
+coremidi = "0.8"
+core-foundation-sys = "0.8"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# MIDI in through the ALSA sequencer.
+alsa = "0.11"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+airsplice-spout = { path = "../airsplice-player/crates/spout" }
+raw-window-handle = "0.6"
+windows-sys = { version = "0.61", features = ["Win32_Media", "Win32_Media_Audio"] }
+
+[dev-dependencies]
+gpui = { version = "0.2.2", features = ["test-support"] }
+usvg = "0.45"
+
+[profile.dev]
+# Drawing at 1080p is per-pixel work: unoptimised it is too slow to preview.
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+
+[patch.crates-io]
+# xattr (via GPUI) no longer builds on Linux with current libc; this uses
+# airsplice-player's patched copy, as the other AirSplice tools do.
+xattr = { path = "../airsplice-player/vendor/xattr" }
