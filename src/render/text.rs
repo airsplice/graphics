@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use cosmic_text::{Attrs, Buffer, CacheKey, Family, FontSystem, Metrics, Shaping, Style, SwashCache, SwashContent, Weight, Wrap};
 use tiny_skia::Pixmap;
 
-use crate::graphic::{Align, Color, TextStyle, VAlign};
+use crate::graphic::{Align, Color, Frame, Paint, TextStyle, VAlign};
 
 /// Frames an unused entry is kept for.
 const KEEP_FRAMES: u64 = 120;
@@ -34,7 +34,8 @@ struct Key {
     size: u32,
     weight: u16,
     italic: bool,
-    color: Color,
+    /// The paint: its colors, and a gradient's angle.
+    fill: (Color, Color, u32, bool),
     align: u8,
     valign: u8,
     shadow: Option<(Color, u32, u32, u32)>,
@@ -104,12 +105,25 @@ impl Text {
             let (l, t) = (p.left as i32, p.top as i32);
             let clip = (l as i64, t as i64, (l as i64 + bw as i64), (t as i64 + bh as i64));
             let glyphs = std::mem::take(&mut entry.glyphs);
-            let raster = rasterise(&mut self.fonts, &mut self.swash, &glyphs, style, -l, -voff - t, rw, rh, clip).map(|pixmap| Raster { pixmap, x: -l, y: -t });
+            let across = Frame { x: l as f32, y: t as f32, w, h };
+            let raster = rasterise(&mut self.fonts, &mut self.swash, &glyphs, style, across, -l, -voff - t, rw, rh, clip).map(|pixmap| Raster { pixmap, x: -l, y: -t });
             let entry = self.laid.get_mut(&key)?;
             entry.glyphs = glyphs;
             entry.raster = Some(raster);
         }
         self.laid.get(&key)?.raster.as_ref()?.as_ref()
+    }
+
+    /// The size of the box `text` fits in: on its lines as typed (none),
+    /// or wrapped to a width. A line high when it is empty; a pixel to
+    /// spare across, so laying it out again in its width wraps nothing.
+    pub fn measure(&mut self, text: &str, style: &TextStyle, width: Option<f32>) -> (f32, f32) {
+        let Some(size) = size(style) else { return (1.0, 1.0) };
+        let line = size * 1.2;
+        let Some(key) = self.key(text, style, width, 1.0, (MAX_SIDE, MAX_SIDE)) else { return (width.unwrap_or(1.0), line) };
+        let Some(e) = self.entry(key, text, style) else { return (width.unwrap_or(1.0), line) };
+        let w = width.unwrap_or(e.width.ceil() + 1.0);
+        (w.max(1.0), e.height.max(line))
     }
 
     /// The advance of `text` on one line.
@@ -138,7 +152,8 @@ impl Text {
             let t = p.top as i32;
             let clip = (0, t as i64, rw as i64, t as i64 + bh as i64);
             let glyphs = std::mem::take(&mut entry.glyphs);
-            let raster = rasterise(&mut self.fonts, &mut self.swash, &glyphs, style, -pad, -voff - t, rw, rh, clip).map(|pixmap| Raster { pixmap, x: -pad, y: -t });
+            let across = Frame { x: pad as f32, y: t as f32, w: entry.width.max(1.0), h };
+            let raster = rasterise(&mut self.fonts, &mut self.swash, &glyphs, style, across, -pad, -voff - t, rw, rh, clip).map(|pixmap| Raster { pixmap, x: -pad, y: -t });
             let entry = self.laid.get_mut(&key)?;
             entry.glyphs = glyphs;
             entry.raster = Some(raster);
@@ -168,7 +183,10 @@ impl Text {
             size: size.to_bits(),
             weight: style.weight.clamp(100, 900),
             italic: style.italic,
-            color: style.color,
+            fill: match style.fill {
+                Paint::Solid(c) => (c, c, 0, false),
+                Paint::Gradient { from, to, angle } => (from, to, bits(angle), true),
+            },
             align: style.align as u8,
             valign: style.valign as u8,
             shadow: style.shadow.map(|s| (s.color, bits(s.dx), bits(s.dy), bits(s.blur))),
@@ -201,6 +219,22 @@ fn valign_offset(valign: VAlign, h: f32, text_h: f32) -> i32 {
     }
 }
 
+/// The font families on this computer, by name.
+pub(super) fn families(fonts: &FontSystem) -> Vec<String> {
+    let mut out: Vec<String> = fonts.db().faces().filter_map(|f| f.families.first().map(|(n, _)| n.clone())).filter(|n| !n.starts_with('.')).collect();
+    out.sort_by_key(|n| n.to_lowercase());
+    out.dedup();
+    out
+}
+
+/// The weights `family` has on this computer, lightest first.
+pub(super) fn weights(fonts: &FontSystem, family: &str) -> Vec<u16> {
+    let mut out: Vec<u16> = fonts.db().faces().filter(|f| f.families.iter().any(|(n, _)| n.eq_ignore_ascii_case(family))).map(|f| f.weight.0).collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
 /// The weight closest to `wanted` that `family` has on this computer, as
 /// CSS picks one: without it, a family lacking the exact weight (Georgia
 /// has no 500) is passed over for another family altogether. `wanted` as
@@ -219,6 +253,22 @@ pub(super) fn nearest_weight(fonts: &FontSystem, family: &str, wanted: u16) -> u
 /// Shapes and lays out `text`: its glyphs placed from the box's top left,
 /// the widest line's advance and the total height.
 fn shape(fonts: &mut FontSystem, text: &str, style: &TextStyle, size: f32, width: Option<f32>) -> (Vec<Glyph>, f32, f32) {
+    let buffer = lay_out(fonts, text, style, size, width);
+    let (mut glyphs, mut w, mut h) = (Vec::new(), 0.0f32, 0.0f32);
+    for run in buffer.layout_runs() {
+        w = w.max(run.line_w);
+        h = h.max(run.line_top + run.line_height);
+        for g in run.glyphs {
+            let p = g.physical((0.0, run.line_y), 1.0);
+            glyphs.push(Glyph { key: p.cache_key, x: p.x, y: p.y });
+        }
+    }
+    (glyphs, w, h)
+}
+
+/// `text` shaped and laid out as it is drawn: wrapped to `width` and
+/// aligned in it, or on one line without one.
+fn lay_out(fonts: &mut FontSystem, text: &str, style: &TextStyle, size: f32, width: Option<f32>) -> Buffer {
     let mut buffer = Buffer::new(fonts, Metrics::new(size, size * 1.2));
     buffer.set_wrap(if width.is_some() { Wrap::WordOrGlyph } else { Wrap::None });
     buffer.set_size(width, None);
@@ -236,16 +286,91 @@ fn shape(fonts: &mut FontSystem, text: &str, style: &TextStyle, size: f32, width
     };
     buffer.set_text(text, &attrs, Shaping::Advanced, Some(align));
     buffer.shape_until_scroll(fonts, false);
-    let (mut glyphs, mut w, mut h) = (Vec::new(), 0.0f32, 0.0f32);
-    for run in buffer.layout_runs() {
-        w = w.max(run.line_w);
-        h = h.max(run.line_top + run.line_height);
-        for g in run.glyphs {
-            let p = g.physical((0.0, run.line_y), 1.0);
-            glyphs.push(Glyph { key: p.cache_key, x: p.x, y: p.y });
-        }
+    buffer
+}
+
+/// Where text laid out in its box puts each character, from the box's
+/// top left: for a caret, a selection and finding what was clicked.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Geometry {
+    pub lines: Vec<Line>,
+    /// One line's height.
+    pub line_height: f32,
+}
+
+/// A line as drawn: wrapped lines of one paragraph are lines each.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Line {
+    pub top: f32,
+    /// The text on it, as byte offsets into the whole text.
+    pub start: usize,
+    pub end: usize,
+    /// Where it starts: its first character's left, or where a caret goes
+    /// on an empty line.
+    pub x: f32,
+    /// Its characters as shaped: a range of the text and where it is drawn.
+    pub clusters: Vec<Cluster>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cluster {
+    pub start: usize,
+    pub end: usize,
+    pub x: f32,
+    pub w: f32,
+}
+
+impl Text {
+    pub fn families(&self) -> Vec<String> {
+        families(&self.fonts)
     }
-    (glyphs, w, h)
+
+    pub fn weights(&self, family: &str) -> Vec<u16> {
+        weights(&self.fonts, family)
+    }
+
+    /// `text` laid out as `block` draws it in a `w` by `h` box.
+    pub fn geometry(&mut self, text: &str, style: &TextStyle, w: f32, h: f32) -> Geometry {
+        let Some(size) = size(style) else { return Geometry::default() };
+        let buffer = lay_out(&mut self.fonts, text, style, size, Some(w.max(1.0)));
+        // Each paragraph's start in the whole text.
+        let mut starts = vec![0];
+        starts.extend(text.match_indices('\n').map(|(i, _)| i + 1));
+        let mut lines = Vec::new();
+        let mut height = 0.0f32;
+        for run in buffer.layout_runs() {
+            let para = starts.get(run.line_i).copied().unwrap_or(text.len());
+            let para_end = text[para..].find('\n').map_or(text.len(), |e| para + e);
+            let clusters: Vec<Cluster> = run.glyphs.iter().map(|g| Cluster { start: para + g.start, end: para + g.end, x: g.x, w: g.w }).collect();
+            let (start, end) = match (clusters.iter().map(|c| c.start).min(), clusters.iter().map(|c| c.end).max()) {
+                (Some(a), Some(b)) => (a, b),
+                _ => (para, para_end),
+            };
+            let x = clusters.first().map_or(
+                match style.align {
+                    Align::Left => 0.0,
+                    Align::Center => w / 2.0,
+                    Align::Right => w,
+                },
+                |c| c.x,
+            );
+            height = height.max(run.line_top + run.line_height);
+            lines.push(Line { top: run.line_top, start, end, x, clusters });
+        }
+        // A paragraph's last wrapped line reaches to its end.
+        for i in 0..lines.len() {
+            let para_end = text[lines[i].start..].find('\n').map_or(text.len(), |e| lines[i].start + e);
+            let next_same = lines.get(i + 1).is_some_and(|n| n.start <= para_end && n.start > lines[i].start);
+            if !next_same {
+                lines[i].end = lines[i].end.max(para_end);
+            }
+        }
+        let voff = valign_offset(style.valign, h, height) as f32;
+        for l in &mut lines {
+            l.top += voff;
+        }
+        Geometry { lines, line_height: size * 1.2 }
+    }
 }
 
 /// How far past its box a style's shadow can fall on each side, in
@@ -270,10 +395,11 @@ impl Pads {
 /// Draws `glyphs` (and the style's shadow) into a new `rw` by `rh`
 /// pixmap whose top left pixel is at `ox`, `oy` in layout space. Text
 /// shows only inside `clip` (left, top, right, bottom in the pixmap's
-/// pixels); its shadow is of that text, wherever it falls. None when
+/// pixels); its shadow is of that text, wherever it falls. A gradient
+/// runs across `across`, the text's box in the pixmap's pixels. None when
 /// nothing would show.
 #[allow(clippy::too_many_arguments)]
-fn rasterise(fonts: &mut FontSystem, swash: &mut SwashCache, glyphs: &[Glyph], style: &TextStyle, ox: i32, oy: i32, rw: u32, rh: u32, clip: Clip) -> Option<Pixmap> {
+fn rasterise(fonts: &mut FontSystem, swash: &mut SwashCache, glyphs: &[Glyph], style: &TextStyle, across: Frame, ox: i32, oy: i32, rw: u32, rh: u32, clip: Clip) -> Option<Pixmap> {
     if glyphs.is_empty() || rw == 0 || rh == 0 {
         return None;
     }
@@ -299,9 +425,14 @@ fn rasterise(fonts: &mut FontSystem, swash: &mut SwashCache, glyphs: &[Glyph], s
             }
         }
     }
-    let c = style.color;
+    let fill = style.fill;
+    let solid = match fill {
+        Paint::Solid(c) => Some(c),
+        Paint::Gradient { .. } => None,
+    };
     let data = pixmap.data_mut();
     each_glyph_pixel(fonts, swash, glyphs, ox, oy, w, h, clip, |i, cov, rgb| {
+        let c = solid.unwrap_or_else(|| fill.at(across, (i % w) as f32 + 0.5, (i / w) as f32 + 0.5));
         let (r, g, b) = rgb.unwrap_or((c.r, c.g, c.b));
         let a = mul(cov, c.a);
         if a > 0 {
@@ -425,6 +556,29 @@ mod tests {
         assert!(weights.contains(&got), "{family}: {got} is one of {weights:?}");
         assert!(weights.iter().all(|w| w.abs_diff(450) >= got.abs_diff(450)));
         assert_eq!(nearest_weight(&fonts, "No Such Family Anywhere", 450), 450);
+    }
+
+    #[test]
+    fn geometry_puts_every_character_where_it_is_drawn() {
+        let mut t = Text::new();
+        if !t.has_fonts() {
+            return;
+        }
+        let style = TextStyle { size: 20.0, ..TextStyle::default() };
+        let g = t.geometry("ab cd\n\nlast", &style, 400.0, 200.0);
+        assert_eq!(g.lines.len(), 3, "{g:?}");
+        assert_eq!((g.lines[0].start, g.lines[0].end, g.lines[1].start, g.lines[1].end, g.lines[2].start, g.lines[2].end), (0, 5, 6, 6, 7, 11));
+        assert!(g.lines[1].top > g.lines[0].top && g.lines[2].top > g.lines[1].top);
+        let c = &g.lines[0].clusters;
+        assert!(c.windows(2).all(|w| w[1].x >= w[0].x), "left to right");
+        // Wrapped: a narrow box makes more lines than paragraphs.
+        let narrow = t.geometry("one two three four", &style, 60.0, 200.0);
+        assert!(narrow.lines.len() > 1);
+        assert!(narrow.lines.windows(2).all(|w| w[1].start >= w[0].end || w[1].start == w[0].end));
+        // Centred and at the bottom.
+        let c = TextStyle { align: Align::Center, valign: VAlign::Bottom, ..style };
+        let g = t.geometry("x", &c, 400.0, 200.0);
+        assert!(g.lines[0].x > 150.0 && g.lines[0].top > 150.0, "{g:?}");
     }
 
     #[test]

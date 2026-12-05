@@ -42,6 +42,20 @@ impl Default for Project {
     }
 }
 
+impl Project {
+    /// Bring a project read as version `from` of the file format up to
+    /// this one. In version 1 there was no `sizing`: all text had a fixed
+    /// box, often far wider than its text. It is sized to its text as
+    /// ready-made templates are, and what shows stays where it was.
+    pub fn upgrade(&mut self, from: u64) {
+        if from < 2 {
+            for t in &mut self.templates {
+                presets::size_to_text(&mut t.layers);
+            }
+        }
+    }
+}
+
 /// A graphic to fill in and play.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Template {
@@ -75,6 +89,16 @@ pub struct Layer {
     pub animate_in: Animation,
     #[serde(default, rename = "out", skip_serializing_if = "Animation::is_cut")]
     pub animate_out: Animation,
+    /// Not drawn, on the canvas or on air.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hidden: bool,
+    /// Not picked or moved on the canvas.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub locked: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 fn one() -> f32 {
@@ -99,15 +123,20 @@ pub struct Frame {
 pub enum LayerKind {
     /// Text, with placeholders, wrapped to the frame's width.
     Text { text: String, style: TextStyle },
-    /// A rectangle, rounded by `radius`, filled and optionally outlined.
+    /// A shape filling the frame (a rectangle rounded by `radius`, an
+    /// ellipse, a polygon, a star, a parallelogram) or a line across it,
+    /// filled and optionally outlined; a line is drawn with its outline.
     Shape {
+        #[serde(default, skip_serializing_if = "Form::is_rectangle")]
+        form: Form,
         fill: Paint,
         #[serde(default, skip_serializing_if = "is_zero")]
         radius: f32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         stroke: Option<Stroke>,
     },
-    /// A picture file (PNG, JPEG, WebP, GIF's first frame), fitted to the frame.
+    /// A picture file (PNG, JPEG, WebP, GIF's first frame, or SVG, drawn at
+    /// the size it is shown), fitted to the frame.
     Image {
         path: PathBuf,
         #[serde(default)]
@@ -140,6 +169,85 @@ fn ticker_speed() -> f32 {
 
 fn ticker_separator() -> String {
     "   •   ".into()
+}
+
+/// A shape's form, filling its frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Form {
+    #[default]
+    Rectangle,
+    Ellipse,
+    /// From the frame's top left to its bottom right; `flip`ped, from its
+    /// bottom left to its top right.
+    Line {
+        #[serde(default, skip_serializing_if = "is_false")]
+        flip: bool,
+    },
+    /// Regular, pointing up, stretched to the frame: 3 sides a triangle.
+    Polygon { sides: u32 },
+    /// `points` points, pointing up; the inner corners `inner` (0 to 1) of
+    /// the way out.
+    Star { points: u32, inner: f32 },
+    /// Its top edge moved `slant` pixels right of its bottom edge (left
+    /// when less than 0), within the frame.
+    Parallelogram { slant: f32 },
+}
+
+impl Form {
+    pub fn is_rectangle(&self) -> bool {
+        *self == Form::Rectangle
+    }
+
+    pub fn is_line(&self) -> bool {
+        matches!(self, Form::Line { .. })
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Form::Rectangle => "Rectangle",
+            Form::Ellipse => "Ellipse",
+            Form::Line { .. } => "Line",
+            Form::Polygon { .. } => "Polygon",
+            Form::Star { .. } => "Star",
+            Form::Parallelogram { .. } => "Parallelogram",
+        }
+    }
+
+    /// The corners of a polygon, star or parallelogram in `f`, or the ends
+    /// of a line; none for a rectangle or ellipse.
+    pub fn points(&self, f: Frame) -> Option<Vec<(f32, f32)>> {
+        let ring = |n: u32, inner: Option<f32>| -> Vec<(f32, f32)> {
+            let n = n.clamp(3, 100);
+            let count = if inner.is_some() { n * 2 } else { n };
+            let pts: Vec<(f32, f32)> = (0..count)
+                .map(|i| {
+                    let a = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::TAU / count as f32;
+                    let r = match inner {
+                        Some(k) if i % 2 == 1 => k.clamp(0.05, 1.0),
+                        _ => 1.0,
+                    };
+                    (a.cos() * r, a.sin() * r)
+                })
+                .collect();
+            // Stretched so its own bounds fill the frame.
+            let (x0, x1) = pts.iter().fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p.0), b.max(p.0)));
+            let (y0, y1) = pts.iter().fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p.1), b.max(p.1)));
+            pts.into_iter().map(|(x, y)| (f.x + (x - x0) / (x1 - x0).max(1e-6) * f.w, f.y + (y - y0) / (y1 - y0).max(1e-6) * f.h)).collect()
+        };
+        match *self {
+            Form::Rectangle | Form::Ellipse => None,
+            Form::Line { flip: false } => Some(vec![(f.x, f.y), (f.x + f.w, f.y + f.h)]),
+            Form::Line { flip: true } => Some(vec![(f.x, f.y + f.h), (f.x + f.w, f.y)]),
+            Form::Polygon { sides } => Some(ring(sides, None)),
+            Form::Star { points, inner } => Some(ring(points, Some(if inner.is_finite() { inner } else { 0.5 }))),
+            Form::Parallelogram { slant } => {
+                let s = if slant.is_finite() { slant.clamp(-f.w, f.w) } else { 0.0 };
+                let (r, l) = (s.max(0.0), (-s).max(0.0));
+                Some(vec![(f.x + r, f.y), (f.x + f.w - l, f.y), (f.x + f.w - r, f.y + f.h), (f.x + l, f.y + f.h)])
+            }
+        }
+    }
 }
 
 /// Where a ticker's items come from.
@@ -178,13 +286,64 @@ pub struct TextStyle {
     pub weight: u16,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub italic: bool,
-    pub color: Color,
+    /// The text's color, or a gradient across its box: in files `color`,
+    /// a color when it is one.
+    #[serde(rename = "color", with = "color_or_paint")]
+    pub fill: Paint,
     #[serde(default)]
     pub align: Align,
     #[serde(default)]
     pub valign: VAlign,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shadow: Option<Shadow>,
+    /// How the text's box follows it (text and clock layers).
+    #[serde(default, skip_serializing_if = "Sizing::is_fixed")]
+    pub sizing: Sizing,
+}
+
+/// How a text's box follows its text, as in design apps.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Sizing {
+    /// The frame as drawn: text wraps to its width and is cut at its edges.
+    #[default]
+    Fixed,
+    /// As wide and high as the text, on lines as typed: the frame says
+    /// where it is pinned (its left, centre or right by the alignment,
+    /// its top, middle or bottom by the vertical alignment).
+    AutoWidth,
+    /// The frame's width, wrapped, and as high as the text: pinned by the
+    /// vertical alignment.
+    AutoHeight,
+}
+
+impl Sizing {
+    pub fn is_fixed(&self) -> bool {
+        *self == Sizing::Fixed
+    }
+}
+
+/// The box text takes in `frame` as `style` sizes it, `measured` being
+/// the text's own width and height (for `AutoHeight`, wrapped to the
+/// frame's width).
+pub fn text_box(frame: Frame, style: &TextStyle, (w, h): (f32, f32)) -> Frame {
+    let y = |h: f32| match style.valign {
+        VAlign::Top => frame.y,
+        VAlign::Middle => frame.y + (frame.h - h) / 2.0,
+        VAlign::Bottom => frame.y + frame.h - h,
+    };
+    match style.sizing {
+        Sizing::Fixed => frame,
+        Sizing::AutoHeight => Frame { y: y(h), h, ..frame },
+        Sizing::AutoWidth => {
+            let x = match style.align {
+                Align::Left => frame.x,
+                Align::Center => frame.x + (frame.w - w) / 2.0,
+                Align::Right => frame.x + frame.w - w,
+            };
+            Frame { x, y: y(h), w, h }
+        }
+    }
 }
 
 fn regular() -> u16 {
@@ -193,7 +352,7 @@ fn regular() -> u16 {
 
 impl Default for TextStyle {
     fn default() -> Self {
-        TextStyle { font: String::new(), size: 48.0, weight: 400, italic: false, color: Color::WHITE, align: Align::Left, valign: VAlign::Middle, shadow: None }
+        TextStyle { font: String::new(), size: 48.0, weight: 400, italic: false, fill: Paint::Solid(Color::WHITE), align: Align::Left, valign: VAlign::Middle, shadow: None, sizing: Sizing::Fixed }
     }
 }
 
@@ -235,10 +394,82 @@ pub enum Paint {
     Gradient { from: Color, to: Color, angle: f32 },
 }
 
+impl Paint {
+    /// Its color at `x`, `y` when it covers `f`: a gradient runs across
+    /// `f` along its angle, as shapes draw it.
+    pub fn at(&self, f: Frame, x: f32, y: f32) -> Color {
+        match *self {
+            Paint::Solid(c) => c,
+            Paint::Gradient { from, to, angle } => {
+                let a = if angle.is_finite() { angle.to_radians() } else { 0.0 };
+                let (cos, sin) = (a.cos(), a.sin());
+                let half = ((f.w * cos.abs() + f.h * sin.abs()) / 2.0).max(0.5);
+                let (cx, cy) = (f.x + f.w / 2.0, f.y + f.h / 2.0);
+                let t = (((x - cx) * cos + (y - cy) * sin) / (2.0 * half) + 0.5).clamp(0.0, 1.0);
+                let mix = |p: u8, q: u8| (p as f32 + (q as f32 - p as f32) * t).round() as u8;
+                Color { r: mix(from.r, to.r), g: mix(from.g, to.g), b: mix(from.b, to.b), a: mix(from.a, to.a) }
+            }
+        }
+    }
+
+    /// Its first color: a solid's, or where a gradient starts.
+    pub fn first(&self) -> Color {
+        match *self {
+            Paint::Solid(c) | Paint::Gradient { from: c, .. } => c,
+        }
+    }
+}
+
+/// A paint written as a color when it is one, so text files from before
+/// gradients read, and are written, as they were.
+mod color_or_paint {
+    use super::{Color, Paint};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum File {
+        Color(Color),
+        Paint(Paint),
+    }
+
+    pub fn serialize<S: Serializer>(p: &Paint, s: S) -> Result<S::Ok, S::Error> {
+        match p {
+            Paint::Solid(c) => c.serialize(s),
+            p => p.serialize(s),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Paint, D::Error> {
+        Ok(match File::deserialize(d)? {
+            File::Color(c) => Paint::Solid(c),
+            File::Paint(p) => p,
+        })
+    }
+}
+
+/// An outline, inside the shape's edge (along a line, centred on it).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(from = "StrokeFile")]
 pub struct Stroke {
-    pub color: Color,
+    pub paint: Paint,
     pub width: f32,
+}
+
+/// An outline as files hold it: early ones have a `color`.
+#[derive(Deserialize)]
+struct StrokeFile {
+    #[serde(default)]
+    paint: Option<Paint>,
+    #[serde(default)]
+    color: Option<Color>,
+    width: f32,
+}
+
+impl From<StrokeFile> for Stroke {
+    fn from(s: StrokeFile) -> Self {
+        Stroke { paint: s.paint.or(s.color.map(Paint::Solid)).unwrap_or(Paint::Solid(Color::WHITE)), width: s.width }
+    }
 }
 
 /// How a picture fills its frame.
@@ -509,6 +740,43 @@ mod tests {
     }
 
     #[test]
+    fn outlines_and_forms_read_from_files() {
+        let old: Stroke = serde_json::from_str(r##"{"color":"#FF0000","width":2.0}"##).unwrap();
+        assert_eq!(old, Stroke { paint: Paint::Solid(Color { r: 255, g: 0, b: 0, a: 255 }), width: 2.0 });
+        let s = Stroke { paint: Paint::Gradient { from: Color::WHITE, to: Color::BLACK, angle: 90.0 }, width: 3.0 };
+        assert_eq!(serde_json::from_str::<Stroke>(&serde_json::to_string(&s).unwrap()).unwrap(), s);
+        let star: LayerKind = serde_json::from_str(r##"{"shape":{"form":{"star":{"points":5,"inner":0.4}},"fill":{"solid":"#FFFFFF"}}}"##).unwrap();
+        assert!(matches!(star, LayerKind::Shape { form: Form::Star { points: 5, .. }, .. }));
+        let rect: LayerKind = serde_json::from_str(r##"{"shape":{"fill":{"solid":"#FFFFFF"}}}"##).unwrap();
+        assert!(matches!(rect, LayerKind::Shape { form: Form::Rectangle, .. }));
+        let f = Frame { x: 10.0, y: 20.0, w: 100.0, h: 50.0 };
+        let tri = Form::Polygon { sides: 3 }.points(f).unwrap();
+        assert_eq!(tri.len(), 3);
+        // Stretched to fill the frame.
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
+        assert!(near(tri[0].0, 60.0) && near(tri[0].1, 20.0), "{tri:?}");
+        assert!(tri.iter().all(|p| p.1 <= 70.0 + 1e-3) && tri.iter().any(|p| near(p.1, 70.0)) && tri.iter().any(|p| near(p.0, 10.0)));
+        assert_eq!(Form::Star { points: 5, inner: 0.5 }.points(f).unwrap().len(), 10);
+        assert_eq!(Form::Parallelogram { slant: 20.0 }.points(f).unwrap(), vec![(30.0, 20.0), (110.0, 20.0), (90.0, 70.0), (10.0, 70.0)]);
+        assert_eq!(Form::Line { flip: true }.points(f).unwrap(), vec![(10.0, 70.0), (110.0, 20.0)]);
+    }
+
+    #[test]
+    fn auto_sized_text_is_pinned_by_its_alignment() {
+        let f = Frame { x: 100.0, y: 100.0, w: 200.0, h: 60.0 };
+        let mut s = TextStyle { sizing: Sizing::AutoWidth, align: Align::Center, valign: VAlign::Middle, ..TextStyle::default() };
+        assert_eq!(text_box(f, &s, (80.0, 40.0)), Frame { x: 160.0, y: 110.0, w: 80.0, h: 40.0 });
+        s.align = Align::Right;
+        s.valign = VAlign::Top;
+        assert_eq!(text_box(f, &s, (80.0, 40.0)), Frame { x: 220.0, y: 100.0, w: 80.0, h: 40.0 });
+        s.sizing = Sizing::AutoHeight;
+        s.valign = VAlign::Bottom;
+        assert_eq!(text_box(f, &s, (999.0, 100.0)), Frame { x: 100.0, y: 60.0, w: 200.0, h: 100.0 });
+        s.sizing = Sizing::Fixed;
+        assert_eq!(text_box(f, &s, (1.0, 1.0)), f);
+    }
+
+    #[test]
     fn animations_run_after_their_delay_eased() {
         let a = Animation { kind: Motion::Fade, duration: 1.0, delay: 0.5, easing: Easing::Linear };
         assert_eq!((a.progress(0.25), a.progress(1.0), a.progress(2.0)), (0.0, 0.5, 1.0));
@@ -528,11 +796,13 @@ mod tests {
             layers: vec![
                 Layer {
                     name: "Bar".into(),
-                    kind: LayerKind::Shape { fill: Paint::Gradient { from: Color::BLACK, to: Color { a: 0, ..Color::BLACK }, angle: 0.0 }, radius: 8.0, stroke: None },
+                    kind: LayerKind::Shape { form: Form::Rectangle, fill: Paint::Gradient { from: Color::BLACK, to: Color { a: 0, ..Color::BLACK }, angle: 0.0 }, radius: 8.0, stroke: None },
                     frame: Frame { x: 100.0, y: 860.0, w: 900.0, h: 120.0 },
                     opacity: 1.0,
                     animate_in: Animation { kind: Motion::SlideLeft, duration: 0.5, delay: 0.0, easing: Easing::EaseOut },
                     animate_out: Animation { kind: Motion::Fade, duration: 0.3, delay: 0.0, easing: Easing::Linear },
+                    hidden: false,
+                    locked: false,
                 },
                 Layer {
                     name: "Name".into(),
@@ -541,6 +811,8 @@ mod tests {
                     opacity: 1.0,
                     animate_in: Animation::default(),
                     animate_out: Animation::default(),
+                    hidden: false,
+                    locked: false,
                 },
             ],
             fields: vec![FieldDef { name: "Name".into(), default: "Name".into() }],
@@ -552,5 +824,36 @@ mod tests {
         assert_eq!(serde_json::from_str::<Project>(&text).unwrap(), p);
         assert_eq!((p.templates[0].in_length(), p.templates[0].out_length()), (0.5, 0.3));
         assert_eq!(p.rundown[0].fields["Name"], "Name");
+    }
+
+    #[test]
+    fn a_text_color_is_written_as_a_color_and_may_be_a_gradient() {
+        let solid = TextStyle::default();
+        let text = serde_json::to_string(&solid).unwrap();
+        assert!(text.contains(r##""color":"#FFFFFF""##), "{text}");
+        assert_eq!(serde_json::from_str::<TextStyle>(&text).unwrap(), solid);
+        let gradient = TextStyle { fill: Paint::Gradient { from: Color::WHITE, to: Color::BLACK, angle: 90.0 }, ..TextStyle::default() };
+        let text = serde_json::to_string(&gradient).unwrap();
+        assert!(text.contains(r##""color":{"gradient":{"from":"#FFFFFF","to":"#000000","angle":90.0}}"##), "{text}");
+        assert_eq!(serde_json::from_str::<TextStyle>(&text).unwrap(), gradient);
+        assert_eq!(Paint::Gradient { from: Color::WHITE, to: Color::BLACK, angle: 0.0 }.at(Frame { x: 0.0, y: 0.0, w: 100.0, h: 10.0 }, 50.0, 5.0), Color { r: 128, g: 128, b: 128, a: 255 });
+    }
+
+    #[test]
+    fn text_in_files_from_before_sizing_is_sized_to_its_text_and_fixed_text_stays_fixed() {
+        let layer = |text: &str, h: f32| format!(r##"{{"name":"T","text":{{"text":"{text}","style":{{"size":50.0,"color":"#FFFFFF","align":"left"}}}},"frame":{{"x":26.0,"y":813.0,"w":1600.0,"h":{h}}}}}"##);
+        let old = format!(r##"{{"templates":[{{"id":"t1","name":"T","layers":[{},{},{}]}}]}}"##, layer("{{Note}}", 80.0), layer("a\\nb", 80.0), layer("Quote", 300.0));
+        let mut p: Project = serde_json::from_str(&old).unwrap();
+        p.upgrade(1);
+        let sizing: Vec<Sizing> = p.templates[0].layers.iter().map(|l| match &l.kind { LayerKind::Text { style, .. } => style.sizing, _ => unreachable!() }).collect();
+        assert_eq!(sizing, [Sizing::AutoWidth, Sizing::AutoHeight, Sizing::AutoHeight], "one line, typed lines, laid out for lines");
+        // In this version, a box fixed on purpose stays fixed.
+        let mut fixed = p.clone();
+        if let LayerKind::Text { style, .. } = &mut fixed.templates[0].layers[0].kind {
+            style.sizing = Sizing::Fixed;
+        }
+        let mut back: Project = serde_json::from_str(&serde_json::to_string(&fixed).unwrap()).unwrap();
+        back.upgrade(2);
+        assert_eq!(back, fixed);
     }
 }

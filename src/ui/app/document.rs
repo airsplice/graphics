@@ -11,6 +11,10 @@ use crate::graphic::Project;
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Working {
+    /// The version of the `graphics` section the project was kept as;
+    /// absent before there was one, version 1.
+    #[serde(default = "first_version")]
+    version: u64,
     file: Option<PathBuf>,
     project: Project,
     /// Changed since it was last saved to its file, or never saved.
@@ -59,6 +63,79 @@ pub struct Settings {
     pub msc_device: u8,
     /// Every MSC command format, or only video ones.
     pub msc_any_format: bool,
+    /// The panels' widths, as dragged.
+    pub panes: Panes,
+    /// After a take, cue the next item in the rundown.
+    pub auto_advance: bool,
+    /// Preview shows program with the cued item taken; off, the cued item
+    /// alone.
+    pub preview_over_program: bool,
+}
+
+/// A panel whose width can be dragged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pane {
+    /// The designer's templates and layers.
+    Layers,
+    /// The designer's inspector.
+    Inspector,
+    Rundown,
+    /// Playout's item panel.
+    Item,
+    /// The designer's templates list, down.
+    Templates,
+}
+
+/// The panels' widths (the templates list's height), in window pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Panes {
+    pub layers: f32,
+    pub inspector: f32,
+    pub rundown: f32,
+    pub item: f32,
+    pub templates: f32,
+}
+
+impl Default for Panes {
+    fn default() -> Self {
+        Panes { layers: 248.0, inspector: 300.0, rundown: 288.0, item: 300.0, templates: 200.0 }
+    }
+}
+
+impl Panes {
+    /// The narrowest and widest a pane can be.
+    pub fn range(pane: Pane) -> (f32, f32) {
+        match pane {
+            Pane::Layers | Pane::Rundown => (180.0, 520.0),
+            Pane::Inspector | Pane::Item => (260.0, 560.0),
+            Pane::Templates => (80.0, 600.0),
+        }
+    }
+
+    pub fn get(&self, pane: Pane) -> f32 {
+        let v = match pane {
+            Pane::Layers => self.layers,
+            Pane::Inspector => self.inspector,
+            Pane::Rundown => self.rundown,
+            Pane::Item => self.item,
+            Pane::Templates => self.templates,
+        };
+        let (lo, hi) = Self::range(pane);
+        if v.is_finite() { v.clamp(lo, hi) } else { lo }
+    }
+
+    pub fn set(&mut self, pane: Pane, v: f32) {
+        let (lo, hi) = Self::range(pane);
+        let v = v.clamp(lo, hi).round();
+        match pane {
+            Pane::Layers => self.layers = v,
+            Pane::Inspector => self.inspector = v,
+            Pane::Rundown => self.rundown = v,
+            Pane::Item => self.item = v,
+            Pane::Templates => self.templates = v,
+        }
+    }
 }
 
 impl Default for Settings {
@@ -75,6 +152,9 @@ impl Default for Settings {
             midi: false,
             msc_device: 1,
             msc_any_format: true,
+            panes: Panes::default(),
+            auto_advance: true,
+            preview_over_program: true,
         }
     }
 }
@@ -94,6 +174,10 @@ fn keep_json<T: Serialize>(path: &Path, value: &T) {
     }
 }
 
+fn first_version() -> u64 {
+    1
+}
+
 fn read_json<T: serde::de::DeserializeOwned + Default>(path: Option<PathBuf>) -> T {
     path.and_then(|p| std::fs::read(&p).ok())
         .and_then(|bytes| serde_json::from_slice(&bytes).map_err(|e| log::warn!("ignoring an unreadable file: {e}")).ok())
@@ -103,7 +187,8 @@ fn read_json<T: serde::de::DeserializeOwned + Default>(path: Option<PathBuf>) ->
 impl Document {
     /// What is kept in `dir`: the document, its project, and the settings.
     pub fn open(dir: Option<PathBuf>) -> (Document, Project, Settings) {
-        let working: Working = read_json(dir.as_ref().map(|d| d.join("working.json")));
+        let mut working: Working = read_json(dir.as_ref().map(|d| d.join("working.json")));
+        working.project.upgrade(working.version);
         let settings: Settings = read_json(dir.as_ref().map(|d| d.join("settings.json")));
         (Document { dir, file: working.file, dirty: working.dirty, dialog_open: false }, working.project, settings)
     }
@@ -111,7 +196,7 @@ impl Document {
     /// Keep `project` as the working project.
     pub fn keep(&self, project: &Project) {
         if let Some(dir) = &self.dir {
-            keep_json(&dir.join("working.json"), &Working { file: self.file.clone(), project: project.clone(), dirty: self.dirty });
+            keep_json(&dir.join("working.json"), &Working { version: crate::project::SECTION_VERSION, file: self.file.clone(), project: project.clone(), dirty: self.dirty });
         }
     }
 
@@ -145,6 +230,29 @@ mod tests {
         let (again, project, settings) = Document::open(Some(dir.clone()));
         assert_eq!((project.width, again.dirty, again.name()), (1280, true, "Election".to_string()));
         assert!(settings.omt && settings.screens[0].1 == Screen::FillAndKey);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_working_project_from_before_sizing_is_brought_forward_and_one_kept_now_is_not() {
+        use crate::graphic::{LayerKind, Sizing};
+        let dir = std::env::temp_dir().join(format!("airsplice-graphics-working-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = r##"{"project":{"templates":[{"id":"t1","name":"T","layers":[{"name":"Line","text":{"text":"Back soon","style":{"size":50.0,"color":"#FFFFFF","align":"left"}},"frame":{"x":26.0,"y":813.0,"w":1600.0,"h":80.0}}]}]}}"##;
+        std::fs::write(dir.join("working.json"), old).unwrap();
+        let sizing = |p: &Project| match &p.templates[0].layers[0].kind {
+            LayerKind::Text { style, .. } => style.sizing,
+            _ => unreachable!(),
+        };
+        let (doc, mut project, _) = Document::open(Some(dir.clone()));
+        assert_eq!(sizing(&project), Sizing::AutoWidth);
+        if let LayerKind::Text { style, .. } = &mut project.templates[0].layers[0].kind {
+            style.sizing = Sizing::Fixed;
+        }
+        doc.keep(&project);
+        let (_, again, _) = Document::open(Some(dir.clone()));
+        assert_eq!(sizing(&again), Sizing::Fixed);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

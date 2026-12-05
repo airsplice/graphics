@@ -43,7 +43,7 @@ pub enum Command {
     Take(usize),
     /// Cue entry n: select it as the next to take, without taking it.
     Cue(usize),
-    /// Take the cued entry (or the one after the last taken).
+    /// Take the cued entry.
     Next,
     /// Take out what is on playout layer n (from 1).
     OutLayer(u32),

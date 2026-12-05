@@ -10,7 +10,7 @@ key it does not know, when it writes the file back.
 ```yaml
 version: 1
 graphics:
-  version: 1
+  version: 2
   width: 1920
   height: 1080
   templates:
@@ -50,7 +50,7 @@ graphics:
 
 | Key | Meaning |
 |---|---|
-| `version` | the section's version, 1 |
+| `version` | the section's version, 2 |
 | `width`, `height` | the canvas, in pixels |
 | `templates` | the graphics to fill in |
 | `rundown` | the items to play, in order |
@@ -59,6 +59,12 @@ graphics:
 The section's `version` changes only when one of its keys changes meaning
 or shape; adding an optional key does not change it. A project from a
 newer version is refused before anything else in it is read.
+
+Version 1 had no `sizing`, and a style's `color` was always a color:
+every text and clock had a fixed box. A
+version 1 project is read with each one sized to its text, as ready-made
+templates are (`auto_height` when its text has several lines or its box
+has room for about two, otherwise `auto_width`), so it shows where it did.
 
 ### Templates
 
@@ -70,21 +76,35 @@ newer version is refused before anything else in it is read.
 | `fields` | the names its text uses (`{Name}`), each with a `default` |
 
 A layer has a `name`, a `frame` (`x`, `y`, `w`, `h` in canvas pixels from
-the top left), an optional `opacity` (0 to 1), optional `in` and `out`
+the top left), an optional `opacity` (0 to 1), optional `hidden` and
+`locked` (true when the layer is not drawn, or not picked on the canvas), optional `in` and `out`
 animations, and one of:
 
 | Key | Holds |
 |---|---|
 | `text` | `text` (with placeholders) and a `style` |
-| `shape` | `fill` (`solid: color`, or `gradient: {from, to, angle}`, angle in degrees, 0 left to right, 90 top to bottom), optional `radius` and `stroke: {color, width}` |
-| `image` | `path` and `fit` (`contain`, `cover` or `stretch`) |
+| `shape` | `fill` (a paint: `solid: color`, or `gradient: {from, to, angle}`, angle in degrees, 0 left to right, 90 top to bottom), and optionally `form`, `radius` (a rectangle's corners) and `stroke: {paint, width}` (inside the edge; files from before gradient outlines have `color` in place of `paint`, read as solid) |
+| `image` | `path` (a PNG, JPEG, WebP, GIF or SVG file) and `fit` (`contain`, `cover` or `stretch`) |
 | `ticker` | `items` (`lines: text`, one item a line, or `feed: Feed:ref`), a `style`, `speed` (pixels a second) and a `separator` |
 | `clock` | `clock` (`time_of_day: {format}`, `countdown: {seconds, format}` or `count_up: {format}`) and a `style` |
 
-A style has `size` (pixels), `weight` (100 to 900), `color`, `align`
+A shape's `form` is `rectangle` when absent, `ellipse`, `line` (from the
+frame's top left to its bottom right, or with `{flip: true}` from its
+bottom left to its top right; drawn with its `stroke`), `polygon: {sides}`
+(pointing up), `star: {points, inner}` (`inner` 0 to 1, how far out the
+inner corners are) or `parallelogram: {slant}` (pixels its top edge sits
+right of its bottom, left when negative). Each fills its frame.
+
+A style has `size` (pixels), `weight` (100 to 900), `color` (a color, or
+`gradient: {from, to, angle}` across the text's box), `align`
 (`left`, `center`, `right`), `valign` (`top`, `middle`, `bottom`), and
 optionally `font` (a family; absent for the system's sans serif),
-`italic` and `shadow: {color, dx, dy, blur}`. Colors are `#RRGGBB` or
+`italic`, `shadow: {color, dx, dy, blur}` and, for text and clocks,
+`sizing`: absent for a fixed box (the frame: text wraps to its width and
+is cut at its edges), `auto_width` (on its lines as typed, as wide and
+high as the text, pinned in the frame by `align` and `valign`) or
+`auto_height` (wrapped to the frame's width, as high as the text, pinned
+by `valign`). Colors are `#RRGGBB` or
 `#RRGGBBAA`.
 
 A clock's format uses `HH` or `H` (hours), `hh` or `h` (12-hour), `mm` or

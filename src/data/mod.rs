@@ -93,6 +93,8 @@ struct Source {
     path: PathBuf,
     kind: Result<Kind, String>,
     sheet: String,
+    /// A spreadsheet's sheets, by name, as last read.
+    sheets: Vec<String>,
     /// The last good contents.
     content: Option<Content>,
     problem: Option<String>,
@@ -146,6 +148,7 @@ impl Feeds {
                 name,
                 path,
                 sheet: feed.sheet.clone(),
+                sheets: Vec::new(),
                 content: None,
                 problem: None,
                 stamp: None,
@@ -239,6 +242,11 @@ impl Feeds {
     /// A feed's contents, for the UI to preview: rows of cells as text, rows
     /// possibly of different lengths. None for a JSON feed, an unknown name,
     /// or a feed never read cleanly.
+    /// A spreadsheet feed's sheets, by name.
+    pub fn sheets(&self, name: &str) -> Vec<String> {
+        self.source(name).map(|s| s.sheets.clone()).unwrap_or_default()
+    }
+
     pub fn table(&self, name: &str) -> Option<Vec<Vec<String>>> {
         match &self.source(name)?.content {
             Some(Content::Table(rows)) => Some(rows.clone()),
@@ -299,7 +307,9 @@ impl Source {
             }
         };
         self.stamp = stamp(&self.path);
-        match read_file(&self.path, kind, &self.sheet) {
+        let (read, sheets) = read_file(&self.path, kind, &self.sheet);
+        self.sheets = sheets;
+        match read {
             Ok(content) => {
                 let changed = self.content.as_ref() != Some(&content) || self.problem.is_some();
                 self.content = Some(content);
@@ -366,17 +376,25 @@ fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
     Some((meta.modified().ok()?, meta.len()))
 }
 
-fn read_file(path: &Path, kind: Kind, sheet: &str) -> Result<Content, String> {
-    let bytes = std::fs::read(path).map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound => format!("{} can't be found", path.display()),
-        _ => format!("Can't read {}: {e}", path.display()),
-    })?;
+/// A file's contents, and a spreadsheet's sheet names (read even when
+/// the sheet asked for is not among them).
+fn read_file(path: &Path, kind: Kind, sheet: &str) -> (Result<Content, String>, Vec<String>) {
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) => {
+            let problem = match e.kind() {
+                std::io::ErrorKind::NotFound => format!("{} can't be found", path.display()),
+                _ => format!("Can't read {}: {e}", path.display()),
+            };
+            return (Err(problem), Vec::new());
+        }
+    };
     if bytes.is_empty() {
-        return Err(format!("{} is empty", path.display()));
+        return (Err(format!("{} is empty", path.display())), Vec::new());
     }
     match kind {
-        Kind::Csv => read_csv(&bytes).map(Content::Table),
-        Kind::Json => serde_json::from_slice(&bytes).map(Content::Json).map_err(|e| format!("Not valid JSON: {e}")),
+        Kind::Csv => (read_csv(&bytes).map(Content::Table), Vec::new()),
+        Kind::Json => (serde_json::from_slice(&bytes).map(Content::Json).map_err(|e| format!("Not valid JSON: {e}")), Vec::new()),
         _ => {
             // A damaged file must not take the app down with it.
             let read = catch_unwind(AssertUnwindSafe(|| {
@@ -388,7 +406,8 @@ fn read_file(path: &Path, kind: Kind, sheet: &str) -> Result<Content, String> {
                     _ => read_sheet(Ods::new(cursor), sheet),
                 }
             }));
-            read.unwrap_or_else(|_| Err("Can't read the spreadsheet".into())).map(Content::Table)
+            let (rows, names) = read.unwrap_or_else(|_| (Err("Can't read the spreadsheet".into()), Vec::new()));
+            (rows.map(Content::Table), names)
         }
     }
 }
@@ -403,23 +422,30 @@ fn read_csv(bytes: &[u8]) -> Result<Vec<Vec<String>>, String> {
     Ok(trim(rows))
 }
 
-fn read_sheet<R, E>(workbook: Result<R, E>, sheet: &str) -> Result<Vec<Vec<String>>, String>
+/// A sheet's cells, and the workbook's sheet names.
+fn read_sheet<R, E>(workbook: Result<R, E>, sheet: &str) -> (Result<Vec<Vec<String>>, String>, Vec<String>)
 where
     R: Reader<Cursor<Vec<u8>>, Error = E>,
     E: std::fmt::Display,
 {
-    let mut workbook = workbook.map_err(|e| format!("Not a readable spreadsheet: {e}"))?;
+    let mut workbook = match workbook {
+        Ok(w) => w,
+        Err(e) => return (Err(format!("Not a readable spreadsheet: {e}")), Vec::new()),
+    };
+    let names = workbook.sheet_names();
     let range = if sheet.is_empty() {
-        workbook.worksheet_range_at(0).ok_or("The spreadsheet has no sheets")?
+        match workbook.worksheet_range_at(0) {
+            Some(r) => r,
+            None => return (Err("The spreadsheet has no sheets".into()), names),
+        }
     } else {
-        let names = workbook.sheet_names();
         if !names.iter().any(|n| n == sheet) {
-            return Err(format!("No sheet called {sheet} (there are {})", names.join(", ")));
+            let problem = format!("No sheet called {sheet} (there are {})", names.join(", "));
+            return (Err(problem), names);
         }
         workbook.worksheet_range(sheet)
     };
-    let range = range.map_err(|e| format!("Can't read the sheet: {e}"))?;
-    Ok(grid(&range))
+    (range.map(|r| grid(&r)).map_err(|e| format!("Can't read the sheet: {e}")), names)
 }
 
 /// A sheet's cells as text, from A1.
@@ -796,6 +822,9 @@ mod tests {
         );
         assert_eq!(feeds.problems().keys().collect::<Vec<_>>(), ["Bad"], "{:?}", feeds.problems());
         assert!(feeds.problems()["Bad"].contains("No sheet called Nope"));
+        let sheets = feeds.sheets("First");
+        assert!(sheets.len() >= 2 && sheets.contains(&"Scores".to_string()), "the sheets to pick from: {sheets:?}");
+        assert_eq!(feeds.sheets("Bad"), sheets, "known even when the one asked for is not there");
         let v = |r: &str| feeds.value("First", r);
         assert_eq!(v("A1").as_deref(), Some("Team"));
         assert_eq!(v("B2").as_deref(), Some("3"), "whole numbers without .0");

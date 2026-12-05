@@ -354,7 +354,7 @@ mod tests {
         let scene = Scene {
             layers: vec![Drawn {
                 frame: Frame { x: 0.0, y: 0.0, w: 64.0, h: 36.0 },
-                content: Content::Shape { fill: Paint::Solid(Color { r: 255, g: 0, b: 0, a: 128 }), radius: 0.0, stroke: None },
+                content: Content::Shape { form: crate::graphic::Form::Rectangle, fill: Paint::Solid(Color { r: 255, g: 0, b: 0, a: 128 }), radius: 0.0, stroke: None },
                 look: Look::default(),
             }],
         };

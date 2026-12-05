@@ -42,15 +42,42 @@ impl Studio {
     pub(in crate::ui) fn select_template(&mut self, id: &str, cx: &mut Context<Self>) {
         self.commit_editing(cx);
         self.template = Some(id.to_string());
-        self.layer = None;
+        self.select_only(None);
         self.design_stale = true;
         cx.notify();
     }
 
-    pub(in crate::ui) fn select_layer(&mut self, ix: Option<usize>, cx: &mut Context<Self>) {
+    /// Select a layer from the list: alone, or with Shift or Cmd added to
+    /// (or taken from) the selection.
+    pub(in crate::ui) fn select_layer(&mut self, ix: Option<usize>, add: bool, cx: &mut Context<Self>) {
         self.commit_editing(cx);
-        self.layer = ix;
+        match (ix, add) {
+            (Some(i), true) => self.toggle_selected(i),
+            _ => self.select_only(ix),
+        }
         cx.notify();
+    }
+
+    /// The field values layer text is filled with in the designer: the
+    /// template's defaults under the selected item's own, when it fills
+    /// this template in.
+    pub(in crate::ui) fn design_fields(&self) -> std::collections::BTreeMap<String, String> {
+        let mut out = std::collections::BTreeMap::new();
+        let Some(t) = self.current_template() else { return out };
+        out.extend(t.fields.iter().map(|f| (f.name.clone(), f.default.clone())));
+        if let Some(i) = self.item.and_then(|i| self.project.rundown.get(i)).filter(|i| i.template == t.id) {
+            out.extend(i.fields.iter().map(|(k, v)| (k.clone(), v.clone())));
+        }
+        out
+    }
+
+    /// A text layer's text as the canvas shows it, and where each
+    /// placeholder's value is in it.
+    pub(in crate::ui) fn layer_fill(&self, layer: &Layer) -> (String, Vec<crate::graphic::text::Span>) {
+        match &layer.kind {
+            LayerKind::Text { text, .. } => crate::graphic::text::fill_spans(text, &self.design_fields(), &self.feeds),
+            _ => (String::new(), Vec::new()),
+        }
     }
 
     pub(in crate::ui) fn new_template(&mut self, preset: Preset, cx: &mut Context<Self>) {
@@ -66,8 +93,28 @@ impl Studio {
         }
         self.project.templates.push(t);
         self.template = Some(id);
-        self.layer = None;
+        self.select_only(None);
         self.changed(cx);
+    }
+
+    pub(in crate::ui) fn rename_template(&mut self, id: &str, name: &str, cx: &mut Context<Self>) {
+        let name = name.trim();
+        if name.is_empty() {
+            return;
+        }
+        if let Some(t) = self.project.templates.iter_mut().find(|t| t.id == id)
+            && t.name != name
+        {
+            t.name = name.to_string();
+            self.changed(cx);
+        }
+    }
+
+    pub(in crate::ui) fn rename_layer(&mut self, ix: usize, name: &str, cx: &mut Context<Self>) {
+        let name = name.trim().to_string();
+        if self.current_template().and_then(|t| t.layers.get(ix)).is_some_and(|l| l.name != name) {
+            self.edit_template(cx, |t| t.layers[ix].name = name);
+        }
     }
 
     pub(in crate::ui) fn duplicate_template(&mut self, cx: &mut Context<Self>) {
@@ -93,59 +140,302 @@ impl Studio {
         let at = self.project.templates.iter().position(|t| t.id == id).unwrap_or(0);
         self.project.templates.retain(|t| t.id != id);
         self.template = self.project.templates.get(at.min(self.project.templates.len().saturating_sub(1))).map(|t| t.id.clone());
-        self.layer = None;
+        self.select_only(None);
         self.changed(cx);
     }
 
     /// Add a layer of `kind` ("text", "shape", "image", "ticker", "clock")
     /// on top, and select it.
     pub(in crate::ui) fn add_layer(&mut self, kind: &str, cx: &mut Context<Self>) {
-        self.commit_editing(cx);
         let layer = presets::new_layer(kind, self.project.width, self.project.height);
+        self.add_layer_value(layer, cx);
+    }
+
+    /// Add `layer` on top, named apart from the others, and select it.
+    pub(in crate::ui) fn add_layer_value(&mut self, mut layer: Layer, cx: &mut Context<Self>) {
+        self.commit_editing(cx);
         let mut at = 0;
         self.edit_template(cx, |t| {
+            let base = layer.name.clone();
+            let mut n = 1;
+            while t.layers.iter().any(|l| l.name == layer.name) {
+                n += 1;
+                layer.name = format!("{base} {n}");
+            }
             t.layers.push(layer);
             at = t.layers.len() - 1;
         });
-        self.layer = Some(at);
+        self.select_only(Some(at));
     }
 
-    pub(in crate::ui) fn delete_layer(&mut self, cx: &mut Context<Self>) {
-        let Some(l) = self.layer else { return };
+    /// Delete the selected layers.
+    pub(in crate::ui) fn delete_selected_layers(&mut self, cx: &mut Context<Self>) {
+        let sel = self.selected();
+        if sel.is_empty() {
+            return;
+        }
+        self.commit_editing(cx);
         self.edit_template(cx, |t| {
-            if l < t.layers.len() {
-                t.layers.remove(l);
+            for i in sel.iter().rev() {
+                if *i < t.layers.len() {
+                    t.layers.remove(*i);
+                }
             }
         });
-        self.layer = None;
+        self.select_only(None);
     }
 
-    /// Move the selected layer up (towards the top, `by` 1) or down.
-    pub(in crate::ui) fn move_layer(&mut self, by: isize, cx: &mut Context<Self>) {
-        let Some(l) = self.layer else { return };
-        let mut to = l;
+    /// Duplicate the selected layers, each just above itself, offset a
+    /// little; the copies are selected.
+    pub(in crate::ui) fn duplicate_selected_layers(&mut self, cx: &mut Context<Self>) {
+        let sel = self.selected();
+        let Some(t) = self.current_template() else { return };
+        let copies: Vec<Layer> = sel.iter().filter_map(|i| t.layers.get(*i).cloned()).collect();
+        if copies.is_empty() {
+            return;
+        }
+        self.paste_layer_values(copies, 20.0, cx);
+    }
+
+    /// Put `layers` on top, offset by `by`, and select them.
+    fn paste_layer_values(&mut self, layers: Vec<Layer>, by: f32, cx: &mut Context<Self>) {
+        self.commit_editing(cx);
+        let mut added = Vec::new();
         self.edit_template(cx, |t| {
-            let target = l as isize + by;
-            if target >= 0 && (target as usize) < t.layers.len() {
-                t.layers.swap(l, target as usize);
-                to = target as usize;
+            for mut l in layers {
+                l.frame.x += by;
+                l.frame.y += by;
+                let base = l.name.clone();
+                let mut n = 1;
+                while t.layers.iter().any(|o| o.name == l.name) {
+                    n += 1;
+                    l.name = format!("{base} {n}");
+                }
+                t.layers.push(l);
+                added.push(t.layers.len() - 1);
             }
         });
-        self.layer = Some(to);
+        self.layer = added.last().copied();
+        self.also = added.iter().copied().filter(|i| Some(*i) != self.layer).collect();
     }
 
-    pub(in crate::ui) fn set_align(&mut self, align: Align, cx: &mut Context<Self>) {
+    /// The selected layers onto the clipboard, as the file writes them.
+    pub(in crate::ui) fn copy_layers(&mut self, cut: bool, cx: &mut Context<Self>) {
+        let Some(t) = self.current_template() else { return };
+        let layers: Vec<&Layer> = self.selected().into_iter().filter_map(|i| t.layers.get(i)).collect();
+        if layers.is_empty() {
+            return;
+        }
+        if let Ok(json) = serde_json::to_string(&LayerClip { airsplice_graphics_layers: layers.into_iter().cloned().collect() }) {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(json));
+        }
+        if cut {
+            self.delete_selected_layers(cx);
+        }
+    }
+
+    /// Layers from the clipboard, if it holds some.
+    pub(in crate::ui) fn paste_layers(&mut self, cx: &mut Context<Self>) {
+        let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else { return };
+        let Ok(clip) = serde_json::from_str::<LayerClip>(&text) else { return };
+        if self.template.is_none() || clip.airsplice_graphics_layers.is_empty() {
+            return;
+        }
+        // Over the originals when they are still there, else in place.
+        let over = self.current_template().is_some_and(|t| clip.airsplice_graphics_layers.iter().any(|c| t.layers.iter().any(|l| l.frame == c.frame)));
+        self.paste_layer_values(clip.airsplice_graphics_layers, if over { 20.0 } else { 0.0 }, cx);
+    }
+
+    /// Move layer `from` to `to` (both counted from the bottom), as a drag
+    /// in the list does.
+    pub(in crate::ui) fn move_layer_to(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        if from == to {
+            return;
+        }
+        self.edit_template(cx, |t| {
+            if from < t.layers.len() && to < t.layers.len() {
+                let l = t.layers.remove(from);
+                t.layers.insert(to, l);
+            }
+        });
+        self.select_only(Some(to));
+    }
+
+    /// Restack the selected layers: to the top or bottom, or one step.
+    pub(in crate::ui) fn arrange(&mut self, how: Arrange, cx: &mut Context<Self>) {
+        let sel = self.selected();
+        let Some(t) = self.current_template() else { return };
+        if sel.is_empty() {
+            return;
+        }
+        let n = t.layers.len();
+        let mut order: Vec<usize> = (0..n).collect();
+        match how {
+            Arrange::Front => {
+                order.retain(|i| !sel.contains(i));
+                order.extend(&sel);
+            }
+            Arrange::Back => {
+                let mut front: Vec<usize> = sel.clone();
+                front.extend(order.iter().filter(|i| !sel.contains(i)));
+                order = front;
+            }
+            Arrange::Forward => {
+                for p in (0..n.saturating_sub(1)).rev() {
+                    if sel.contains(&order[p]) && !sel.contains(&order[p + 1]) {
+                        order.swap(p, p + 1);
+                    }
+                }
+            }
+            Arrange::Backward => {
+                for p in 1..n {
+                    if sel.contains(&order[p]) && !sel.contains(&order[p - 1]) {
+                        order.swap(p, p - 1);
+                    }
+                }
+            }
+        }
+        let primary = self.layer;
+        self.edit_template(cx, |t| {
+            let old = std::mem::take(&mut t.layers);
+            t.layers = order.iter().map(|i| old[*i].clone()).collect();
+        });
+        let place = |i: usize| order.iter().position(|o| *o == i).unwrap_or(i);
+        self.layer = primary.map(place);
+        self.also = sel.iter().map(|i| place(*i)).filter(|i| Some(*i) != self.layer).collect();
+    }
+
+    /// Line the selected layers up on an edge or centre: of the selection
+    /// when there are several, of the canvas when there is one.
+    pub(in crate::ui) fn align_layers(&mut self, to: LineUp, cx: &mut Context<Self>) {
+        let sel = self.selected();
+        let Some(t) = self.current_template() else { return };
+        // Each layer as it shows: text sized to itself by its text.
+        let boxes: Vec<(usize, crate::graphic::Frame)> = sel.iter().filter_map(|i| t.layers.get(*i).map(|l| (*i, self.box_of(*i, l)))).collect();
+        let area = if boxes.len() > 1 { canvas::bounds(boxes.iter().map(|(_, f)| *f)) } else { Some(crate::graphic::Frame { x: 0.0, y: 0.0, w: self.project.width as f32, h: self.project.height as f32 }) };
+        let Some(b) = area else { return };
+        self.edit_template(cx, |t| {
+            for (i, f) in &boxes {
+                let Some(l) = t.layers.get_mut(*i).filter(|l| !l.locked) else { continue };
+                let (dx, dy) = match to {
+                    LineUp::Left => (b.x - f.x, 0.0),
+                    LineUp::Center => ((b.x + (b.w - f.w) / 2.0).round() - f.x, 0.0),
+                    LineUp::Right => (b.x + b.w - f.w - f.x, 0.0),
+                    LineUp::Top => (0.0, b.y - f.y),
+                    LineUp::Middle => (0.0, (b.y + (b.h - f.h) / 2.0).round() - f.y),
+                    LineUp::Bottom => (0.0, b.y + b.h - f.h - f.y),
+                };
+                l.frame.x += dx;
+                l.frame.y += dy;
+            }
+        });
+    }
+
+    /// Space three or more selected layers evenly, across or down.
+    pub(in crate::ui) fn distribute_layers(&mut self, across: bool, cx: &mut Context<Self>) {
+        let sel = self.selected();
+        let Some(t) = self.current_template() else { return };
+        let mut frames: Vec<(usize, crate::graphic::Frame)> = sel.iter().filter_map(|i| t.layers.get(*i).map(|l| (*i, self.box_of(*i, l)))).collect();
+        if frames.len() < 3 {
+            return;
+        }
+        let key = |f: &crate::graphic::Frame| if across { f.x } else { f.y };
+        frames.sort_by(|a, b| key(&a.1).total_cmp(&key(&b.1)));
+        let size = |f: &crate::graphic::Frame| if across { f.w } else { f.h };
+        let (first, last) = (frames[0].1, frames[frames.len() - 1].1);
+        let span = key(&last) + size(&last) - key(&first);
+        let gap = (span - frames.iter().map(|(_, f)| size(f)).sum::<f32>()) / (frames.len() - 1) as f32;
+        let mut at = key(&first);
+        let mut placed = Vec::new();
+        for (i, f) in &frames {
+            // How far it moves.
+            placed.push((*i, at.round() - key(f)));
+            at += size(f) + gap;
+        }
+        self.edit_template(cx, |t| {
+            for (i, d) in &placed {
+                if let Some(l) = t.layers.get_mut(*i) {
+                    if across { l.frame.x += *d } else { l.frame.y += *d }
+                }
+            }
+        });
+    }
+
+    pub(in crate::ui) fn toggle_hidden(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.edit_template(cx, |t| {
+            if let Some(l) = t.layers.get_mut(ix) {
+                l.hidden = !l.hidden;
+            }
+        });
+    }
+
+    pub(in crate::ui) fn toggle_locked(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.edit_template(cx, |t| {
+            if let Some(l) = t.layers.get_mut(ix) {
+                l.locked = !l.locked;
+            }
+        });
+    }
+
+    pub(in crate::ui) fn set_font(&mut self, family: &str, cx: &mut Context<Self>) {
+        let family = family.to_string();
         self.edit_layer(cx, |l| {
             if let Some(s) = style_mut(l) {
-                s.align = align;
+                s.font = family;
+            }
+        });
+    }
+
+    pub(in crate::ui) fn set_weight(&mut self, weight: u16, cx: &mut Context<Self>) {
+        self.edit_layer(cx, |l| {
+            if let Some(s) = style_mut(l) {
+                s.weight = weight.clamp(100, 900);
+            }
+        });
+    }
+
+    /// Bold on (700) or off (400).
+    pub(in crate::ui) fn toggle_bold(&mut self, cx: &mut Context<Self>) {
+        self.edit_layer(cx, |l| {
+            if let Some(s) = style_mut(l) {
+                s.weight = if s.weight >= 600 { 400 } else { 700 };
+            }
+        });
+    }
+
+    pub(in crate::ui) fn set_ticker_feed(&mut self, feed: &str, cx: &mut Context<Self>) {
+        let feed = feed.to_string();
+        self.edit_layer(cx, |l| {
+            if let LayerKind::Ticker { items, .. } = &mut l.kind {
+                let column = match items {
+                    TickerItems::Feed(f) => f.split_once(':').map_or("A".to_string(), |(_, c)| c.to_string()),
+                    TickerItems::Lines(_) => "A".to_string(),
+                };
+                *items = TickerItems::Feed(format!("{feed}:{column}"));
+            }
+        });
+    }
+
+    /// Justify the text of every selected layer with text in its box; the
+    /// boxes stay where they are.
+    pub(in crate::ui) fn set_align(&mut self, align: Align, cx: &mut Context<Self>) {
+        let sel = self.selected();
+        self.edit_template(cx, |t| {
+            for i in &sel {
+                if let Some(s) = t.layers.get_mut(*i).and_then(style_mut) {
+                    s.align = align;
+                }
             }
         });
     }
 
     pub(in crate::ui) fn set_valign(&mut self, valign: VAlign, cx: &mut Context<Self>) {
-        self.edit_layer(cx, |l| {
-            if let Some(s) = style_mut(l) {
-                s.valign = valign;
+        let sel = self.selected();
+        self.edit_template(cx, |t| {
+            for i in &sel {
+                if let Some(s) = t.layers.get_mut(*i).and_then(style_mut) {
+                    s.valign = valign;
+                }
             }
         });
     }
@@ -178,14 +468,45 @@ impl Studio {
     }
 
     /// A shape filled with one color, or a gradient from it.
-    pub(in crate::ui) fn set_gradient(&mut self, gradient: bool, cx: &mut Context<Self>) {
+    /// A paint in one color, or a gradient, on every selected layer that
+    /// has it.
+    pub(in crate::ui) fn set_gradient(&mut self, (of, gradient): (PaintOf, bool), cx: &mut Context<Self>) {
+        let sel = self.selected();
+        self.edit_template(cx, |t| {
+            for i in &sel {
+                if let Some(p) = t.layers.get_mut(*i).and_then(|l| super::typing::paint_mut(l, of)) {
+                    *p = gradient_or_solid(*p, gradient);
+                }
+            }
+        });
+    }
+
+    /// A shape's form: what it is turned into keeps its colors.
+    pub(in crate::ui) fn set_form(&mut self, to: crate::graphic::Form, cx: &mut Context<Self>) {
         self.edit_layer(cx, |l| {
-            if let LayerKind::Shape { fill, .. } = &mut l.kind {
-                *fill = match (*fill, gradient) {
-                    (Paint::Solid(c), true) => Paint::Gradient { from: c, to: crate::graphic::Color { a: 0, ..c }, angle: 0.0 },
-                    (Paint::Gradient { from, .. }, false) => Paint::Solid(from),
-                    (same, _) => same,
-                };
+            if let LayerKind::Shape { form, stroke, fill, .. } = &mut l.kind {
+                // The same kind again keeps its numbers.
+                if std::mem::discriminant(form) == std::mem::discriminant(&to) {
+                    return;
+                }
+                *form = to;
+                // A line is drawn with its outline: it takes the fill's color.
+                if to.is_line() && stroke.is_none() {
+                    *stroke = Some(crate::graphic::Stroke { paint: *fill, width: 4.0 });
+                }
+            }
+        });
+    }
+
+    /// How a text's box follows it.
+    pub(in crate::ui) fn set_sizing(&mut self, sizing: crate::graphic::Sizing, cx: &mut Context<Self>) {
+        let Some(ix) = self.layer else { return };
+        let Some(b) = self.layer_box(ix) else { return };
+        self.edit_layer(cx, |l| {
+            // Pinned where it shows now.
+            l.frame = b;
+            if let Some(s) = style_mut(l) {
+                s.sizing = sizing;
             }
         });
     }
@@ -195,7 +516,7 @@ impl Studio {
             if let LayerKind::Shape { stroke, .. } = &mut l.kind {
                 *stroke = match stroke {
                     Some(_) => None,
-                    None => Some(crate::graphic::Stroke { color: crate::graphic::Color::WHITE, width: 2.0 }),
+                    None => Some(crate::graphic::Stroke { paint: Paint::Solid(crate::graphic::Color::WHITE), width: 2.0 }),
                 };
             }
         });
@@ -264,7 +585,43 @@ impl Studio {
     }
 }
 
+/// How `arrange` restacks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Arrange {
+    Front,
+    Forward,
+    Backward,
+    Back,
+}
+
+/// What `align_layers` lines up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineUp {
+    Left,
+    Center,
+    Right,
+    Top,
+    Middle,
+    Bottom,
+}
+
+/// Layers on the clipboard: marked, so other text is not taken for them.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct LayerClip {
+    airsplice_graphics_layers: Vec<Layer>,
+}
+
 /// A layer's text style, if it has text.
+/// A paint made a gradient (from its color to clear) or one color (where
+/// its gradient started).
+fn gradient_or_solid(p: Paint, gradient: bool) -> Paint {
+    match (p, gradient) {
+        (Paint::Solid(c), true) => Paint::Gradient { from: c, to: crate::graphic::Color { a: 0, ..c }, angle: 0.0 },
+        (Paint::Gradient { from, .. }, false) => Paint::Solid(from),
+        (same, _) => same,
+    }
+}
+
 pub(in crate::ui) fn style_mut(l: &mut Layer) -> Option<&mut crate::graphic::TextStyle> {
     match &mut l.kind {
         LayerKind::Text { style, .. } | LayerKind::Ticker { style, .. } | LayerKind::Clock { style, .. } => Some(style),

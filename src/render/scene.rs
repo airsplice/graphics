@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use crate::graphic::{Fit, Frame, Paint, Stroke, TextStyle};
+use crate::graphic::{Fit, Form, Frame, Paint, Stroke, TextStyle};
 
 /// The layers showing, bottom first.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -26,8 +26,9 @@ pub struct Drawn {
 pub enum Content {
     /// Text already filled in, wrapped to the frame's width and aligned in
     /// it.
+    /// Text already filled in, in its box as `style.sizing` makes it.
     Text { text: String, style: TextStyle },
-    Shape { fill: Paint, radius: f32, stroke: Option<Stroke> },
+    Shape { form: Form, fill: Paint, radius: f32, stroke: Option<Stroke> },
     Image { path: PathBuf, fit: Fit },
     /// Items scrolling right to left, one after another with `separator`
     /// between, repeating: the first item starts at the frame's right edge

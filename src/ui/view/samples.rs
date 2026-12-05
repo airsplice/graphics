@@ -18,7 +18,7 @@ impl Studio {
         let s = self.samples.as_ref()?;
         let sets = Set::ALL.map(|set| {
             let id = format!("sample-set-{}", set.label());
-            pill(ElementId::Name(id.clone().into()), set.label(), s.set == set).debug_selector(move || id.clone()).on_click(cx.listener(move |this, _, _, cx| this.choose_sample(Some(set), None, cx)))
+            Button::new(ElementId::Name(id.clone().into())).label(set.label()).small().selected(s.set == set).debug_selector(move || id.clone()).on_click(cx.listener(move |this, _, _, cx| this.choose_sample(Some(set), None, cx)))
         });
         let themes = THEMES.iter().enumerate().map(|(i, t)| {
             let on = s.theme == i;
@@ -55,7 +55,7 @@ impl Studio {
         });
         let ratio = self.project.height as f32 / self.project.width as f32;
         let previews = s.previews.iter().enumerate().map(|(i, image)| {
-            div().w(px(THUMB)).h(px(THUMB * ratio)).flex_none().rounded(px(4.)).overflow_hidden().border_1().border_color(Theme::border_variant()).child(Self::picture(Some(image.clone()), ("sample-preview", i)))
+            div().w(px(THUMB)).h(px(THUMB * ratio)).flex_none().rounded(px(4.)).overflow_hidden().border_1().border_color(Theme::border_variant()).child(picture(Some(image.clone()), ("sample-preview", i)))
         });
         let close = |this: &mut Self, cx: &mut Context<Self>| this.close_samples(cx);
         Some(
@@ -87,11 +87,11 @@ impl Studio {
                         .shadow_lg()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(
-                            div().flex().items_center().justify_between().child(div().font_weight(FontWeight::SEMIBOLD).child("Samples")).child(icon_button("samples-close", Icon::Close, false, cx.listener(|this, _, _, cx| this.close_samples(cx)))),
+                            div().flex().items_center().justify_between().child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Samples")).child(tool_button("samples-close", Icon::Close, "Close").on_click(cx.listener(|this, _, _, cx| this.close_samples(cx)))),
                         )
-                        .child(heading("SET"))
+                        .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(Theme::text_muted()).child("SET"))
                         .child(div().flex().flex_wrap().gap(px(6.)).children(sets))
-                        .child(heading("THEME"))
+                        .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(Theme::text_muted()).child("THEME"))
                         .child(div().flex().flex_wrap().gap(px(6.)).children(themes))
                         .child(div().flex().flex_wrap().gap(px(12.)).children(previews))
                         .child(
@@ -99,8 +99,8 @@ impl Studio {
                                 .flex()
                                 .gap(px(8.))
                                 .child(div().flex_1())
-                                .child(button("samples-add", "Add to this project", Some(Icon::Plus), Tone::Plain, true).debug_selector(|| "samples-add".into()).on_click(cx.listener(|this, _, _, cx| this.add_chosen_samples(cx))))
-                                .child(button("samples-open", "Open as a new project", None, Tone::Primary, true).debug_selector(|| "samples-open".into()).on_click(cx.listener(|this, _, window, cx| this.open_chosen_samples(window, cx)))),
+                                .child(Button::new("samples-add").label("Add to This Project").icon(glyph(Icon::Plus)).debug_selector(|| "samples-add".into()).on_click(cx.listener(|this, _, _, cx| this.add_chosen_samples(cx))))
+                                .child(Button::new("samples-open").label("Open as New Project").primary().debug_selector(|| "samples-open".into()).on_click(cx.listener(|this, _, window, cx| this.open_chosen_samples(window, cx)))),
                         ),
                 )
                 .into_any_element(),

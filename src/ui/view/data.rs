@@ -19,46 +19,53 @@ fn column(mut n: usize) -> String {
 }
 
 impl Studio {
-    pub(super) fn render_data(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_data(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let problems = self.feeds.problems();
-        let feeds = self
-            .project
-            .feeds
-            .iter()
-            .enumerate()
-            .map(|(i, f)| {
-                let problem = problems.get(&f.name).cloned();
-                let spreadsheet = f.path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["xlsx", "xlsm", "xlsb", "xls", "ods"].contains(&e.to_ascii_lowercase().as_str()));
+        let mut cards = Vec::new();
+        for (i, f) in self.project.feeds.clone().iter().enumerate() {
+            let problem = problems.get(&f.name).cloned();
+            let ext = f.path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
+            let spreadsheet = ["xlsx", "xlsm", "xlsb", "xls", "ods"].contains(&ext.as_str());
+            let kind = match ext.as_str() {
+                "json" => Icon::Json,
+                "csv" => Icon::Table,
+                _ => Icon::Spreadsheet,
+            };
+            let name = self.field(Field::FeedName(i), "", window, cx);
+            let sheet = spreadsheet.then(|| self.dropdown(Pick::FeedSheet(i), "First sheet", window, cx));
+            cards.push(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(4.))
-                    .p(px(10.))
-                    .rounded(px(6.))
+                    .gap(px(8.))
+                    .p(px(12.))
+                    .rounded(px(8.))
                     .border_1()
                     .border_color(if problem.is_some() { Theme::error() } else { Theme::border_variant() })
                     .bg(Theme::panel_bg())
                     .child(
                         div()
                             .flex()
-                            .items_end()
-                            .gap(px(8.))
-                            .child(self.labeled("Name", Field::FeedName(i), 160., "", cx))
-                            .when(spreadsheet, |el| el.child(self.labeled("Sheet", Field::FeedSheet(i), 120., "First", cx)))
+                            .items_center()
+                            .gap(px(10.))
+                            .child(glyph(kind).text_color(Theme::accent()))
+                            .child(div().w(px(200.)).child(name))
+                            .when_some(sheet, |el, s| el.child(div().text_xs().text_color(Theme::text_muted()).child("Sheet")).child(div().w(px(150.)).child(s)))
                             .child(div().flex_1())
-                            .child(icon_button(("feed-remove", i), Icon::Trash, false, cx.listener(move |this, _, _, cx| this.remove_feed(i, cx)))),
+                            .child(tool_button(("feed-remove", i), Icon::Trash, "Remove").on_click(cx.listener(move |this, _, _, cx| this.remove_feed(i, cx)))),
                     )
-                    .child(one_line(div().text_xs().text_color(Theme::text_placeholder())).child(f.path.display().to_string()))
-                    .children(problem.map(|p| div().text_xs().text_color(Theme::error()).child(p)))
+                    .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_xs().text_color(Theme::text_placeholder()).child(f.path.display().to_string()))
+                    .children(problem.map(|p| div().flex().items_center().gap(px(6.)).text_xs().text_color(Theme::error()).child(glyph(Icon::Warning).xsmall()).child(p)))
                     .children(self.feed_table(&f.name))
-            })
-            .collect::<Vec<_>>();
+                    .into_any_element(),
+            );
+        }
         div()
             .id("data")
             .flex_1()
             .min_w_0()
             .overflow_y_scroll()
-            .p(px(16.))
+            .p(px(20.))
             .flex()
             .flex_col()
             .gap(px(12.))
@@ -67,12 +74,12 @@ impl Studio {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .child(heading("DATA FEEDS"))
+                    .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Data feeds"))
                     .child(div().flex_1())
-                    .child(button("feed-add", "Add file", Some(Icon::Plus), Tone::Primary, true).debug_selector(|| "feed-add".into()).on_click(cx.listener(|this, _, window, cx| this.add_feed(window, cx)))),
+                    .child(Button::new("feed-add").label("Add Feed…").icon(glyph(Icon::Plus)).primary().small().debug_selector(|| "feed-add".into()).on_click(cx.listener(|this, _, window, cx| this.add_feed(window, cx)))),
             )
-            .when(self.project.feeds.is_empty(), |el| el.child(div().text_sm().text_color(Theme::text_placeholder()).child("No feeds")))
-            .children(feeds)
+            .when(self.project.feeds.is_empty(), |el| el.child(div().text_sm().text_color(Theme::text_placeholder()).child("No feeds. CSV, JSON, XLSX and ODS files are watched as they change.")))
+            .children(cards)
             .into_any_element()
     }
 

@@ -4,19 +4,29 @@
 use std::sync::Mutex;
 use std::time::Duration;
 
-use gpui::{Modifiers, VisualTestContext};
+use gpui::{AppContext as _, Modifiers, VisualTestContext};
 
 use super::*;
 use crate::graphic::LayerKind;
 use crate::output::{Kind, Sink};
 
 fn studio(cx: &mut gpui::TestAppContext, opener: Opener) -> (gpui::Entity<Studio>, &mut VisualTestContext) {
-    cx.update(bind_keys);
-    let (view, cx) = cx.add_window_view(|window, cx| {
-        let mut s = Studio::new(None, opener, window, cx);
-        s.fake_now = Some(0.0);
-        s
+    cx.update(|cx| {
+        crate::ui::theme::install(cx);
+        bind_keys(cx);
     });
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let put = slot.clone();
+    let (_, cx) = cx.add_window_view(move |window, cx| {
+        let studio = cx.new(|cx| {
+            let mut s = Studio::new(None, opener, window, cx);
+            s.fake_now = Some(0.0);
+            s
+        });
+        *put.borrow_mut() = Some(studio.clone());
+        gpui_component::Root::new(studio, window, cx)
+    });
+    let view = slot.borrow_mut().take().expect("the studio");
     // A test window's first frame takes no clicks.
     view.update(cx, |_, cx| cx.notify());
     cx.run_until_parked();
@@ -49,205 +59,215 @@ fn press(cx: &mut VisualTestContext, at: gpui::Point<gpui::Pixels>, clicks: usiz
     cx.run_until_parked();
 }
 
+/// A drag from `from` to `to` with the left button.
+fn drag(cx: &mut VisualTestContext, from: gpui::Point<gpui::Pixels>, to: gpui::Point<gpui::Pixels>, modifiers: Modifiers) {
+    cx.simulate_mouse_move(from, None, modifiers);
+    cx.simulate_event(gpui::MouseDownEvent { button: gpui::MouseButton::Left, position: from, modifiers, click_count: 1, first_mouse: false });
+    let mid = gpui::point((from.x + to.x) / 2., (from.y + to.y) / 2.);
+    cx.simulate_mouse_move(mid, Some(gpui::MouseButton::Left), modifiers);
+    cx.simulate_mouse_move(to, Some(gpui::MouseButton::Left), modifiers);
+    cx.simulate_event(gpui::MouseUpEvent { button: gpui::MouseButton::Left, position: to, modifiers, click_count: 1 });
+    cx.run_until_parked();
+}
+
 /// A key with Command on a Mac, Control elsewhere.
 fn secondary(key: &str) -> String {
     format!("{}-{key}", if cfg!(target_os = "macos") { "cmd" } else { "ctrl" })
 }
 
-fn edited(view: &gpui::Entity<Studio>, cx: &mut VisualTestContext) -> Option<(Field, String, std::ops::Range<usize>)> {
-    view.read_with(cx, |s, _| s.editing.as_ref().map(|e| (e.field, e.text.clone(), e.selection.clone())))
+/// A point on the canvas in the window, from canvas pixels.
+fn on_canvas(view: &gpui::Entity<Studio>, cx: &mut VisualTestContext, x: f32, y: f32) -> gpui::Point<gpui::Pixels> {
+    let canvas = cx.debug_bounds("canvas").expect("the canvas");
+    let k = view.read_with(cx, |s, _| s.project.width as f32 / f32::from(canvas.size.width));
+    gpui::point(canvas.origin.x + gpui::px(x / k), canvas.origin.y + gpui::px(y / k))
 }
 
-/// Where the field being typed in drew the place `at` in its text, in
-/// the window, halfway down its line.
-fn drawn_at(view: &gpui::Entity<Studio>, cx: &mut VisualTestContext, at: usize) -> gpui::Point<gpui::Pixels> {
-    view.read_with(cx, |s, _| {
-        let l = s.editing.as_ref().and_then(|e| e.layout.clone()).expect("drawn");
-        l.origin + l.position(at, false) + gpui::point(gpui::px(0.5), l.line_height / 2.)
+fn frame_of(view: &gpui::Entity<Studio>, cx: &mut VisualTestContext, i: usize) -> crate::graphic::Frame {
+    view.read_with(cx, |s, _| s.current_template().unwrap().layers[i].frame)
+}
+
+fn text_of(view: &gpui::Entity<Studio>, cx: &mut VisualTestContext, i: usize) -> String {
+    view.read_with(cx, |s, _| match &s.current_template().unwrap().layers[i].kind {
+        LayerKind::Text { text, .. } => text.clone(),
+        _ => String::new(),
     })
 }
 
-#[gpui::test]
-fn fields_take_clicks_drags_tab_and_the_clipboard(cx: &mut gpui::TestAppContext) {
-    let (view, cx) = studio(cx, no_outputs);
-    click(cx, "new-Lower third");
-    click(cx, "layer 2");
-    let none = Modifiers::none();
-    let b = cx.debug_bounds("field-LayerName").expect("the layer's name");
-    // A click puts the caret where it lands: past the end, the end.
-    press(cx, gpui::point(b.right() - gpui::px(3.), b.center().y), 1, none);
+/// Click into a panel's input and type over what it holds.
+fn type_into(cx: &mut VisualTestContext, selector: &str, text: &str) {
+    click(cx, selector);
     cx.simulate_keystrokes(&secondary("a"));
-    cx.simulate_input("hello world");
-    assert_eq!(edited(&view, cx).map(|e| (e.0, e.1)), Some((Field::LayerName, "hello world".into())));
-    press(cx, gpui::point(b.left() + gpui::px(2.), b.center().y), 1, none);
-    assert_eq!(edited(&view, cx).unwrap().2, 0..0, "at the left edge, the start");
-    let at = drawn_at(&view, cx, 3);
-    press(cx, at, 1, none);
-    assert_eq!(edited(&view, cx).unwrap().2, 3..3, "on a character, there");
-    // Two clicks select a word, three the whole line.
-    let at = drawn_at(&view, cx, 8);
-    press(cx, at, 2, none);
-    assert_eq!(edited(&view, cx).unwrap().2, 6..11);
-    press(cx, at, 3, none);
-    assert_eq!(edited(&view, cx).unwrap().2, 0..11);
-    // A drag selects; Shift-click reaches further.
-    let (from, to) = (drawn_at(&view, cx, 1), drawn_at(&view, cx, 4));
-    cx.simulate_mouse_move(from, None, none);
-    cx.simulate_event(gpui::MouseDownEvent { button: gpui::MouseButton::Left, position: from, modifiers: none, click_count: 1, first_mouse: false });
-    cx.simulate_mouse_move(to, Some(gpui::MouseButton::Left), none);
-    cx.simulate_event(gpui::MouseUpEvent { button: gpui::MouseButton::Left, position: to, modifiers: none, click_count: 1 });
-    cx.run_until_parked();
-    assert_eq!(edited(&view, cx).unwrap().2, 1..4, "dragged over");
-    let at = drawn_at(&view, cx, 7);
-    press(cx, at, 1, Modifiers::shift());
-    assert_eq!(edited(&view, cx).unwrap().2, 1..7, "Shift-click");
-    // Copy, then paste at the end; the paste undoes on its own.
-    cx.simulate_keystrokes(&secondary("c"));
-    cx.simulate_keystrokes("end");
-    cx.simulate_keystrokes(&secondary("v"));
-    assert_eq!(edited(&view, cx).unwrap().1, "hello worldello w");
-    cx.simulate_keystrokes(&secondary("z"));
-    assert_eq!(edited(&view, cx).map(|e| e.1), Some("hello world".into()), "undone in the field, still typing");
-    // Cut takes it out.
-    cx.simulate_keystrokes("shift-left shift-left");
-    cx.simulate_keystrokes(&secondary("x"));
-    assert_eq!(edited(&view, cx).unwrap().1, "hello wor");
-    // Tab sets it and goes on to the next field, all of it selected.
-    cx.simulate_keystrokes("tab");
-    let (next, text, sel) = edited(&view, cx).expect("the next field");
-    assert!(next != Field::LayerName && sel == (0..text.len()), "{next:?} {text:?} {sel:?}");
-    assert_eq!(view.read_with(cx, |s, _| s.current_layer().map(|l| l.name.clone())), Some("hello wor".into()));
-    cx.simulate_keystrokes("shift-tab");
-    assert_eq!(edited(&view, cx).map(|e| (e.0, e.2)), Some((Field::LayerName, 0..9)), "Shift-Tab goes back");
-    // A long name scrolls, keeping the caret in the field.
-    cx.simulate_keystrokes("end");
-    cx.simulate_input(&"long ".repeat(30));
-    let b = cx.debug_bounds("field-LayerName").unwrap();
-    let len = edited(&view, cx).unwrap().1.len();
-    let caret = drawn_at(&view, cx, len);
-    assert!(view.read_with(cx, |s, _| s.editing.as_ref().unwrap().scroll) > gpui::px(0.), "scrolled");
-    assert!(caret.x > b.left() && caret.x < b.right(), "caret {caret:?} in {b:?}");
-    cx.simulate_keystrokes("escape");
-    assert_eq!(view.read_with(cx, |s, _| s.current_layer().map(|l| l.name.clone())), Some("hello wor".into()), "Escape leaves it as it was");
+    cx.simulate_input(text);
 }
 
 #[gpui::test]
-fn a_field_with_several_lines_grows_to_show_them(cx: &mut gpui::TestAppContext) {
+fn text_is_edited_on_the_canvas_with_fields_as_tokens(cx: &mut gpui::TestAppContext) {
     let (view, cx) = studio(cx, no_outputs);
-    click(cx, "new-Lower third");
-    click(cx, "layer 2");
-    let one = cx.debug_bounds("field-Text").expect("the text").size.height;
-    let at = cx.debug_bounds("field-Text").unwrap().center();
-    press(cx, at, 1, Modifiers::none());
-    cx.simulate_keystrokes("shift-enter");
-    cx.simulate_input("second line");
-    cx.simulate_keystrokes("shift-enter");
-    cx.simulate_input(&"and a third that is long enough to wrap onto another line ".repeat(2));
-    let tall = cx.debug_bounds("field-Text").unwrap().size.height;
-    let lines = view.read_with(cx, |s, _| s.editing.as_ref().and_then(|e| e.layout.as_ref()).map(|l| l.lines())).unwrap();
-    assert!(lines >= 5, "wrapped: {lines} lines");
-    assert!(tall >= one + gpui::px(18. * (lines - 1) as f32) - gpui::px(1.), "{one:?} grew to {tall:?}");
-    // Up keeps to the column it started from, a line at a time.
-    // Up a line at a time, in the column it started from, to the second
-    // paragraph: 5 wrapped lines up from the last.
-    let row = |view: &gpui::Entity<Studio>, cx: &mut VisualTestContext| {
-        view.read_with(cx, |s, _| {
-            let e = s.editing.as_ref().unwrap();
-            let l = e.layout.as_ref().unwrap();
-            let p = l.position(e.cursor(), e.downstream);
-            ((p.y / l.line_height) as usize, p.x)
-        })
-    };
-    let (last, x) = row(&view, cx);
-    assert_eq!(last, lines - 1);
-    for n in 1..lines - 1 {
-        cx.simulate_keystrokes("up");
-        let (r, rx) = row(&view, cx);
-        assert_eq!(r, last - n, "a line at a time");
-        assert!((rx - x).abs() < gpui::px(8.), "in the same column: {rx:?} {x:?}");
-    }
-    let (_, text, sel) = edited(&view, cx).unwrap();
-    // Home on a wrapped line: that line's start, not the end of the one
-    // above (the same place in the text).
-    cx.simulate_keystrokes("down down home");
-    assert_eq!(row(&view, cx), (3, gpui::px(0.)));
-    cx.simulate_keystrokes("shift-end");
-    let picked = edited(&view, cx).unwrap();
-    assert!(!picked.2.is_empty() && !picked.1[picked.2.clone()].contains('\n'), "Shift-End selects to the line's end: {:?}", &picked.1[picked.2.clone()]);
-    let second = text.find("second").unwrap();
-    assert!(sel.start > second && sel.start < second + "second line".len(), "in the second paragraph: {sel:?}");
-    cx.simulate_keystrokes("enter");
-    assert!(view.read_with(cx, |s, _| match &s.current_layer().unwrap().kind {
-        LayerKind::Text { text, .. } => text.contains("second line\nand a third"),
-        _ => false,
-    }));
-}
-
-#[gpui::test]
-fn the_caret_moves_with_the_arrow_keys(cx: &mut gpui::TestAppContext) {
-    let (view, cx) = studio(cx, no_outputs);
-    click(cx, "new-Lower third");
-    click(cx, "layer 2");
-    view.update(cx, |s, cx| s.start_editing(Field::Text, cx));
-    cx.simulate_keystrokes("cmd-backspace");
-    cx.simulate_input("{First} {Last}");
-    cx.simulate_keystrokes(if cfg!(target_os = "macos") { "alt-left" } else { "ctrl-left" });
-    cx.simulate_keystrokes("left");
-    cx.simulate_input("{Middle} ");
-    cx.simulate_keystrokes("end");
-    cx.simulate_input("!");
-    cx.simulate_keystrokes("home right backspace");
-    cx.simulate_input("{");
-    assert_eq!(view.read_with(cx, |s, _| s.editing.as_ref().map(|e| e.split().0.to_string())), Some("{".into()));
-    cx.simulate_keystrokes("enter");
-    let text = view.read_with(cx, |s, _| match &s.current_layer().unwrap().kind {
-        crate::graphic::LayerKind::Text { text, .. } => text.clone(),
-        _ => String::new(),
-    });
-    let fields: Vec<String> = view.read_with(cx, |s, _| s.current_template().unwrap().fields.iter().map(|f| f.name.clone()).collect());
-    if cfg!(target_os = "macos") {
-        assert_eq!(text, "{First} {Middle} {Last}!");
-    } else {
-        // Without Command, Command-Backspace types nothing and removes nothing.
-        assert!(text.ends_with("{First} {Middle} {Last}!"), "{text}");
-    }
-    assert!(fields.contains(&"Middle".to_string()), "{fields:?}");
-}
-
-#[gpui::test]
-fn a_lower_third_is_made_from_a_starting_template(cx: &mut gpui::TestAppContext) {
-    let (view, cx) = studio(cx, no_outputs);
-    click(cx, "new-Lower third");
-    let t = view.read_with(cx, |s, _| s.current_template().cloned()).expect("made and shown");
-    assert_eq!((t.name.as_str(), t.layers.len(), t.fields.len()), ("Lower third", 4, 2));
-    // The name layer: its text names a new field.
-    click(cx, "layer 2");
-    view.update(cx, |s, cx| s.start_editing(Field::Text, cx));
-    cx.simulate_keystrokes("backspace backspace backspace backspace backspace backspace");
-    cx.simulate_input("{First} {Last}");
-    cx.simulate_keystrokes("enter");
-    let fields: Vec<String> = view.read_with(cx, |s, _| s.current_template().unwrap().fields.iter().map(|f| f.name.clone()).collect());
-    assert_eq!(fields, ["First", "Last", "Title"]);
-    assert!(view.read_with(cx, |s, _| s.doc.dirty), "a change to save");
-    // Dragged on the canvas: 100 window pixels at the canvas's scale.
-    let before = view.read_with(cx, |s, _| s.current_layer().unwrap().frame);
-    let canvas = cx.debug_bounds("canvas").expect("the canvas");
-    let k = view.read_with(cx, |s, _| s.project.width as f32 / f32::from(canvas.size.width));
-    let at = gpui::point(canvas.origin.x + gpui::px(before.x / k + 5.0), canvas.origin.y + gpui::px(before.y / k + 5.0));
-    cx.simulate_mouse_down(at, gpui::MouseButton::Left, Modifiers::none());
-    cx.simulate_mouse_move(at + gpui::point(gpui::px(100.), gpui::px(0.)), Some(gpui::MouseButton::Left), Modifiers::none());
-    cx.simulate_mouse_up(at + gpui::point(gpui::px(100.), gpui::px(0.)), gpui::MouseButton::Left, Modifiers::none());
-    cx.run_until_parked();
-    let after = view.read_with(cx, |s, _| s.current_layer().unwrap().frame);
-    assert!((after.x - before.x - 100.0 * k).abs() <= 1.0 && after.y == before.y, "{before:?} to {after:?}");
-    // A layer added on top, and deleted.
-    click(cx, "add-clock");
-    assert!(view.read_with(cx, |s, _| matches!(s.current_layer().unwrap().kind, LayerKind::Clock { .. })));
-    click(cx, "layer-delete");
-    assert_eq!(view.read_with(cx, |s, _| s.current_template().unwrap().layers.len()), 4);
-    // The designer draws it.
+    view.update(cx, |s, cx| s.new_template(crate::graphic::presets::Preset::LowerThird, cx));
     set_time(&view, cx, 0.1);
-    assert!(view.read_with(cx, |s, _| s.design.is_some()));
+    // A double-click on the name puts the caret in it, where it was.
+    let f = frame_of(&view, cx, 2);
+    let at = on_canvas(&view, cx, f.x + 60.0, f.y + f.h / 2.0);
+    press(cx, at, 1, Modifiers::none());
+    press(cx, at, 2, Modifiers::none());
+    assert_eq!(view.read_with(cx, |s, _| (s.layer, s.editing.as_ref().map(|e| e.text.clone()))), (Some(2), Some("{Name}".into())));
+    // Typed over: what is typed shows on the canvas as written.
+    cx.simulate_keystrokes(&secondary("a"));
+    cx.simulate_input("Hi ");
+    view.update(cx, |s, cx| s.insert_field("First", cx));
+    cx.simulate_input("!");
+    assert_eq!(view.read_with(cx, |s, _| s.editing.as_ref().map(|e| e.text.clone())), Some("Hi {First}!".into()));
+    let drawn = view.read_with(cx, |s, _| {
+        let p = s.design_project();
+        match &p.template(s.template.as_deref().unwrap()).unwrap().layers[2].kind {
+            LayerKind::Text { text, .. } => text.clone(),
+            _ => String::new(),
+        }
+    });
+    assert_eq!(drawn, "Hi {{First}}!", "drawn as written, braces and all");
+    // The placeholder is one step for the caret, and one for Backspace.
+    cx.simulate_keystrokes("left left");
+    assert_eq!(view.read_with(cx, |s, _| s.editing.as_ref().map(|e| e.split().0.to_string())), Some("Hi ".into()));
+    cx.simulate_keystrokes("right backspace");
+    assert_eq!(view.read_with(cx, |s, _| s.editing.as_ref().map(|e| e.text.clone())), Some("Hi !".into()));
+    cx.simulate_keystrokes(&secondary("z"));
+    // Enter starts a line; Escape is done, and the text is kept.
+    cx.simulate_keystrokes("end enter");
+    cx.simulate_input("Two");
+    cx.simulate_keystrokes("escape");
+    assert!(view.read_with(cx, |s, _| s.editing.is_none()));
+    assert_eq!(text_of(&view, cx, 2), "Hi {First}!\nTwo");
+    let fields: Vec<String> = view.read_with(cx, |s, _| s.current_template().unwrap().fields.iter().map(|f| f.name.clone()).collect());
+    assert_eq!(fields, ["First", "Title"], "the template's fields follow");
+    // One step to undo all of it.
+    cx.simulate_keystrokes(&secondary("z"));
+    assert_eq!(text_of(&view, cx, 2), "{Name}");
+}
+
+#[gpui::test]
+fn values_from_fields_are_marked_on_the_canvas(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = studio(cx, no_outputs);
+    view.update(cx, |s, cx| s.new_template(crate::graphic::presets::Preset::LowerThird, cx));
+    set_time(&view, cx, 0.1);
+    let marks: Vec<String> = view.read_with(cx, |s, _| s.marks.iter().map(|(_, _, n)| n.clone()).collect());
+    assert!(marks.contains(&"Name".to_string()) && marks.contains(&"Title".to_string()), "{marks:?}");
+    let (i, f, _) = view.read_with(cx, |s, _| s.marks[0].clone());
+    let layer = frame_of(&view, cx, i);
+    assert!(f.x >= layer.x - 1.0 && f.x + f.w <= layer.x + layer.w + 1.0 && f.w > 0.0, "inside its layer: {f:?} in {layer:?}");
+    click(cx, "show-fields");
+    assert!(!view.read_with(cx, |s, _| s.show_fields));
+}
+
+#[gpui::test]
+fn layers_are_drawn_moved_resized_snapped_and_arranged(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = studio(cx, no_outputs);
+    view.update(cx, |s, cx| s.new_template(crate::graphic::presets::Preset::Blank, cx));
+    // Drawn out with the shape tool.
+    cx.simulate_keystrokes("r");
+    assert_eq!(view.read_with(cx, |s, _| s.tool), Tool::Rectangle);
+    let (a, b) = (on_canvas(&view, cx, 200.0, 200.0), on_canvas(&view, cx, 600.0, 400.0));
+    drag(cx, a, b, Modifiers::none());
+    let f = frame_of(&view, cx, 0);
+    assert!((f.x - 200.0).abs() <= 4.0 && (f.w - 400.0).abs() <= 6.0 && (f.h - 200.0).abs() <= 6.0, "{f:?}");
+    assert_eq!(view.read_with(cx, |s, _| (s.tool, s.layer)), (Tool::Pointer, Some(0)), "back to the pointer, the new layer selected");
+    // Its right handle widens it.
+    let handle = on_canvas(&view, cx, f.x + f.w, f.y + f.h / 2.0);
+    drag(cx, handle, handle + gpui::point(gpui::px(20.), gpui::px(30.)), Modifiers::none());
+    let g = frame_of(&view, cx, 0);
+    assert!(g.w > f.w + 10.0 && g.h == f.h && g.x == f.x, "only across: {f:?} to {g:?}");
+    // Dragged close to the canvas's middle, its centre snaps there.
+    let (cw, ch) = view.read_with(cx, |s, _| (s.project.width as f32, s.project.height as f32));
+    let grab = on_canvas(&view, cx, g.x + g.w / 2.0, g.y + g.h / 2.0);
+    let near = on_canvas(&view, cx, cw / 2.0 + 3.0, ch / 2.0 - 2.0);
+    cx.simulate_mouse_move(grab, None, Modifiers::none());
+    cx.simulate_event(gpui::MouseDownEvent { button: gpui::MouseButton::Left, position: grab, modifiers: Modifiers::none(), click_count: 1, first_mouse: false });
+    cx.simulate_mouse_move(near, Some(gpui::MouseButton::Left), Modifiers::none());
+    assert_eq!(view.read_with(cx, |s, _| s.guides.len()), 2, "a guide each way");
+    cx.simulate_event(gpui::MouseUpEvent { button: gpui::MouseButton::Left, position: near, modifiers: Modifiers::none(), click_count: 1 });
+    cx.run_until_parked();
+    let h = frame_of(&view, cx, 0);
+    assert!((h.x + h.w / 2.0 - cw / 2.0).abs() <= 0.5 && (h.y + h.h / 2.0 - ch / 2.0).abs() <= 0.5, "centred: {h:?}");
+    assert!(view.read_with(cx, |s, _| s.guides.is_empty()));
+    // Nudged with the arrows.
+    cx.simulate_keystrokes("right shift-down");
+    assert_eq!((frame_of(&view, cx, 0).x, frame_of(&view, cx, 0).y), (h.x + 1.0, h.y + 10.0));
+    // A second layer; Shift-click takes both; line them up and duplicate.
+    view.update(cx, |s, cx| s.add_layer("shape", cx));
+    let second = frame_of(&view, cx, 1);
+    let first = frame_of(&view, cx, 0);
+    let at = on_canvas(&view, cx, first.x + 2.0, first.y + 2.0);
+    if !(second.x <= first.x + 2.0 && first.x + 2.0 <= second.x + second.w && second.y <= first.y + 2.0 && first.y + 2.0 <= second.y + second.h) {
+        press(cx, at, 1, Modifiers::shift());
+        assert_eq!(view.read_with(cx, |s, _| s.selected()), vec![0, 1]);
+        click(cx, "align-left");
+        assert_eq!(frame_of(&view, cx, 0).x, frame_of(&view, cx, 1).x);
+        cx.simulate_keystrokes(&secondary("d"));
+        assert_eq!(view.read_with(cx, |s, _| (s.current_template().unwrap().layers.len(), s.selected())), (4, vec![2, 3]));
+        cx.simulate_keystrokes("backspace");
+        assert_eq!(view.read_with(cx, |s, _| s.current_template().unwrap().layers.len()), 2);
+    }
+    // A marquee from empty canvas selects what it touches.
+    let (from, to) = (on_canvas(&view, cx, 2.0, 2.0), on_canvas(&view, cx, cw - 2.0, ch - 2.0));
+    drag(cx, from, to, Modifiers::none());
+    assert_eq!(view.read_with(cx, |s, _| s.selected()), vec![0, 1]);
+    // Restacked: to the back, then hidden and locked layers are not picked.
+    view.update(cx, |s, cx| {
+        s.select_only(Some(1));
+        s.arrange(Arrange::Back, cx);
+    });
+    assert_eq!(view.read_with(cx, |s, _| s.layer), Some(0));
+    view.update(cx, |s, cx| {
+        s.toggle_locked(0, cx);
+        s.toggle_hidden(1, cx);
+        s.select_only(None);
+    });
+    let f0 = frame_of(&view, cx, 0);
+    let at = on_canvas(&view, cx, f0.x + 1.0, f0.y + 1.0);
+    press(cx, at, 1, Modifiers::none());
+    assert_eq!(view.read_with(cx, |s, _| s.layer), None, "locked and hidden: nothing picked");
+}
+
+#[gpui::test]
+fn inputs_show_what_is_typed_and_set_it_on_enter(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = studio(cx, no_outputs);
+    view.update(cx, |s, cx| {
+        s.new_template(crate::graphic::presets::Preset::LowerThird, cx);
+        s.select_only(Some(0));
+    });
+    cx.run_until_parked();
+    let before = frame_of(&view, cx, 0);
+    type_into(cx, "field-X", "123");
+    assert_eq!(view.read_with(cx, |s, _| s.preview.clone()), Some((Field::X, "123".into())), "the canvas shows it");
+    assert_eq!(frame_of(&view, cx, 0).x, before.x, "not set yet");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(frame_of(&view, cx, 0).x, 123.0);
+    assert!(view.read_with(cx, |s, _| s.preview.is_none()));
+    // Escape puts it back.
+    type_into(cx, "field-X", "999");
+    cx.simulate_keystrokes("escape");
+    assert_eq!(frame_of(&view, cx, 0).x, 123.0);
+    assert!(view.read_with(cx, |s, _| s.preview.is_none()));
+    // A refused value: kept from the layer, the field marked.
+    type_into(cx, "field-W", "0");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(view.read_with(cx, |s, _| s.invalid), Some(Field::W));
+    assert_eq!(frame_of(&view, cx, 0).w, before.w);
+    // Typing in a field: single keys are text, not shortcuts, from the
+    // first one.
+    click(cx, "field-LayerName");
+    cx.simulate_input("r");
+    assert_eq!(view.read_with(cx, |s, _| s.tool), Tool::Pointer, "R typed, not the shape tool");
+    type_into(cx, "field-LayerName", "v t r");
+    assert_eq!(view.read_with(cx, |s, _| s.tool), Tool::Pointer);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(view.read_with(cx, |s, _| s.current_layer().unwrap().name.clone()), "v t r");
+    // Dropdowns: a font and weight picked set the style.
+    view.update(cx, |s, cx| {
+        s.select_only(Some(2));
+        s.set_weight(700, cx);
+        s.toggle_italic(cx);
+    });
+    assert_eq!(view.read_with(cx, |s, _| s.current_style().map(|st| (st.weight, st.italic))), Some((700, true)));
 }
 
 /// What the recording output saw: its name, and whether the picture had
@@ -270,13 +290,15 @@ fn recorder(_: Kind, name: &str) -> anyhow::Result<Box<dyn Sink>> {
 #[gpui::test]
 fn an_item_is_filled_in_taken_to_air_and_out(cx: &mut gpui::TestAppContext) {
     let (view, cx) = studio(cx, recorder);
-    click(cx, "new-Lower third");
+    view.update(cx, |s, cx| s.new_template(crate::graphic::presets::Preset::LowerThird, cx));
     cx.simulate_keystrokes("secondary-2");
-    click(cx, "add-item Lower third");
-    view.update(cx, |s, cx| s.start_editing(Field::ItemField(0), cx));
-    cx.simulate_keystrokes("backspace backspace backspace backspace");
-    cx.simulate_input("Ada Lovelace");
-    cx.simulate_keystrokes("enter");
+    view.update(cx, |s, cx| {
+        let id = s.project.templates[0].id.clone();
+        s.add_item(&id, cx)
+    });
+    type_into(cx, "field-ItemField(0)", "Ada Lovelace");
+    let enter = secondary("enter");
+    cx.simulate_keystrokes(&enter);
     assert_eq!(view.read_with(cx, |s, _| s.project.rundown[0].fields["Name"].clone()), "Ada Lovelace");
     // An output on: the picture reaches it.
     view.update(cx, |s, cx| {
@@ -293,14 +315,16 @@ fn an_item_is_filled_in_taken_to_air_and_out(cx: &mut gpui::TestAppContext) {
         std::thread::sleep(Duration::from_millis(10));
         set_time(&view, cx, 2.0);
     }
-    assert!(view.read_with(cx, |s, _| s.program.is_some()), "and the preview shows it");
-    // Out; selected, it is cued, and Next takes it; All out clears.
+    // The window's next frame shows what was drawn.
+    set_time(&view, cx, 2.0);
+    assert!(view.read_with(cx, |s, _| s.program.is_some()), "and the program monitor shows it");
+    // Out takes out what was taken; selected, an item is cued, and Space
+    // takes it; All out clears.
     cx.simulate_keystrokes("shift-enter");
     set_time(&view, cx, 5.0);
     assert!(view.read_with(cx, |s, _| s.playout.is_empty()));
     click(cx, "item 1");
-    assert_eq!(view.read_with(cx, |s, _| s.playout.cued), Some(0));
-    click(cx, "next");
+    cx.simulate_keystrokes("space");
     assert_eq!(view.read_with(cx, |s, _| s.playout.on_air().len()), 1);
     click(cx, "all-out");
     set_time(&view, cx, 10.0);
@@ -336,11 +360,10 @@ fn remotes_take_cue_and_fill_in_entries(cx: &mut gpui::TestAppContext) {
     assert_eq!(view.read_with(cx, |s, _| (s.playout.on_air(), s.project.rundown[1].fields["Name"].clone())), (vec![(1, 2)], "Grace".to_string()));
     view.update(cx, |s, cx| s.remote_event(Event::Command(Command::Take(9)), cx));
     assert_eq!(view.read_with(cx, |s, _| s.playout.on_air()), vec![(1, 2)], "an entry that is not there does nothing");
-    view.update(cx, |s, cx| {
-        s.remote_event(Event::Command(Command::Cue(1)), cx);
-        s.remote_event(Event::Command(Command::Next), cx);
-    });
-    assert_eq!(view.read_with(cx, |s, _| s.playout.on_air()), vec![(1, 1)]);
+    view.update(cx, |s, cx| s.remote_event(Event::Command(Command::Cue(1)), cx));
+    assert_eq!(view.read_with(cx, |s, _| s.item), Some(0), "cued as if clicked");
+    view.update(cx, |s, cx| s.remote_event(Event::Command(Command::Next), cx));
+    assert_eq!(view.read_with(cx, |s, _| (s.playout.on_air(), s.item)), (vec![(1, 1)], Some(1)), "the cued entry taken, the next cued");
     view.update(cx, |s, cx| s.remote_event(Event::Command(Command::OutAll), cx));
     set_time(&view, cx, 5.0);
     assert!(view.read_with(cx, |s, _| s.playout.is_empty()));
@@ -391,21 +414,25 @@ fn every_view_and_inspector_draws(cx: &mut gpui::TestAppContext) {
         view.update(cx, |s, cx| s.new_template(preset, cx));
     }
     // A layer of every kind, each inspected.
-    for kind in ["text", "shape", "image", "ticker", "clock"] {
-        click(cx, &format!("add-{kind}"));
+    for kind in ["text", "rectangle", "ellipse", "line", "polygon", "star", "parallelogram", "image", "ticker", "clock"] {
+        view.update(cx, |s, cx| s.add_layer(kind, cx));
+        cx.run_until_parked();
         assert!(cx.debug_bounds("field-LayerName").is_some(), "{kind}'s inspector");
     }
     view.update(cx, |s, cx| {
-        s.set_gradient(true, cx);
+        s.set_gradient((PaintOf::Fill, true), cx);
         s.toggle_shadow(cx);
         s.set_motion(Way::In, crate::graphic::Motion::WipeRight, cx);
     });
     set_time(&view, cx, 0.5);
     cx.simulate_keystrokes("secondary-2");
-    click(cx, "add-item Scoreboard");
+    view.update(cx, |s, cx| {
+        let id = s.project.templates.iter().find(|t| t.name == "Scoreboard").unwrap().id.clone();
+        s.add_item(&id, cx)
+    });
     cx.simulate_keystrokes("enter");
     set_time(&view, cx, 1.0);
-    assert!(cx.debug_bounds("program").is_some());
+    assert!(cx.debug_bounds("program").is_some() && cx.debug_bounds("preview").is_some());
     cx.simulate_keystrokes("secondary-3");
     assert!(cx.debug_bounds("feed-add").is_some());
     cx.simulate_keystrokes("secondary-,");
@@ -419,12 +446,12 @@ fn every_view_and_inspector_draws(cx: &mut gpui::TestAppContext) {
 #[gpui::test]
 fn changes_undo_and_redo(cx: &mut gpui::TestAppContext) {
     let (view, cx) = studio(cx, no_outputs);
-    click(cx, "new-Title");
+    view.update(cx, |s, cx| s.new_template(crate::graphic::presets::Preset::Title, cx));
     click(cx, "layer 1");
-    view.update(cx, |s, cx| s.start_editing(Field::Text, cx));
-    cx.simulate_keystrokes("backspace backspace backspace backspace backspace backspace backspace");
-    cx.simulate_input("Hello");
     cx.simulate_keystrokes("enter");
+    cx.simulate_keystrokes(&secondary("a"));
+    cx.simulate_input("Hello");
+    cx.simulate_keystrokes("escape");
     let text = |view: &gpui::Entity<Studio>, cx: &mut VisualTestContext| {
         view.read_with(cx, |s, _| match &s.current_template().unwrap().layers[1].kind {
             LayerKind::Text { text, .. } => text.clone(),
@@ -462,7 +489,7 @@ fn samples_are_chosen_by_set_and_theme_opened_and_added(cx: &mut gpui::TestAppCo
     assert!(names.contains(&"Scorebug".to_string()) && rundown == 6 && !open, "{names:?}");
     // Added to the project: new ids, unique names, items on them.
     cx.simulate_keystrokes("secondary-1");
-    click(cx, "presets-samples");
+    view.update_in(cx, |s, window, cx| s.open_samples(&OpenSamples, window, cx));
     click(cx, "sample-set-Sports");
     click(cx, "samples-add");
     let (templates, items, unique) = view.read_with(cx, |s, _| {
@@ -484,4 +511,431 @@ fn samples_are_chosen_by_set_and_theme_opened_and_added(cx: &mut gpui::TestAppCo
         std::thread::sleep(Duration::from_millis(10));
         set_time(&view, cx, 3.0);
     }
+}
+
+#[gpui::test]
+fn text_sized_to_itself_is_placed_and_lined_up_by_its_text(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = studio(cx, no_outputs);
+    view.update(cx, |s, cx| {
+        s.new_template(crate::graphic::presets::Preset::LowerThird, cx);
+        // The name: left aligned in a wide box.
+        s.select_only(Some(2));
+        s.set_sizing(crate::graphic::Sizing::AutoWidth, cx);
+    });
+    set_time(&view, cx, 0.1);
+    // Laid out 840 wide from x 160; as wide as its text, from the same left.
+    let b = view.read_with(cx, |s, _| s.layer_box(2).unwrap());
+    assert!(b.w < 840.0 && b.w > 10.0 && b.x == 160.0, "as wide as its text: {b:?}");
+    // Centred on the canvas: its text is, not its old box.
+    click(cx, "align-center");
+    set_time(&view, cx, 0.2);
+    let (cw, b) = view.read_with(cx, |s, _| (s.project.width as f32, s.layer_box(2).unwrap()));
+    assert!((b.x + b.w / 2.0 - cw / 2.0).abs() <= 1.0, "centred: {b:?}");
+    // The inspector shows the text's box.
+    assert_eq!(view.read_with(cx, |s, _| s.field_text(Field::W)), typing::num(b.w));
+    // A longer value moves nothing on the left of left-aligned text, and
+    // the box follows it.
+    view.update(cx, |s, cx| s.apply_field(Field::FieldDefault(0), "A much longer name than before", cx).unwrap());
+    set_time(&view, cx, 0.3);
+    let c = view.read_with(cx, |s, _| s.layer_box(2).unwrap());
+    assert!(c.x == b.x && c.w > b.w + 50.0, "{b:?} to {c:?}");
+    // Its side handle wraps it to a width; its height still follows.
+    let handle = on_canvas(&view, cx, c.x + c.w, c.y + c.h / 2.0);
+    drag(cx, handle, handle - gpui::point(gpui::px(60.), gpui::px(0.)), Modifiers::none());
+    let sizing = view.read_with(cx, |s, _| super::boxes::sized_style(&s.current_template().unwrap().layers[2]).unwrap().sizing);
+    assert_eq!(sizing, crate::graphic::Sizing::AutoHeight);
+    // Text clicked out with the text tool is as wide as typed.
+    cx.simulate_keystrokes("escape t");
+    let at = on_canvas(&view, cx, 300.0, 300.0);
+    press(cx, at, 1, Modifiers::none());
+    cx.simulate_keystrokes("escape");
+    let sizing = view.read_with(cx, |s, _| super::boxes::sized_style(s.current_layer().unwrap()).unwrap().sizing);
+    assert_eq!(sizing, crate::graphic::Sizing::AutoWidth);
+}
+
+#[gpui::test]
+fn shapes_of_every_form_are_drawn_out_and_outlined_with_gradients(cx: &mut gpui::TestAppContext) {
+    use crate::graphic::{Form, Paint};
+    let (view, cx) = studio(cx, no_outputs);
+    view.update(cx, |s, cx| s.new_template(crate::graphic::presets::Preset::Blank, cx));
+    // A line drawn up and to the right.
+    cx.simulate_keystrokes("l");
+    let (a, b) = (on_canvas(&view, cx, 200.0, 600.0), on_canvas(&view, cx, 800.0, 300.0));
+    drag(cx, a, b, Modifiers::none());
+    let kind = view.read_with(cx, |s, _| s.current_layer().unwrap().kind.clone());
+    assert!(matches!(kind, LayerKind::Shape { form: Form::Line { flip: true }, stroke: Some(_), .. }), "{kind:?}");
+    // The shapes button keeps the last shape picked.
+    cx.simulate_keystrokes("o");
+    assert_eq!(view.read_with(cx, |s, _| (s.tool, s.shape_tool)), (Tool::Ellipse, Tool::Ellipse));
+    cx.simulate_keystrokes("escape");
+    // A star, its points typed; picked again, it keeps them.
+    view.update(cx, |s, cx| s.add_layer("star", cx));
+    type_into(cx, "field-Sides", "7");
+    cx.simulate_keystrokes("enter");
+    view.update(cx, |s, cx| s.set_form(Form::Star { points: 5, inner: 0.45 }, cx));
+    let form = view.read_with(cx, |s, _| match s.current_layer().unwrap().kind {
+        LayerKind::Shape { form, .. } => form,
+        _ => Form::Rectangle,
+    });
+    assert!(matches!(form, Form::Star { points: 7, .. }), "{form:?}");
+    // Its outline a gradient, its end colors set apart.
+    click(cx, "outline-on");
+    view.update(cx, |s, cx| s.set_gradient((PaintOf::Stroke, true), cx));
+    view.update(cx, |s, cx| s.apply_field(Field::Color(Hue::PaintTo(PaintOf::Stroke)), "#FF0000", cx).unwrap());
+    let stroke = view.read_with(cx, |s, _| match s.current_layer().unwrap().kind {
+        LayerKind::Shape { stroke, .. } => stroke,
+        _ => None,
+    });
+    assert!(matches!(stroke.map(|s| s.paint), Some(Paint::Gradient { to: crate::graphic::Color { r: 255, g: 0, b: 0, a: 255 }, .. })), "{stroke:?}");
+    set_time(&view, cx, 0.2);
+    assert!(cx.debug_bounds("field-Angle(Stroke)").is_some());
+}
+
+#[gpui::test]
+fn panels_are_resized_by_their_edges(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = studio(cx, no_outputs);
+    view.update(cx, |s, cx| s.new_template(crate::graphic::presets::Preset::LowerThird, cx));
+    cx.run_until_parked();
+    let before = view.read_with(cx, |s, _| s.settings.panes);
+    let edge = cx.debug_bounds("splitter-Layers").expect("the layers panel's edge").center();
+    drag(cx, edge, edge + gpui::point(gpui::px(60.), gpui::px(0.)), Modifiers::none());
+    let edge = cx.debug_bounds("splitter-Inspector").expect("the inspector's edge").center();
+    drag(cx, edge, edge - gpui::point(gpui::px(40.), gpui::px(0.)), Modifiers::none());
+    let after = view.read_with(cx, |s, _| s.settings.panes);
+    assert_eq!((after.layers, after.inspector), (before.layers + 60.0, before.inspector + 40.0));
+    assert!(view.read_with(cx, |s, _| s.resizing.is_none()));
+    // Double-clicked: back to the usual width.
+    let edge = cx.debug_bounds("splitter-Layers").unwrap().center();
+    press(cx, edge, 2, Modifiers::none());
+    assert_eq!(view.read_with(cx, |s, _| s.settings.panes.layers), Panes::default().layers);
+    // In playout too, within reason.
+    cx.simulate_keystrokes(&secondary("2"));
+    let edge = cx.debug_bounds("splitter-Rundown").expect("the rundown's edge").center();
+    drag(cx, edge, edge + gpui::point(gpui::px(2000.), gpui::px(0.)), Modifiers::none());
+    assert_eq!(view.read_with(cx, |s, _| s.settings.panes.rundown), Panes::range(Pane::Rundown).1);
+}
+
+#[gpui::test]
+fn playout_previews_the_selected_item(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = studio(cx, no_outputs);
+    view.update(cx, |s, cx| {
+        s.new_template(crate::graphic::presets::Preset::LowerThird, cx);
+        let id = s.project.templates[0].id.clone();
+        s.add_item(&id, cx);
+        s.select_item(None, cx);
+    });
+    cx.simulate_keystrokes(&secondary("2"));
+    set_time(&view, cx, 0.1);
+    assert!(view.read_with(cx, |s, _| s.preview_image.is_none()), "nothing selected, nothing previewed");
+    click(cx, "item 1");
+    set_time(&view, cx, 0.2);
+    assert!(view.read_with(cx, |s, _| s.preview_image.is_some()));
+    assert!(view.read_with(cx, |s, _| s.playout.on_air().is_empty()), "previewed, not on air");
+    // Preview and program are the same size.
+    let (p, q) = (cx.debug_bounds("preview").unwrap(), cx.debug_bounds("program").unwrap());
+    assert_eq!(p.size, q.size);
+}
+
+#[gpui::test]
+fn ticker_items_and_animation_timing_have_room(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = studio(cx, no_outputs);
+    view.update(cx, |s, cx| {
+        s.new_template(crate::graphic::presets::Preset::Blank, cx);
+        s.add_layer("ticker", cx);
+        s.set_motion(Way::In, crate::graphic::Motion::Fade, cx);
+    });
+    cx.run_until_parked();
+    let items = cx.debug_bounds("field-TickerLines").expect("the ticker's items");
+    assert!(f32::from(items.size.height) >= 150.0, "{items:?}");
+    // Duration and delay each have a row of their own, wide enough for
+    // the number, its unit and its steppers.
+    let (d, w) = (cx.debug_bounds("field-Duration(In)").expect("the duration"), cx.debug_bounds("field-Delay(In)").expect("the delay"));
+    assert!(d.origin.y != w.origin.y && f32::from(d.size.width) >= 150.0 && f32::from(w.size.width) >= 150.0, "{d:?} {w:?}");
+}
+
+#[gpui::test]
+fn lines_are_drawn_picked_and_edited_by_their_ends(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = studio(cx, no_outputs);
+    view.update(cx, |s, cx| s.new_template(crate::graphic::presets::Preset::Blank, cx));
+    // Shift holds it level: a frame with no height.
+    cx.simulate_keystrokes("l");
+    let (a, b) = (on_canvas(&view, cx, 200.0, 500.0), on_canvas(&view, cx, 900.0, 530.0));
+    drag(cx, a, b, Modifiers::shift());
+    let f = frame_of(&view, cx, 0);
+    assert!(f.h == 0.0 && (f.w - 700.0).abs() < 8.0 && (f.y - 500.0).abs() < 4.0, "level: {f:?}");
+    // Picked along it, not anywhere in its box.
+    view.update(cx, |s, _| s.select_only(None));
+    let near = on_canvas(&view, cx, 550.0, f.y + 3.0);
+    press(cx, near, 1, Modifiers::none());
+    assert_eq!(view.read_with(cx, |s, _| s.layer), Some(0));
+    // Its right end dragged up: the left end stays, and it leans up.
+    let end = on_canvas(&view, cx, f.x + f.w, f.y);
+    let to = on_canvas(&view, cx, f.x + f.w, f.y - 200.0);
+    drag(cx, end, to, Modifiers::none());
+    let g = frame_of(&view, cx, 0);
+    let ends = view.read_with(cx, |s, _| canvas::line_ends(&s.current_template().unwrap().layers[0]).unwrap());
+    assert!((ends[0].0 - f.x).abs() < 1.0 && (ends[0].1 - f.y).abs() < 1.0, "the left end stays: {ends:?}");
+    assert!((g.h - 200.0).abs() < 8.0 && ends[1].1 < ends[0].1, "up to the right: {ends:?}");
+    // A press inside its box but away from it picks nothing.
+    view.update(cx, |s, _| s.select_only(None));
+    let off = on_canvas(&view, cx, g.x + 20.0, g.y + 20.0);
+    press(cx, off, 1, Modifiers::none());
+    assert_eq!(view.read_with(cx, |s, _| s.layer), None);
+}
+
+#[gpui::test]
+fn a_shape_shows_as_it_is_drawn(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = studio(cx, no_outputs);
+    view.update(cx, |s, cx| s.new_template(crate::graphic::presets::Preset::Blank, cx));
+    set_time(&view, cx, 0.1);
+    let before = view.read_with(cx, |s, _| s.design.clone());
+    cx.simulate_keystrokes("o");
+    let (a, b) = (on_canvas(&view, cx, 300.0, 300.0), on_canvas(&view, cx, 700.0, 600.0));
+    cx.simulate_mouse_move(a, None, Modifiers::none());
+    cx.simulate_event(gpui::MouseDownEvent { button: gpui::MouseButton::Left, position: a, modifiers: Modifiers::none(), click_count: 1, first_mouse: false });
+    cx.simulate_mouse_move(b, Some(gpui::MouseButton::Left), Modifiers::none());
+    set_time(&view, cx, 0.2);
+    // Drawn again with the ellipse in it, before it is let go.
+    let during = view.read_with(cx, |s, _| s.design.clone());
+    assert!(during.is_some() && !matches!((&before, &during), (Some(x), Some(y)) if std::sync::Arc::ptr_eq(x, y)));
+    let shown = view.read_with(cx, |s, _| match s.drag.clone() {
+        Some(canvas::Drag::Create { tool, from, to }) => s.drawn_layer(tool, from, to),
+        _ => None,
+    });
+    assert!(matches!(shown.map(|l| l.kind), Some(LayerKind::Shape { form: crate::graphic::Form::Ellipse, .. })));
+    cx.simulate_event(gpui::MouseUpEvent { button: gpui::MouseButton::Left, position: b, modifiers: Modifiers::none(), click_count: 1 });
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |s, _| s.current_template().unwrap().layers.len()), 1);
+}
+
+#[gpui::test]
+fn changing_the_alignment_of_text_sized_to_itself_keeps_it_in_its_box(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = studio(cx, no_outputs);
+    view.update(cx, |s, cx| s.new_template(crate::graphic::presets::Preset::Blank, cx));
+    // Clicked out: as wide as typed, centred where it was clicked.
+    cx.simulate_keystrokes("t");
+    let at = on_canvas(&view, cx, 600.0, 400.0);
+    press(cx, at, 1, Modifiers::none());
+    cx.simulate_keystrokes("escape");
+    set_time(&view, cx, 0.1);
+    let before = view.read_with(cx, |s, _| s.layer_box(0).unwrap());
+    assert!((before.x + before.w / 2.0 - 600.0).abs() < 2.0, "{before:?}");
+    for align in [crate::graphic::Align::Left, crate::graphic::Align::Right, crate::graphic::Align::Center] {
+        view.update(cx, |s, cx| s.set_align(align, cx));
+        set_time(&view, cx, 0.2);
+        let now = view.read_with(cx, |s, _| s.layer_box(0).unwrap());
+        assert!((now.x - before.x).abs() < 0.5 && (now.y - before.y).abs() < 0.5, "{align:?}: {before:?} to {now:?}");
+    }
+    let (frame, b) = view.read_with(cx, |s, _| (s.current_template().unwrap().layers[0].frame, s.layer_box(0).unwrap()));
+    assert_eq!(frame, b, "its frame is the box it shows");
+}
+
+#[gpui::test]
+fn text_in_a_project_from_before_sizing_stays_in_its_box_when_realigned(cx: &mut gpui::TestAppContext) {
+    use crate::graphic::Align;
+    let (view, cx) = studio(cx, no_outputs);
+    // As written before text could size itself: a line of left aligned
+    // text in a box most of the canvas wide.
+    let old = r##"{"templates":[{"id":"t1","name":"Be right back","layers":[{"name":"Second line","text":{"text":"Back soon","style":{"size":50.0,"color":"#FFFFFF","align":"left","valign":"middle"}},"frame":{"x":26.0,"y":813.0,"w":1600.0,"h":80.0}}]}]}"##;
+    let mut project: crate::graphic::Project = serde_json::from_str(old).unwrap();
+    project.upgrade(1);
+    view.update(cx, |s, _| s.load_project(project, None));
+    view.update(cx, |s, cx| s.select_layer(Some(0), false, cx));
+    set_time(&view, cx, 0.1);
+    let before = view.read_with(cx, |s, _| s.layer_box(0).unwrap());
+    assert!(before.x == 26.0 && before.w < 300.0, "as wide as its text, where it showed: {before:?}");
+    for (align, tip) in [(Align::Right, "Right"), (Align::Center, "Centre"), (Align::Left, "Left")] {
+        click(cx, &format!("align-{tip}"));
+        set_time(&view, cx, 0.2);
+        set_time(&view, cx, 0.3);
+        let (now, a) = view.read_with(cx, |s, _| {
+            let l = &s.current_template().unwrap().layers[0];
+            (s.layer_box(0).unwrap(), super::boxes::sized_style(l).unwrap().align)
+        });
+        assert_eq!(a, align);
+        assert!((now.x - before.x).abs() < 0.5 && (now.w - before.w).abs() < 0.5, "{align:?}: {before:?} to {now:?}");
+        // What is drawn is in the box.
+        let ink = view.update(cx, |s, _| {
+            let project = s.design_project().into_owned();
+            let scene = crate::playout::Playout::still(&project, "t1", None, &s.feeds, Studio::local_time());
+            let pic = s.renderer.render(&scene, project.width, project.height);
+            let xs: Vec<u32> = (0..pic.height).flat_map(|y| (0..pic.width).map(move |x| (x, y))).filter(|(x, y)| pic.bgra[((y * pic.width + x) * 4 + 3) as usize] > 40).map(|(x, _)| x).collect();
+            (*xs.iter().min().unwrap() as f32, *xs.iter().max().unwrap() as f32)
+        });
+        assert!(ink.0 >= now.x - 2.0 && ink.1 <= now.x + now.w + 2.0, "{align:?}: ink {ink:?} outside {now:?}");
+    }
+}
+
+/// Where layer `i` of the template in the designer is drawn, across.
+fn ink_across(view: &gpui::Entity<Studio>, cx: &mut VisualTestContext, i: usize) -> (f32, f32) {
+    view.update(cx, |s, _| {
+        let mut project = s.design_project().into_owned();
+        let t = s.template.clone().unwrap();
+        let tm = project.templates.iter_mut().find(|x| x.id == t).unwrap();
+        for (j, l) in tm.layers.iter_mut().enumerate() {
+            l.hidden = j != i;
+        }
+        let scene = crate::playout::Playout::still(&project, &t, None, &s.feeds, Studio::local_time());
+        let pic = s.renderer.render(&scene, project.width, project.height);
+        let xs: Vec<u32> = (0..pic.height).flat_map(|y| (0..pic.width).map(move |x| (x, y))).filter(|(x, y)| pic.bgra[((y * pic.width + x) * 4 + 3) as usize] > 40).map(|(x, _)| x).collect();
+        (*xs.iter().min().unwrap() as f32, *xs.iter().max().unwrap() as f32)
+    })
+}
+
+#[gpui::test]
+fn justifying_a_drawn_text_box_moves_its_text_and_never_the_box(cx: &mut gpui::TestAppContext) {
+    use crate::graphic::Align;
+    let (view, cx) = studio(cx, no_outputs);
+    view.update(cx, |s, cx| s.new_template(crate::graphic::presets::Preset::Blank, cx));
+    // A wide box, dragged out, typed into.
+    cx.simulate_keystrokes("t");
+    let (from, to) = (on_canvas(&view, cx, 400.0, 400.0), on_canvas(&view, cx, 1500.0, 520.0));
+    drag(cx, from, to, Modifiers::none());
+    cx.simulate_input("Hello world");
+    set_time(&view, cx, 0.1);
+    let b = view.read_with(cx, |s, _| s.layer_box(0).unwrap());
+    assert!(b.w > 1000.0, "{b:?}");
+    let check = |view: &gpui::Entity<Studio>, cx: &mut VisualTestContext, align: Align, how: &str| {
+        set_time(view, cx, 0.2);
+        set_time(view, cx, 0.3);
+        let (now, a) = view.read_with(cx, |s, _| {
+            let l = &s.current_template().unwrap().layers[0];
+            (s.layer_box(0).unwrap(), super::boxes::sized_style(l).unwrap().align)
+        });
+        assert_eq!(a, align, "{how}");
+        assert!((now.x - b.x).abs() < 0.5 && (now.w - b.w).abs() < 0.5, "{how}: the box stays: {b:?} to {now:?}");
+        let (l, r) = ink_across(view, cx, 0);
+        let side = match align {
+            Align::Left => (l - b.x).abs() < 8.0 && r < b.x + b.w / 2.0,
+            Align::Right => (b.x + b.w - r).abs() < 8.0 && l > b.x + b.w / 2.0,
+            Align::Center => ((l + r) / 2.0 - (b.x + b.w / 2.0)).abs() < 8.0,
+        };
+        assert!(side, "{how}: {align:?} text drawn at {l}..{r} in {b:?}");
+    };
+    // While typing, with the keys PowerPoint uses.
+    cx.simulate_keystrokes("secondary-l");
+    check(&view, cx, Align::Left, "secondary-l while typing");
+    cx.simulate_keystrokes("secondary-r");
+    check(&view, cx, Align::Right, "secondary-r while typing");
+    cx.simulate_keystrokes("escape");
+    // Selected, from the toolbar.
+    click(cx, "text-centre");
+    check(&view, cx, Align::Center, "toolbar");
+    click(cx, "text-left");
+    check(&view, cx, Align::Left, "toolbar");
+    // And from the Text section of the inspector.
+    click(cx, "align-Right");
+    check(&view, cx, Align::Right, "inspector");
+    cx.simulate_keystrokes("secondary-e");
+    check(&view, cx, Align::Center, "secondary-e");
+    // Every selected text is justified.
+    view.update(cx, |s, cx| {
+        s.edit_template(cx, |t| {
+            let mut other = t.layers[0].clone();
+            other.frame.y += 200.0;
+            t.layers.push(other);
+        })
+    });
+    view.update(cx, |s, cx| {
+        s.select_layer(Some(0), false, cx);
+        s.select_layer(Some(1), true, cx);
+    });
+    click(cx, "text-right");
+    let aligns = view.read_with(cx, |s, _| s.current_template().unwrap().layers.iter().map(|l| super::boxes::sized_style(l).unwrap().align).collect::<Vec<_>>());
+    assert_eq!(aligns, [Align::Right, Align::Right]);
+}
+
+#[gpui::test]
+fn text_shapes_and_outlines_take_a_color_or_a_gradient_with_the_same_control(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = studio(cx, no_outputs);
+    view.update(cx, |s, cx| {
+        s.new_template(crate::graphic::presets::Preset::Blank, cx);
+        s.add_layer("text", cx);
+    });
+    let fill = |view: &gpui::Entity<Studio>, cx: &mut VisualTestContext, of: PaintOf| view.read_with(cx, |s, _| super::typing::paint_of(s.current_layer().unwrap(), of).copied());
+    // Text: one color, then a gradient set like a shape's fill.
+    set_time(&view, cx, 0.1);
+    assert!(cx.debug_bounds("color-Paint(Text)").is_some() && cx.debug_bounds("field-Angle(Text)").is_none());
+    click(cx, "text-paint-Gradient");
+    view.update(cx, |s, cx| s.apply_field(Field::Color(Hue::PaintTo(PaintOf::Text)), "#FF0000", cx).unwrap());
+    view.update(cx, |s, cx| s.apply_field(Field::Angle(PaintOf::Text), "90", cx).unwrap());
+    assert_eq!(fill(&view, cx, PaintOf::Text), Some(crate::graphic::Paint::Gradient { from: crate::graphic::Color::WHITE, to: crate::graphic::Color { r: 255, g: 0, b: 0, a: 255 }, angle: 90.0 }));
+    set_time(&view, cx, 0.2);
+    assert!(cx.debug_bounds("color-PaintTo(Text)").is_some() && cx.debug_bounds("field-Angle(Text)").is_some());
+    click(cx, "text-paint-Solid");
+    assert_eq!(fill(&view, cx, PaintOf::Text), Some(crate::graphic::Paint::Solid(crate::graphic::Color::WHITE)));
+    // A clock and a ticker have it too; a shape's fill and outline the same control.
+    for kind in ["clock", "ticker"] {
+        view.update(cx, |s, cx| s.add_layer(kind, cx));
+        set_time(&view, cx, 0.3);
+        assert!(cx.debug_bounds("text-paint-Gradient").is_some(), "{kind}");
+    }
+    view.update(cx, |s, cx| s.add_layer("rectangle", cx));
+    set_time(&view, cx, 0.4);
+    click(cx, "fill-Gradient");
+    assert!(matches!(fill(&view, cx, PaintOf::Fill), Some(crate::graphic::Paint::Gradient { .. })));
+    assert!(cx.debug_bounds("field-Angle(Fill)").is_some());
+}
+
+#[gpui::test]
+fn take_plays_what_preview_shows_and_cues_the_next_item(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = studio(cx, no_outputs);
+    view.update(cx, |s, cx| {
+        s.project = crate::graphic::samples::streamer(1920, 1080);
+        s.select_template(&s.project.templates[0].id.clone(), cx);
+    });
+    cx.simulate_keystrokes(&secondary("2"));
+    // Webcam frame on layer 5, then the topic bar on layer 2.
+    let at = |view: &gpui::Entity<Studio>, cx: &mut VisualTestContext, id: &str| view.read_with(cx, |s, _| s.project.rundown.iter().position(|i| i.template == id).unwrap());
+    let (webcam, topic) = (at(&view, cx, "webcam"), at(&view, cx, "topic"));
+    let rundown = |view: &gpui::Entity<Studio>, cx: &mut VisualTestContext| view.read_with(cx, |s, _| s.project.rundown.len());
+    click(cx, &format!("item {}", webcam + 1));
+    // Preview: what program will be. Take it, and program is that.
+    let mut now = 1.0;
+    let check = |view: &gpui::Entity<Studio>, cx: &mut VisualTestContext, now: &mut f64, what: &str| {
+        let cued = view.read_with(cx, |s, _| s.item.unwrap());
+        let in_length = view.read_with(cx, |s, _| s.project.template(&s.project.rundown[cued].template).unwrap().in_length());
+        let done = *now + in_length;
+        let preview = view.read_with(cx, |s, _| s.playout.after_take(&s.project, cued, &s.feeds, done, 0.0));
+        view.update(cx, |s, _| s.fake_now = Some(*now));
+        cx.simulate_keystrokes("enter");
+        let program = view.read_with(cx, |s, _| s.playout.scene(&s.project, &s.feeds, done, 0.0));
+        assert_eq!(preview, program, "{what}");
+        *now = done + 2.0;
+        set_time(view, cx, *now);
+        cued
+    };
+    let taken = check(&view, cx, &mut now, "the webcam frame");
+    assert_eq!(view.read_with(cx, |s, _| s.item), Some(taken + 1), "the next item is cued");
+    click(cx, &format!("item {}", topic + 1));
+    check(&view, cx, &mut now, "the topic over the webcam frame");
+    // Skip cues the next item without taking it.
+    click(cx, "skip");
+    assert_eq!(view.read_with(cx, |s, _| (s.item, s.playout.on_air().len())), (Some(topic + 2), 2));
+    // Out takes out what was taken last: the topic, not the webcam frame.
+    click(cx, "take-out");
+    set_time(&view, cx, now + 5.0);
+    assert_eq!(view.read_with(cx, |s, _| s.playout.on_air()), vec![(5, s_id(&view, cx, webcam))]);
+    // At the end of the rundown nothing is cued.
+    let last = rundown(&view, cx) - 1;
+    click(cx, &format!("item {}", last + 1));
+    cx.simulate_keystrokes("enter");
+    assert_eq!(view.read_with(cx, |s, _| s.item), None);
+    cx.simulate_keystrokes("enter");
+    // With advance off, the taken item stays cued.
+    click(cx, "auto-advance");
+    assert!(!view.read_with(cx, |s, _| s.settings.auto_advance));
+    click(cx, &format!("item {}", topic + 1));
+    cx.simulate_keystrokes("enter");
+    assert_eq!(view.read_with(cx, |s, _| s.item), Some(topic));
+    // Preview alone: the cued item without what is on air.
+    click(cx, "over-program");
+    let (alone, wanted) = view.read_with(cx, |s, _| {
+        (!s.settings.preview_over_program, crate::playout::Playout::default().after_take(&s.project, topic, &s.feeds, 0.0, 0.0).layers.len())
+    });
+    assert!(alone && wanted > 0);
+}
+
+fn s_id(view: &gpui::Entity<Studio>, cx: &mut VisualTestContext, ix: usize) -> u32 {
+    view.read_with(cx, |s, _| s.project.rundown[ix].id)
 }

@@ -17,11 +17,50 @@ file format and output crates are used from it by path.
 ## How it works
 
 **Design** (Cmd-1). A template is layers drawn bottom first: text,
-shapes (filled, with a gradient, rounded, outlined), images, tickers and
-clocks. Start from a lower third, a title, a ticker, a clock or a
-scoreboard, or a blank template. Drag a layer on the canvas to move it,
-its corner to resize it; set the rest in the inspector. Each layer comes
-in and goes out its own way:
+shapes (rectangles, ellipses, lines, polygons, stars and parallelograms,
+filled and outlined in a color or a gradient), images (PNG, JPEG, WebP,
+GIF, and SVG drawn sharp at any size), tickers and clocks. Make one from the + beside Templates (a lower third, a title, a
+ticker, a clock, a scoreboard, blank, or from the samples). The canvas
+works as design apps do:
+
+| Do | To |
+|---|---|
+| Pick a tool above the canvas (V, T, R, O, L, I, K, C; the other shapes from the arrow beside the shape tool), then drag | draw a new layer |
+| Click, Shift-click, or drag across empty canvas | select layers |
+| Drag a layer, or one of its eight handles (Shift keeps the shape) | move or resize it; edges and centres snap to the canvas and other layers |
+| Drag either end of a line (Shift: in steps of 45 degrees) | move that end; a line is picked along its length |
+| Arrow keys (Shift: ten pixels) | nudge |
+| Double-click text, or press Enter | edit it where it is |
+| Cmd-L, Cmd-E, Cmd-R (Ctrl on Linux and Windows), the toolbar, or Format | align the selected text left, centre or right in its box; the box stays |
+| Delete, Cmd-D, Cmd-C, Cmd-V | delete, duplicate, copy, paste layers |
+| Cmd-] and Cmd-[ (with Shift: all the way) | bring forward, send back |
+| Right-click | the same, from a menu |
+
+Text works as in design apps. Clicked out with the text tool, its box is
+as wide as what is typed; drawn out, it wraps to the width drawn and is as
+high as its lines. The inspector's Box row switches between auto width,
+auto height and a fixed box. Text in the ready-made templates and samples
+is sized the same way: as wide as one line, or wrapping where it was laid
+out for several. A box sized to its text stays pinned by the
+text's alignment (left, centre or right; top, middle or bottom), so a
+longer value grows the way the text is aligned, on the canvas and on air.
+Selecting, snapping, lining up and the inspector's position and size all
+use the text's own box. The inspector's Align row moves layers: one layer
+to the canvas's edges or centre, several to each other. Dragging a side handle of auto-width text wraps it
+to that width; dragging its top or bottom fixes the box.
+
+The panels' edges drag to make them wider or narrower, and the line under
+the templates list drags to give it more or less room; double-click an
+edge for its usual size. The sizes are kept.
+
+The layers list shows each layer's kind, with an eye to hide it and a
+lock to keep it from being picked; drag to restack, double-click to
+rename. The inspector sets the rest: position and size (drag a label such
+as X across to change it), the font from those on the computer in its own
+face, weight and size, bold, italic and alignment, colors from a picker
+(text, a shape's fill and its outline each one color or a gradient, set
+the same way),
+shadow and outline, and how the layer comes in and goes out:
 
 | Motion | Does |
 |---|---|
@@ -33,11 +72,14 @@ in and goes out its own way:
 
 with a length, a delay (to stagger layers) and an easing.
 
+Play the template's animation on the canvas from the toolbar (or View >
+Play the Animation): in, a second on, out.
+
 Cmd-Z undoes the last change to the project (a field set, a layer moved,
 an item added), up to 200 of them, and Cmd-Shift-Z redoes. What is on air
 is not undone.
 
-**Samples.** File > Samples (or Samples under New) opens ready-made sets
+**Samples.** File > Samples (or From samples under +) opens ready-made sets
 to use as they are or change, each with a rundown that plays them in the
 order a show runs. Pick a set and a theme, see every graphic drawn small,
 then open them as a new project or add them to this one.
@@ -60,28 +102,41 @@ replaces the last; straps, cards and bugs stack above.
 **Fields.** Text with `{Name}` in it shows the value an item gives Name.
 A template's fields are the names its text uses; each has a default.
 `{Feed:ref}` shows a value from a data feed (below), in text, ticker items
-and item fields alike.
+and item fields alike. On the canvas, values that come from fields are
+marked (the field button above the canvas turns this off) and named when
+the pointer is over them. While text is edited, each `{Name}` is a token:
+the caret and Backspace take it whole. Insert field, above the canvas,
+puts one in, or makes a new field.
 
-Fields work as text does anywhere on the computer: click to put the
-caret, drag or Shift-click to select, double-click for a word and
-triple-click for a line. The arrow keys move a character, with Option
-(Ctrl on Windows and Linux) a word and with Cmd to a line's start or end;
-Shift selects as they go. Cut, copy, paste and Select All work, as do
-accents and the emoji picker. Text with several lines wraps and the field
-grows to show it all; Shift-Enter starts a new line. Enter sets what was
-typed, Tab sets it and goes to the next field, Escape leaves the field as
-it was, and Cmd-Z takes back typing before it undoes earlier changes.
+Editing text on the canvas and typing in the panels work as text does
+anywhere on the computer: click, drag, Shift-click, double- and
+triple-click to select; Option (Ctrl on Windows and Linux) for words and
+Cmd for lines; cut, copy, paste; accents and the emoji picker. On the
+canvas, Enter starts a new line and Escape or Cmd-Enter finishes. In the
+panels, the canvas shows a value as it is typed; Enter (Cmd-Enter where a
+field takes several lines) or leaving the field sets it, Escape puts back
+what it held.
 
 **Playout** (Cmd-2). The rundown lists items, each a template filled in.
-Select one to fill in its fields and cue it, then:
+The selected item is cued (a green light; red is on air, amber going
+out): fill in its fields there. Preview shows what program will be once
+Take puts it on air: everything on air stays, except what is going out,
+and the item takes the place of whatever is on its layer. With Over
+program off, preview shows the cued item alone. Program, beside it, shows
+what is on air. Then:
 
 | Key | Does |
 |---|---|
-| Enter, or Take | takes the selected item to air |
-| Space, or Next | takes the cued item (the one selected, else the one after the last taken) |
-| Shift-Enter, or Out | takes the selected item out |
+| Enter, Space, or Take | takes the cued item to air, and cues the next one |
+| Down, or Skip | cues the next item without taking it |
+| Shift-Enter, or Out | takes out what was taken last |
+| Out beside a layer, or Take out from an item's menu | takes out that layer, or that item |
 | Cmd-Backspace, or All out | takes everything out |
 | Double-click | takes an item |
+
+With Advance after take off (at the foot of the rundown), the item taken
+stays cued. After the last item nothing is cued, so nothing goes to air
+twice by mistake.
 
 Each item goes on a playout layer (1 at the bottom). Taking an item
 replaces what is on its layer, so a new lower third takes over from the
@@ -129,8 +184,8 @@ the rundown, from 1.
 | Command | OSC (port 8100) | MIDI Show Control | MIDI notes and controllers |
 |---|---|---|---|
 | Take entry n | `/airsplice/graphics/take/<n>` or `/take n` | GO n | note n on any channel |
-| Cue entry n | `/airsplice/graphics/cue/<n>` or `/cue n` | LOAD n | |
-| Next | `/airsplice/graphics/next` | GO with no cue | |
+| Cue entry n (select it) | `/airsplice/graphics/cue/<n>` or `/cue n` | LOAD n | |
+| Take the cued entry | `/airsplice/graphics/next` | GO with no cue | |
 | Out on layer n | `/airsplice/graphics/out/<n>` or `/out n` | | |
 | All out | `/airsplice/graphics/out` | STOP or GO OFF with no cue, ALL OFF, RESET | note 0, or controller 120 or 123 |
 | Set a field | `/airsplice/graphics/set/<n>/<field>` with the value | | |

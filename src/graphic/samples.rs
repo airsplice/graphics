@@ -54,7 +54,7 @@ impl Kit<'_> {
     }
 
     fn style(&self, size: f32, weight: u16, color: Color, align: Align) -> TextStyle {
-        TextStyle { font: self.t.font.into(), size: size * self.ky, weight, color, align, ..TextStyle::default() }
+        TextStyle { font: self.t.font.into(), size: size * self.ky, weight, fill: Paint::Solid(color), align, ..TextStyle::default() }
     }
 
     /// A title: the theme's weight, with a soft shadow on dark themes (on
@@ -70,7 +70,7 @@ impl Kit<'_> {
     }
 
     fn shape(&self, fill: Color, radius: f32) -> LayerKind {
-        LayerKind::Shape { fill: Paint::Solid(fill), radius, stroke: None }
+        LayerKind::Shape { form: Form::Rectangle, fill: Paint::Solid(fill), radius, stroke: None }
     }
 
     fn text(&self, t: &str, style: TextStyle) -> LayerKind {
@@ -79,7 +79,7 @@ impl Kit<'_> {
 
     fn backdrop(&self) -> Layer {
         let t = self.t;
-        layer("Backdrop", LayerKind::Shape { fill: Paint::Gradient { from: t.back_from, to: t.back_to, angle: t.back_angle }, radius: 0.0, stroke: None }, self.f(0.0, 0.0, 1920.0, 1080.0), fade(0.6), fade(0.6))
+        layer("Backdrop", LayerKind::Shape { form: Form::Rectangle, fill: Paint::Gradient { from: t.back_from, to: t.back_to, angle: t.back_angle }, radius: 0.0, stroke: None }, self.f(0.0, 0.0, 1920.0, 1080.0), fade(0.6), fade(0.6))
     }
 
     fn line(&self, x: f32, y: f32, w: f32) -> Layer {
@@ -102,7 +102,7 @@ impl Kit<'_> {
         let t = self.t;
         vec![
             self.backdrop(),
-            layer("Title", self.text(title, self.title(110.0, t.text, Align::Center)), self.f(160.0, 330.0, 1600.0, 170.0), anim(Motion::SlideDown, 0.7, 0.2), fade(0.4)),
+            layer("Title", self.text(title, self.title(110.0, t.text, Align::Center)), self.f(80.0, 330.0, 1760.0, 170.0), anim(Motion::SlideDown, 0.7, 0.2), fade(0.4)),
             self.line(810.0, 520.0, 300.0),
             layer("Second line", self.text(second, self.style(50.0, 500, t.soft, Align::Center)), self.f(160.0, 570.0, 1600.0, 80.0), anim(Motion::Fade, 0.5, 0.6), fade(0.3)),
         ]
@@ -163,7 +163,7 @@ fn fade(duration: f64) -> Animation {
 }
 
 fn layer(name: &str, kind: LayerKind, frame: Frame, animate_in: Animation, animate_out: Animation) -> Layer {
-    Layer { name: name.into(), kind, frame, opacity: 1.0, animate_in, animate_out }
+    Layer { name: name.into(), kind, frame, opacity: 1.0, animate_in, animate_out, hidden: false, locked: false }
 }
 
 fn field(name: &str, default: &str) -> FieldDef {
@@ -194,8 +194,15 @@ pub fn sample(set: Set, theme: &Theme, width: u32, height: u32) -> Project {
         Set::Conference => conference_set(&kit),
         Set::Worship => worship_set(&kit),
     };
-    let templates = made.into_iter().map(|m| Template { id: m.id.into(), name: m.name.into(), layers: m.layers, fields: m.fields }).collect();
-    let mut project = Project { width, height, templates, rundown: Vec::new(), feeds: Vec::new() };
+    let templates = made
+        .into_iter()
+        .map(|m| {
+            let mut layers = m.layers;
+            super::presets::size_to_text(&mut layers);
+            Template { id: m.id.into(), name: m.name.into(), layers, fields: m.fields }
+        })
+        .collect();
+    let mut project = Project { width, height, templates, ..Project::default() };
     for (template, name, layer, hold, fields) in plan {
         let t = project.template(template).expect("a sample template").clone();
         let mut item = project.item_for(&t);
@@ -240,9 +247,9 @@ fn streamer_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
             id: "socials",
             name: "Socials",
             layers: vec![
-                layer("Tag", k.shape(t.panel, 27.0 * k.ky), k.f(40.0, 980.0, 420.0, 54.0), anim(Motion::WipeRight, 0.5, 0.0), anim(Motion::WipeLeft, 0.4, 0.0)),
+                layer("Tag", k.shape(t.panel, 27.0 * k.ky), k.f(40.0, 980.0, 460.0, 54.0), anim(Motion::WipeRight, 0.5, 0.0), anim(Motion::WipeLeft, 0.4, 0.0)),
                 layer("Dot", k.shape(t.accent, 10.0 * k.ky), k.f(58.0, 997.0, 20.0, 20.0), anim(Motion::Scale, 0.3, 0.3), fade(0.2)),
-                layer("Handle", k.text("{Handle}", k.style(30.0, 600, t.text, Align::Left)), k.f(92.0, 980.0, 360.0, 54.0), anim(Motion::Fade, 0.3, 0.3), fade(0.2)),
+                layer("Handle", k.text("{Handle}", k.style(30.0, 600, t.text, Align::Left)), k.f(92.0, 980.0, 400.0, 54.0), anim(Motion::Fade, 0.3, 0.3), fade(0.2)),
             ],
             fields: vec![field("Handle", "@yourname everywhere")],
         },
@@ -263,7 +270,7 @@ fn streamer_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
             layers: vec![
                 layer(
                     "Frame",
-                    LayerKind::Shape { fill: Paint::Solid(Color { a: 0, ..t.panel }), radius: k.r(1.3), stroke: Some(Stroke { color: t.accent, width: 6.0 * k.ky }) },
+                    LayerKind::Shape { form: Form::Rectangle, fill: Paint::Solid(Color { a: 0, ..t.panel }), radius: k.r(1.3), stroke: Some(Stroke { paint: Paint::Solid(t.accent), width: 6.0 * k.ky }) },
                     k.f(1440.0, 60.0, 440.0, 260.0),
                     anim(Motion::Fade, 0.4, 0.0),
                     fade(0.3),
@@ -335,7 +342,7 @@ fn news_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
             name: "Quote",
             layers: vec![
                 k.backdrop(),
-                layer("Mark", k.text("“", k.style(240.0, 800, t.accent, Align::Left)), k.f(220.0, 230.0, 200.0, 220.0), anim(Motion::Scale, 0.5, 0.2), fade(0.3)),
+                layer("Mark", k.text("“", k.style(240.0, 800, t.accent, Align::Left)), k.f(220.0, 195.0, 200.0, 290.0), anim(Motion::Scale, 0.5, 0.2), fade(0.3)),
                 layer("Quote", k.text("{Quote}", k.style(64.0, 500, t.text, Align::Left)), k.f(400.0, 300.0, 1300.0, 360.0), anim(Motion::Fade, 0.6, 0.4), fade(0.3)),
                 layer("Who", k.text("{Who}", k.style(40.0, 700, t.highlight, Align::Left)), k.f(400.0, 700.0, 1300.0, 70.0), anim(Motion::Fade, 0.5, 0.8), fade(0.3)),
             ],
@@ -659,5 +666,46 @@ mod tests {
             }
         }
         assert_eq!(streamer(1920, 1080).templates.len(), 10);
+    }
+
+    /// Text sized to itself draws where the sample laid it out: with its
+    /// defaults and every item's values, in every theme, its box stays in
+    /// the frame (on a computer with the theme's font).
+    #[test]
+    fn sample_text_fits_where_it_was_laid_out() {
+        let mut r = crate::render::Renderer::new();
+        if r.families().is_empty() {
+            return;
+        }
+        let mut over = Vec::new();
+        for set in Set::ALL {
+            for theme in &THEMES {
+                if !theme.font.is_empty() && !r.families().iter().any(|f| f.eq_ignore_ascii_case(theme.font)) {
+                    continue;
+                }
+                let p = sample(set, theme, 1920, 1080);
+                for t in &p.templates {
+                    let defaults: std::collections::BTreeMap<String, String> = t.fields.iter().map(|f| (f.name.clone(), f.default.clone())).collect();
+                    let mut fills = vec![defaults.clone()];
+                    for i in p.rundown.iter().filter(|i| i.template == t.id) {
+                        let mut m = defaults.clone();
+                        m.extend(i.fields.clone());
+                        fills.push(m);
+                    }
+                    for l in &t.layers {
+                        let LayerKind::Text { text, style } = &l.kind else { continue };
+                        assert!(!style.sizing.is_fixed(), "{set:?} {} {}", t.name, l.name);
+                        for f in &fills {
+                            let filled = text::fill(text, f, &text::NoData);
+                            let b = r.text_frame(&filled, style, l.frame);
+                            if b.w > l.frame.w + 1.0 || b.h > l.frame.h + 1.0 {
+                                over.push(format!("{set:?} {} / {} in {}: {filled:?} {b:?} in {:?}", t.name, l.name, theme.name, l.frame));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(over.is_empty(), "{over:#?}");
     }
 }

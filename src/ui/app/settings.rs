@@ -42,6 +42,42 @@ impl Studio {
         cx.notify();
     }
 
+    /// Start dragging a panel's edge, the pointer at `at` (across, or
+    /// down for the templates list).
+    pub(in crate::ui) fn pane_start(&mut self, pane: Pane, at: f32, cx: &mut Context<Self>) {
+        self.resizing = Some((pane, at, self.settings.panes.get(pane)));
+        cx.notify();
+    }
+
+    /// The panel's edge dragged to `(x, y)`.
+    pub(in crate::ui) fn pane_move(&mut self, x: f32, y: f32, cx: &mut Context<Self>) {
+        let Some((pane, from, size)) = self.resizing else { return };
+        let v = match pane {
+            Pane::Layers | Pane::Rundown => size + (x - from),
+            Pane::Inspector | Pane::Item => size - (x - from),
+            Pane::Templates => size + (y - from),
+        };
+        self.settings.panes.set(pane, v);
+        cx.notify();
+    }
+
+    /// Done dragging: the width is kept.
+    pub(in crate::ui) fn pane_end(&mut self, cx: &mut Context<Self>) {
+        if self.resizing.take().is_some() {
+            self.doc.keep_settings(&self.settings);
+            cx.notify();
+        }
+    }
+
+    /// A panel back to its usual width.
+    pub(in crate::ui) fn pane_reset(&mut self, pane: Pane, cx: &mut Context<Self>) {
+        self.resizing = None;
+        let v = Panes::default().get(pane);
+        self.settings.panes.set(pane, v);
+        self.doc.keep_settings(&self.settings);
+        cx.notify();
+    }
+
     pub(in crate::ui) fn toggle_output(&mut self, kind: Kind, cx: &mut Context<Self>) {
         let s = &mut self.settings;
         match kind {
@@ -167,17 +203,22 @@ impl Studio {
                 // Entries are numbered by their place in the rundown, from 1.
                 let entry = |n: usize| n.checked_sub(1).filter(|i| *i < self.project.rundown.len());
                 match c {
+                    // As from the keyboard: a take cues the next item.
                     Command::Take(n) => {
                         if let Some(ix) = entry(n) {
-                            self.playout.take(&self.project, ix, now);
+                            self.take_item(ix, cx);
                         }
                     }
                     Command::Cue(n) => {
                         if let Some(ix) = entry(n) {
-                            self.playout.cue(&self.project, ix);
+                            self.select_item(Some(ix), cx);
                         }
                     }
-                    Command::Next => self.playout.next(&self.project, now),
+                    Command::Next => {
+                        if let Some(ix) = self.item {
+                            self.take_item(ix, cx);
+                        }
+                    }
                     Command::OutLayer(l) => self.playout.take_out_layer(l, now),
                     Command::OutAll => self.playout.take_out_all(now),
                     Command::Set { entry: n, field, value } => {

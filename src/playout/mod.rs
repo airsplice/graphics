@@ -19,7 +19,7 @@ use crate::graphic::text::{Data, fill};
 use crate::graphic::{Frame, Item, LayerKind, Motion, Project, TickerItems};
 use crate::render::{Content, Drawn, Look, Scene};
 
-pub use clock::format;
+pub use clock::{format, read as read_clock};
 
 /// An item on air.
 #[derive(Clone, Debug, PartialEq)]
@@ -44,10 +44,6 @@ pub struct Playout {
     /// By playout layer: what is there, oldest first (those going out, then
     /// the one on air).
     layers: BTreeMap<u32, Vec<OnAir>>,
-    /// The rundown entry Next takes (from 0).
-    pub cued: Option<usize>,
-    /// The rundown entry last taken (from 0).
-    pub last: Option<usize>,
 }
 
 impl Playout {
@@ -59,22 +55,12 @@ impl Playout {
             o.out = Some(now);
         }
         on.push(OnAir { item: item.id, taken: now, out: None });
-        self.last = Some(ix);
-        self.cued = (ix + 1 < project.rundown.len()).then_some(ix + 1);
     }
 
-    /// Take the cued entry, or the one after the last taken, or the first.
-    pub fn next(&mut self, project: &Project, now: f64) {
-        let ix = self.cued.or(self.last.map(|l| l + 1)).unwrap_or(0);
-        if ix < project.rundown.len() {
-            self.take(project, ix, now);
-        }
-    }
-
-    /// Cue rundown entry `ix`: Next takes it.
-    pub fn cue(&mut self, project: &Project, ix: usize) {
-        if ix < project.rundown.len() {
-            self.cued = Some(ix);
+    /// Take out what was taken last, of what is on air.
+    pub fn take_out_latest(&mut self, now: f64) {
+        if let Some(o) = self.layers.values_mut().flatten().filter(|o| o.out.is_none()).max_by(|a, b| a.taken.total_cmp(&b.taken)) {
+            o.out = Some(now);
         }
     }
 
@@ -173,8 +159,33 @@ impl Playout {
         scene
     }
 
+    /// What program will show once rundown entry `ix` is taken and has
+    /// come in: what is on air now and not going out, with `ix` in place
+    /// of whatever is on its layer. Clocks and tickers already on air are
+    /// as they are on program; `ix` is as it is when it has just come in.
+    pub fn after_take(&self, project: &Project, ix: usize, data: &dyn Data, now: f64, local: f64) -> Scene {
+        let mut next = self.clone();
+        for on in next.layers.values_mut() {
+            on.retain(|o| o.out.is_none());
+        }
+        if let Some(item) = project.rundown.get(ix) {
+            let in_length = project.template(&item.template).map_or(0.0, |t| t.in_length());
+            next.layers.insert(item.layer, vec![OnAir { item: item.id, taken: now - in_length, out: None }]);
+        }
+        next.scene(project, data, now, local)
+    }
+
     /// A template's look with no animation, as the designer shows it:
     /// `item`'s fields, or the template's defaults.
+    /// A template `t` seconds into playing it once: in, a second on, out.
+    pub fn rehearse(project: &Project, template: &str, item: Option<&Item>, data: &dyn Data, t: f64, local: f64) -> Scene {
+        let Some(tm) = project.template(template) else { return Scene::default() };
+        let defaults = project.item_for(tm);
+        let item = item.cloned().unwrap_or(Item { template: tm.id.clone(), ..defaults });
+        let out = tm.in_length() + 1.0;
+        Scene { layers: item_scene(project, &item, data, t.max(0.0), local, 0.0, (t >= out).then_some(out)) }
+    }
+
     pub fn still(project: &Project, template: &str, item: Option<&Item>, data: &dyn Data, local: f64) -> Scene {
         let Some(t) = project.template(template) else { return Scene::default() };
         let defaults = project.item_for(t);
@@ -193,7 +204,7 @@ fn item_scene(project: &Project, item: &Item, data: &dyn Data, now: f64, local: 
     fields.extend(item.fields.iter().map(|(k, v)| (k.clone(), v.clone())));
     let canvas = (project.width as f32, project.height as f32);
     let mut out_layers = Vec::new();
-    for layer in &t.layers {
+    for layer in t.layers.iter().filter(|l| !l.hidden) {
         // How far in it is: 1 fully on.
         let (motion, amount) = match out {
             Some(at) => (layer.animate_out.kind, 1.0 - layer.animate_out.progress(now - at)),
@@ -202,14 +213,22 @@ fn item_scene(project: &Project, item: &Item, data: &dyn Data, now: f64, local: 
         if amount <= 0.0 {
             continue;
         }
-        let mut look = motion_look(motion, amount, layer.frame, canvas);
+        // A line moves and wipes across as far as its outline reaches.
+        let reach = match &layer.kind {
+            LayerKind::Shape { form, stroke: Some(s), .. } if form.is_line() => {
+                let p = s.width.max(0.0) / 2.0 + 1.0;
+                Frame { x: layer.frame.x - p, y: layer.frame.y - p, w: layer.frame.w + p * 2.0, h: layer.frame.h + p * 2.0 }
+            }
+            _ => layer.frame,
+        };
+        let mut look = motion_look(motion, amount, reach, canvas);
         look.opacity *= layer.opacity.clamp(0.0, 1.0);
         if look.opacity <= 0.0 {
             continue;
         }
         let content = match &layer.kind {
             LayerKind::Text { text, style } => Content::Text { text: fill(text, &fields, data), style: style.clone() },
-            LayerKind::Shape { fill, radius, stroke } => Content::Shape { fill: *fill, radius: *radius, stroke: *stroke },
+            LayerKind::Shape { form, fill, radius, stroke } => Content::Shape { form: *form, fill: *fill, radius: *radius, stroke: *stroke },
             LayerKind::Image { path, fit } => Content::Image { path: path.clone(), fit: *fit },
             LayerKind::Ticker { items, style, speed, separator } => {
                 let items = match items {
@@ -260,11 +279,13 @@ mod tests {
     fn project() -> Project {
         let bar = Layer {
             name: "Bar".into(),
-            kind: LayerKind::Shape { fill: Paint::Solid(Color::BLACK), radius: 0.0, stroke: None },
+            kind: LayerKind::Shape { form: Form::Rectangle, fill: Paint::Solid(Color::BLACK), radius: 0.0, stroke: None },
             frame: Frame { x: 100.0, y: 800.0, w: 800.0, h: 100.0 },
             opacity: 1.0,
             animate_in: Animation { kind: Motion::SlideLeft, duration: 1.0, delay: 0.0, easing: Easing::Linear },
             animate_out: Animation { kind: Motion::Fade, duration: 0.5, delay: 0.0, easing: Easing::Linear },
+            hidden: false,
+            locked: false,
         };
         let name = Layer {
             name: "Name".into(),
@@ -273,6 +294,8 @@ mod tests {
             opacity: 1.0,
             animate_in: Animation { kind: Motion::Fade, duration: 0.5, delay: 0.5, easing: Easing::Linear },
             animate_out: Animation::default(),
+            hidden: false,
+            locked: false,
         };
         let mut p = Project::default();
         p.templates.push(Template { id: "t1".into(), name: "Lower third".into(), layers: vec![bar, name], fields: vec![FieldDef { name: "Name".into(), default: "Name".into() }] });
@@ -290,6 +313,16 @@ mod tests {
             Content::Text { text, .. } => Some(text.clone()),
             _ => None,
         }).collect()
+    }
+
+    #[test]
+    fn a_rehearsal_comes_in_stays_and_goes_out() {
+        let p = project();
+        let at = |t: f64| Playout::rehearse(&p, "t1", None, &NoData, t, 0.0).layers.len();
+        let t = p.template("t1").unwrap();
+        assert_eq!(at(0.0), 0, "nothing in yet");
+        assert_eq!(at(t.in_length() + 0.5), 2, "fully in");
+        assert_eq!(at(t.in_length() + 1.0 + t.out_length() + 0.1), 0, "gone");
     }
 
     #[test]
@@ -316,12 +349,11 @@ mod tests {
     }
 
     #[test]
-    fn a_take_replaces_what_is_on_its_layer_and_next_moves_on() {
+    fn a_take_replaces_what_is_on_its_layer() {
         let mut p = project();
         let mut po = Playout::default();
-        po.next(&p, 0.0);
-        assert_eq!((po.last, po.cued), (Some(0), Some(1)));
-        po.next(&p, 5.0);
+        po.take(&p, 0, 0.0);
+        po.take(&p, 1, 5.0);
         assert_eq!(po.on_air(), vec![(1, 2)]);
         assert_eq!(text(&po.scene(&p, &NoData, 5.75, 0.0)), ["Grace Hopper"], "the first's name cuts out as the second comes in");
         // Another layer stays.
@@ -335,8 +367,22 @@ mod tests {
         // Fields change live.
         p.rundown[0].fields.insert("Name".into(), "Ada".into());
         assert_eq!(text(&po.scene(&p, &NoData, 10.0, 0.0)), ["Ada"]);
-        po.cue(&p, 0);
-        assert_eq!(po.cued, Some(0));
+    }
+
+    #[test]
+    fn out_takes_out_what_was_taken_last() {
+        let mut p = project();
+        p.rundown[1].layer = 2;
+        let mut po = Playout::default();
+        po.take(&p, 1, 0.0);
+        po.take(&p, 0, 1.0);
+        po.take_out_latest(2.0);
+        po.tick(&p, 9.0);
+        assert_eq!(po.on_air(), vec![(2, 2)], "the one taken last went");
+        po.take_out_latest(10.0);
+        po.tick(&p, 19.0);
+        assert!(po.is_empty());
+        po.take_out_latest(20.0);
     }
 
     #[test]
@@ -351,6 +397,42 @@ mod tests {
         assert_eq!(po.phase(&p, 1, 3.1), Some(Phase::Out));
         po.tick(&p, 3.6);
         assert!(po.is_empty());
+    }
+
+    #[test]
+    fn preview_is_program_as_it_will_be_once_taken() {
+        let p = crate::graphic::samples::streamer(1920, 1080);
+        let at = |id: &str| p.rundown.iter().position(|i| i.template == id).unwrap();
+        let in_length = |ix: usize| p.template(&p.rundown[ix].template).unwrap().in_length();
+        let mut po = Playout::default();
+        let mut now = 0.0;
+        // Each take: what preview showed just before it is what program
+        // shows once it has come in.
+        let take = |po: &mut Playout, ix: usize, now: &mut f64, what: &str| {
+            let done = *now + in_length(ix);
+            let preview = po.after_take(&p, ix, &NoData, done, 0.0);
+            po.take(&p, ix, *now);
+            po.tick(&p, done);
+            assert_eq!(po.after_take(&p, ix, &NoData, done, 0.0), po.scene(&p, &NoData, done, 0.0), "{what}: taking it again changes nothing");
+            assert_eq!(preview, po.scene(&p, &NoData, done, 0.0), "{what}");
+            *now = done + 5.0;
+            po.tick(&p, *now);
+        };
+        take(&mut po, at("starting"), &mut now, "onto an empty program");
+        take(&mut po, at("webcam"), &mut now, "over what is on another layer");
+        take(&mut po, at("topic"), &mut now, "a third layer");
+        take(&mut po, at("playing"), &mut now, "in place of what is on its layer");
+        assert_eq!(po.on_air().len(), 3);
+        po.take_out_all(now);
+        now += 10.0;
+        po.tick(&p, now);
+        take(&mut po, at("brb"), &mut now, "after all out");
+        assert_eq!(po.on_air().len(), 1);
+        // What is going out is not in preview: it will have gone.
+        po.take_out_all(now);
+        let going = po.after_take(&p, at("socials"), &NoData, now, 0.0);
+        let alone = Playout::default().after_take(&p, at("socials"), &NoData, now, 0.0);
+        assert_eq!(going, alone);
     }
 
     #[test]

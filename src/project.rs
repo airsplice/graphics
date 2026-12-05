@@ -16,7 +16,7 @@ pub const EXTENSION: &str = airsplice_file::EXTENSION;
 pub const SECTION: &str = "graphics";
 /// The newest version of the section this reads, and the one it writes.
 /// It changes only when an existing key changes meaning or shape.
-pub const SECTION_VERSION: u64 = 1;
+pub const SECTION_VERSION: u64 = 2;
 
 /// The project in the `.airsplice` file at `path`.
 pub fn load(path: &Path) -> Result<Project> {
@@ -30,9 +30,11 @@ pub fn load(path: &Path) -> Result<Project> {
     };
     // The version first: a newer project is reported as newer, not as
     // whatever its new shape fails on.
-    airsplice_file::take_section_version(SECTION, &mut section, SECTION_VERSION).with_context(|| name.clone())?;
+    let version = airsplice_file::take_section_version(SECTION, &mut section, SECTION_VERSION).with_context(|| name.clone())?;
     let json = serde_json::to_value(Value::Mapping(section))?;
-    serde_json::from_value(json).with_context(|| format!("{name}: {SECTION}"))
+    let mut project: Project = serde_json::from_value(json).with_context(|| format!("{name}: {SECTION}"))?;
+    project.upgrade(version);
+    Ok(project)
 }
 
 /// Write `project` into the `.airsplice` file at `path`, atomically. Over
@@ -118,6 +120,8 @@ mod tests {
                 opacity: 1.0,
                 animate_in: Animation { kind: Motion::Fade, duration: 0.5, delay: 0.0, easing: Easing::EaseOut },
                 animate_out: Animation::default(),
+                hidden: false,
+                locked: false,
             }],
             fields: vec![FieldDef { name: "Title".into(), default: String::new() }],
         });
@@ -126,12 +130,12 @@ mod tests {
         save(&p, &path).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("lighting:\n  version: 2\n"), "the console's show stays:\n{text}");
-        assert!(text.contains("graphics:\n  version: 1\n"), "{text}");
+        assert!(text.contains("graphics:\n  version: 2\n"), "{text}");
         assert!(text.contains("    text: '{Title}'\n") || text.contains("    text: \"{Title}\"\n"), "a layer's kind as a plain mapping:\n{text}");
         assert!(!text.contains('!'), "no YAML tags:\n{text}");
         assert_eq!(load(&path).unwrap(), p);
-        std::fs::write(&path, "version: 1\ngraphics:\n  version: 2\n").unwrap();
-        assert!(format!("{:#}", load(&path).unwrap_err()).contains("written for version 2"));
+        std::fs::write(&path, "version: 1\ngraphics:\n  version: 3\n").unwrap();
+        assert!(format!("{:#}", load(&path).unwrap_err()).contains("written for version 3"));
         assert_eq!(with_extension(Path::new("/a/b")), Path::new("/a/b.airsplice"));
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -1,39 +1,31 @@
-//! The title bar: the project's name and Save, the Design, Playout and
-//! Data tabs, settings.
+//! The title bar: the project's name (and whether it has unsaved
+//! changes), the Design, Playout and Data switch, undo and redo, what is
+//! on air, settings.
 
 use super::*;
 
 impl Studio {
-    pub(super) fn render_title_bar(&self, cx: &mut Context<Self>) -> AnyElement {
-        let tab = |id: &'static str, label: &'static str, glyph: Icon, view: View, cx: &mut Context<Self>| {
-            let on = self.view == view;
-            div()
-                .id(id)
-                .debug_selector(move || id.into())
-                .h(px(24.))
-                .px(px(10.))
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .rounded(px(4.))
-                .text_sm()
-                .when(on, |el| el.bg(Theme::selected()))
-                .text_color(if on { Theme::text() } else { Theme::text_muted() })
-                .hover(|s| s.bg(Theme::hover()))
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, _, cx| this.show_view(view, cx)))
-                .child(icon(glyph, px(13.), if on { Theme::accent() } else { Theme::text_muted() }))
-                .child(label)
-        };
-        // What is on air, at a glance from any tab.
+    pub(super) fn render_title_bar(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let views = [(View::Design, "Design", Icon::Design), (View::Playout, "Playout", Icon::Rundown), (View::Data, "Data", Icon::Data)];
+        let mut switch = ButtonGroup::new("views").small().outline();
+        for (v, label, icon) in views {
+            let id = format!("tab-{}", label.to_lowercase());
+            switch = switch.child(Button::new(SharedString::from(id.clone())).label(label).icon(glyph(icon)).selected(self.view == v).debug_selector(move || id.clone()));
+        }
+        let switch = switch.on_click(cx.listener(move |this, picked: &Vec<usize>, _, cx| {
+            if let Some((v, ..)) = picked.first().and_then(|i| views.get(*i)) {
+                this.show_view(*v, cx);
+            }
+        }));
+        // What is on air, at a glance from any view.
         let on_air = self.playout.on_air().len();
+        let (can_undo, can_redo) = (self.history.can_undo() || self.editing.is_some(), self.history.can_redo());
         div()
             .id("title-bar")
-            .h(px(34.))
+            .h(px(38.))
             .flex_none()
             .flex()
             .items_center()
-            .justify_between()
             .bg(Theme::title_bar_bg())
             .border_b_1()
             .border_color(Theme::border_variant())
@@ -46,37 +38,29 @@ impl Studio {
             })
             .child(
                 div()
+                    .flex_1()
                     .flex()
                     .items_center()
-                    .gap(px(6.))
+                    .gap(px(8.))
                     .text_sm()
                     .min_w_0()
-                    .child(div().text_color(Theme::text()).font_weight(FontWeight::MEDIUM).child("airsplice-graphics"))
-                    .child(icon(Icon::ChevronRight, px(12.), Theme::text_placeholder()))
-                    .child(div().text_color(Theme::text_muted()).overflow_hidden().whitespace_nowrap().child(self.doc.name()))
-                    .when(self.doc.dirty, |el| el.child(div().debug_selector(|| "unsaved".into()).size(px(6.)).flex_none().rounded_full().bg(Theme::text_muted())))
-                    .child(
-                        button("tb-save", if self.doc.dirty { "Save" } else { "Saved" }, None, Tone::Plain, true)
-                            .h(px(22.))
-                            .ml(px(4.))
-                            .text_xs()
-                            .debug_selector(|| "save".into())
-                            .on_click(cx.listener(|this, _, window, cx| this.save_project(&SaveProject, window, cx))),
-                    ),
+                    .child(div().text_color(Theme::text()).font_weight(FontWeight::MEDIUM).overflow_hidden().whitespace_nowrap().child(self.doc.name()))
+                    .when(self.doc.dirty, |el| el.child(div().debug_selector(|| "unsaved".into()).text_xs().text_color(Theme::text_placeholder()).child("Edited")))
+                    .child(tool_button("tb-undo", Icon::Undo, "Undo").disabled(!can_undo).on_click(cx.listener(|this, _, window, cx| this.undo(&Undo, window, cx))))
+                    .child(tool_button("tb-redo", Icon::Redo, "Redo").disabled(!can_redo).on_click(cx.listener(|this, _, window, cx| this.redo(&Redo, window, cx)))),
             )
+            .child(switch)
             .child(
                 div()
+                    .flex_1()
                     .flex()
                     .items_center()
-                    .gap(px(4.))
+                    .justify_end()
+                    .gap(px(6.))
                     .when(on_air > 0, |el| {
-                        el.child(div().flex().items_center().gap(px(6.)).px(px(8.)).text_xs().text_color(Theme::error()).child(div().size(px(7.)).rounded_full().bg(Theme::error())).child(format!("On air: {on_air}")))
+                        el.child(div().flex().items_center().gap(px(6.)).px(px(8.)).h(px(22.)).rounded(px(11.)).bg(Theme::error().opacity(0.15)).text_xs().text_color(Theme::error()).child(glyph(Icon::OnAir).xsmall()).child(format!("On air: {on_air}")))
                     })
-                    .child(tab("tab-design", "Design", Icon::Grid, View::Design, cx))
-                    .child(tab("tab-playout", "Playout", Icon::Play, View::Playout, cx))
-                    .child(tab("tab-data", "Data", Icon::Sliders, View::Data, cx))
-                    .child(div().w(px(6.)))
-                    .child(icon_button("tb-settings", Icon::Settings, self.settings_open, cx.listener(|this, _, _, cx| {
+                    .child(tool_button("tb-settings", Icon::Settings, "Settings").selected(self.settings_open).on_click(cx.listener(|this, _, _, cx| {
                         this.commit_editing(cx);
                         this.settings_open = !this.settings_open;
                         cx.notify();

@@ -61,25 +61,50 @@ models, each with plain unit tests:
 | Model | Holds |
 |---|---|
 | `document` | the project's file, unsaved changes, the working project and this computer's settings |
-| `field` | the fields that can be typed in, and the one being typed in: its text, selection, keys and its own undo |
+| `field` | the fields that can be typed in, and text being edited on the canvas: its text, selection, keys, placeholders as tokens and its own undo |
+| `forms` | the panels' gpui-component inputs and dropdowns: one per field or choice shown, kept in step with the project |
+| `color` | the color picker's hue, saturation and value |
 | `history` | the project before each change, to undo, and what was undone, to redo |
 
 What acts across them is `impl Studio`, one module per area: `design`
-(templates and layers; a template's fields follow the placeholders its
-text uses), `rundown` (items, take, out, next), `typing` (fields: keys,
-mouse, Tab, the clipboard, and the system's text input), `files`,
-`settings` (outputs, displays, remote) and `canvas` (dragging layers).
+(templates and layers, arranging and lining up; a template's fields
+follow the placeholders its text uses), `rundown` (items, take, out,
+next), `typing` (applying a field to the project, or to a copy the
+designer draws while it is typed; text edited on the canvas and the
+system's text input), `files`, `settings` (outputs, displays, remote,
+the panels' sizes), `canvas` (tools, selecting, moving, resizing,
+snapping) and `boxes` (where each layer is on the canvas).
+A layer is its frame, except text and clocks sized to their text: the
+renderer measures them (`Renderer::text_frame`, `graphic::text_box`) and
+they take that box, pinned in the frame by their alignment. The renderer
+does the same on air, so a longer value grows the way the text is
+aligned, and a wipe crosses the text rather than the frame. The designer
+measures as it draws and keeps the sizes; selecting, handles, snapping,
+lining up and the inspector's position and size use the box, and moving
+or resizing a box moves or resizes the frame by as much (`boxes::place`).
 Views are in `ui/view/`, one module per region: `title_bar`, `design`,
-`inspector`, `playout`, `data`, `settings` and `status_bar`.
-`ui/view/field_text.rs` draws a field's text with GPUI's text layout, so
-clicks, the caret and selections land on the characters drawn, and
-registers the window's input handler for the field being typed in.
+`inspector`, `playout`, `data`, `settings` and `status_bar`. Panels
+scroll with a scroll bar and their edges drag (`splitter`); playout draws
+its preview (`Playout::after_take`: program with the selected item taken
+and in) on the window's thread, as the
+designer draws the canvas, and program from the render engine.
+The controls are gpui-component's (0.5.1, the last release for GPUI
+0.2.2), so they look and behave as desktop controls do; `ui/theme.rs`
+gives them this app's palette. Text edited on the canvas is drawn by the
+renderer, as it goes to air: `Renderer::text_geometry` says where each
+character is, so the caret, selection and placeholder tokens are drawn
+over the very pixels, and the canvas registers the window's input
+handler. Single-key shortcuts work only while the window itself has the
+focus, not while an input, a dropdown or a menu has it.
 `ui/screen.rs` is a full-screen window on another display.
 
-`theme.rs`, `icons.rs` and `widgets.rs` are copies of airsplice-lighting's,
-which copied airsplice-player's: change them in every repository together.
-`widgets::field` is the exception: here it boxes `field_text`, which the
-other tools do not have yet.
+Icons are drawn in the AirSplice apps' one style, in `icons.rs`: those
+airsplice-player, airsplice-lighting and airsplice-display have, as they
+draw them; the rest in the same hand. gpui-component's controls ask for
+their icons by path (`icons/chevron-down.svg`), and get the same style
+from there: a control that starts using one not drawn yet shows nothing,
+so add it to `CONTROLS`. Unlike the other apps, this app's `theme.rs` and
+`widgets.rs` are its own.
 
 ## Tests
 

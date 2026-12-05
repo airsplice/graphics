@@ -29,7 +29,7 @@ impl Studio {
     }
 
     /// Put `project` in place, with nothing on air.
-    fn load_project(&mut self, project: Project, file: Option<PathBuf>) {
+    pub(super) fn load_project(&mut self, project: Project, file: Option<PathBuf>) {
         self.playout = Playout::default();
         self.history = super::history::History::new(&project);
         self.project = project;

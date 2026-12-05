@@ -1,41 +1,68 @@
-//! Playout: the rundown on the left, the program picture with Take, Out,
-//! Next and All out in the middle, the selected item's fields on the
-//! right.
+//! Playout: the rundown on the left, the selected item cued; in the
+//! middle, preview (program as it will be once Take puts the cued item on
+//! air, or the cued item alone) beside program, with Take, Out, Skip and
+//! All out; the cued item's fields on the right.
+
+use gpui_component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_component::switch::Switch;
 
 use crate::playout::Phase;
 
+use super::design::Dragged;
 use super::*;
 
 impl Studio {
-    pub(super) fn render_playout(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        div().flex_1().min_w_0().flex().child(self.render_rundown(cx)).child(self.render_program(window, cx)).child(self.render_item(cx)).into_any_element()
+    pub(super) fn render_playout(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let rundown = self.render_rundown(window, cx);
+        let program = self.render_program(window, cx);
+        let item = self.render_item(window, cx);
+        div().flex_1().min_w_0().flex().child(rundown).child(program).child(item).into_any_element()
     }
 
-    fn render_rundown(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_rundown(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let now = self.now();
+        let me = cx.entity();
         let rows = self
             .project
             .rundown
-            .iter()
+            .clone()
+            .into_iter()
             .enumerate()
             .map(|(i, item)| {
                 let on = self.item == Some(i);
                 let phase = self.playout.phase(&self.project, item.id, now);
-                let cued = self.playout.cued == Some(i);
+                let cued = on;
                 let template = self.project.template(&item.template).map_or("Template missing".to_string(), |t| t.name.clone());
+                let (state_color, state_tip) = match phase {
+                    Some(Phase::In | Phase::On) => (Some(Theme::error()), "On air"),
+                    Some(Phase::Out) => (Some(Theme::warning()), "Going out"),
+                    None if cued => (Some(Theme::success()), "Next"),
+                    None => (None, ""),
+                };
+                let me = me.clone();
+                let name = match &self.renaming {
+                    Some((Rename::Item(r), state, _)) if *r == i => div().flex_1().min_w_0().child(Input::new(state).xsmall()).into_any_element(),
+                    _ => div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_sm().text_color(if on { Theme::text() } else { Theme::text_muted() }).child(item.name.clone()))
+                        .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_xs().text_color(Theme::text_placeholder()).child(format!("{template} · layer {}", item.layer)))
+                        .into_any_element(),
+                };
                 div()
                     .id(("item", i))
                     .debug_selector(move || format!("item {}", i + 1))
-                    .h(px(40.))
+                    .h(px(44.))
                     .px(px(8.))
                     .flex()
                     .flex_none()
                     .items_center()
                     .gap(px(8.))
-                    .rounded(px(4.))
+                    .rounded(px(5.))
                     .when(on, |el| el.bg(Theme::selected()))
-                    .hover(|s| s.bg(Theme::hover()))
-                    .cursor_pointer()
+                    .when(!on, |el| el.hover(|s| s.bg(Theme::hover())))
                     .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
                         this.select_item(Some(i), cx);
                         // Double-click takes it.
@@ -43,85 +70,87 @@ impl Studio {
                             this.take_item(i, cx);
                         }
                     }))
-                    .child(mono((i + 1).to_string()).w(px(22.)).flex_none().text_xs().text_color(Theme::text_muted()))
-                    .child(div().size(px(8.)).flex_none().rounded_full().bg(match phase {
-                        Some(Phase::In | Phase::On) => Theme::error(),
-                        Some(Phase::Out) => Theme::warning(),
-                        None if cued => Theme::success(),
-                        None => gpui::transparent_black(),
-                    }))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(one_line(div().text_sm().text_color(if on { Theme::text() } else { Theme::text_muted() })).child(item.name.clone()))
-                            .child(one_line(div().text_xs().text_color(Theme::text_placeholder())).child(format!("{template}, layer {}", item.layer))),
-                    )
+                    .on_drag(Dragged { from: i, label: item.name.clone().into() }, |d, _, _, cx| cx.new(|_| d.clone()))
+                    .drag_over::<Dragged>(|s, _, _, _| s.border_t_2().border_color(Theme::accent()))
+                    .on_drop(cx.listener(move |this, d: &Dragged, _, cx| this.move_item_to(d.from, i, cx)))
+                    .child(div().w(px(20.)).flex_none().text_xs().text_color(Theme::text_placeholder()).child((i + 1).to_string()))
+                    .child(div().size(px(8.)).flex_none().rounded_full().when_some(state_color, |el, c| el.bg(c)).when(state_color.is_none(), |el| el.border_1().border_color(Theme::border())).id(("item-state", i)).when(!state_tip.is_empty(), |el| el.tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(state_tip).build(window, cx))))
+                    .child(name)
+                    .context_menu(move |menu: PopupMenu, _, _| {
+                        let item = |label: &'static str, icon: Option<Icon>, f: fn(&mut Studio, usize, &mut Window, &mut Context<Studio>)| {
+                            let m = me.clone();
+                            let it = PopupMenuItem::new(label).on_click(move |_, window, cx| m.update(cx, |s, cx| f(s, i, window, cx)));
+                            match icon {
+                                Some(icon) => it.icon(glyph(icon)),
+                                None => it,
+                            }
+                        };
+                        menu.item(item("Take", Some(Icon::Play), |s, i, _, cx| s.take_item(i, cx)))
+                            .item(item("Take out", Some(Icon::Stop), |s, i, _, cx| s.take_out_item(i, cx)))
+                            .separator()
+                            .item(item("Rename", Some(Icon::Rename), |s, i, w, cx| s.start_rename(Rename::Item(i), w, cx)))
+                            .item(item("Duplicate", Some(Icon::Duplicate), |s, i, _, cx| {
+                                s.select_item(Some(i), cx);
+                                s.duplicate_item(cx)
+                            }))
+                            .item(item("Delete", Some(Icon::Trash), |s, i, _, cx| {
+                                s.select_item(Some(i), cx);
+                                s.delete_item(cx)
+                            }))
+                    })
+                    .into_any_element()
             })
             .collect::<Vec<_>>();
-        let add = self
-            .project
-            .templates
-            .iter()
-            .map(|t| {
-                let id = t.id.clone();
-                let sel = format!("add-item {}", t.name);
-                pill(ElementId::Name(format!("add-item-{}", t.id).into()), t.name.clone(), false).debug_selector(move || sel.clone()).on_click(cx.listener(move |this, _, _, cx| this.add_item(&id, cx)))
-            })
-            .collect::<Vec<_>>();
-        let has = self.item.is_some();
+        let templates: Vec<(String, String)> = self.project.templates.iter().map(|t| (t.id.clone(), t.name.clone())).collect();
+        let me = cx.entity();
+        let add = tool_button("item-add", Icon::Plus, "Add an item").disabled(templates.is_empty()).debug_selector(|| "item-add".into()).dropdown_menu(move |menu: PopupMenu, _, _| {
+            let mut menu = menu;
+            for (id, name) in &templates {
+                let (m, id) = (me.clone(), id.clone());
+                menu = menu.item(PopupMenuItem::new(name.clone()).icon(glyph(Icon::Layers)).on_click(move |_, _, cx| m.update(cx, |s, cx| s.add_item(&id, cx))));
+            }
+            menu
+        });
+        let list = div()
+            .px(px(6.))
+            .pb(px(8.))
+            .flex()
+            .flex_col()
+            .when(self.project.rundown.is_empty(), |el| el.child(div().px(px(4.)).py(px(8.)).text_sm().text_color(Theme::text_placeholder()).child("Empty")))
+            .children(rows);
         div()
-            .w(px(SIDE + 40.))
+            .relative()
+            .w(px(self.pane(Pane::Rundown)))
             .flex_none()
             .flex()
             .flex_col()
             .bg(Theme::panel_bg())
             .border_r_1()
             .border_color(Theme::border_variant())
-            .child(div().px(px(10.)).pt(px(10.)).pb(px(4.)).child(heading("RUNDOWN")))
+            .child(div().px(px(10.)).child(section("Rundown", vec![add.into_any_element()])))
+            .child(scroll_down("rundown", list, window, cx))
             .child(
                 div()
-                    .id("rundown")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .px(px(6.))
-                    .flex()
-                    .flex_col()
-                    .when(self.project.rundown.is_empty(), |el| el.child(div().px(px(4.)).py(px(4.)).text_sm().text_color(Theme::text_placeholder()).child("Nothing in the rundown")))
-                    .children(rows),
-            )
-            .child(
-                div()
-                    .p(px(8.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.))
+                    .px(px(10.))
+                    .py(px(8.))
                     .border_t_1()
                     .border_color(Theme::border_variant())
-                    .child(div().text_xs().text_color(Theme::text_muted()).child("Add"))
-                    .child(div().flex().flex_wrap().gap(px(4.)).children(add).when(self.project.templates.is_empty(), |el| el.child(div().text_xs().text_color(Theme::text_placeholder()).child("No templates"))))
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(4.))
-                            .child(button("item-up", "Up", None, Tone::Plain, has).on_click(cx.listener(|this, _, _, cx| this.move_item(-1, cx))))
-                            .child(button("item-down", "Down", None, Tone::Plain, has).on_click(cx.listener(|this, _, _, cx| this.move_item(1, cx))))
-                            .child(button("item-duplicate", "Duplicate", None, Tone::Plain, has).on_click(cx.listener(|this, _, _, cx| this.duplicate_item(cx))))
-                            .child(div().flex_1())
-                            .child(icon_button("item-delete", Icon::Trash, false, cx.listener(|this, _, _, cx| this.delete_item(cx))).debug_selector(|| "item-delete".into())),
-                    ),
+                    .child(div().id("auto-advance").debug_selector(|| "auto-advance".into()).child(Switch::new("auto-advance-switch").checked(self.settings.auto_advance).small().label("Advance after take").on_click(cx.listener(|this, _: &bool, _, cx| this.toggle_auto_advance(cx))))),
             )
+            .child(splitter(Pane::Rundown, cx))
             .into_any_element()
     }
 
-    fn render_program(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_program(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let (cw, ch) = (self.project.width as f32, self.project.height as f32);
-        let room_w = (f32::from(window.viewport_size().width) - SIDE - 40.0 - INSPECTOR - 48.0).max(160.0);
-        let room_h = (f32::from(window.viewport_size().height) - 34.0 - 24.0 - 48.0 - 120.0).max(90.0);
-        let k = (room_w / cw).min(room_h / ch);
+        let room_w = (f32::from(window.viewport_size().width) - self.pane(Pane::Rundown) - self.pane(Pane::Item) - 64.0).max(160.0);
+        let room_h = (f32::from(window.viewport_size().height) - 34.0 - 24.0 - 64.0 - 140.0).max(90.0);
+        // Preview and program side by side, or one above the other when
+        // that makes them larger.
+        let beside = ((room_w - 16.0) / 2.0 / cw).min((room_h - 24.0) / ch);
+        let stacked = (room_w / cw).min(((room_h - 24.0) / 2.0 - 24.0) / ch);
+        let (k, side_by_side) = if beside >= stacked { (beside, true) } else { (stacked, false) };
+        let k = k.max(0.02);
         let on_air = self.playout.on_air();
         let layers = on_air
             .iter()
@@ -132,14 +161,57 @@ impl Studio {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .text_xs()
-                    .child(div().size(px(7.)).rounded_full().bg(Theme::error()))
-                    .child(div().text_color(Theme::text_muted()).child(format!("Layer {layer}")))
-                    .child(one_line(div().text_color(Theme::text())).child(name))
-                    .child(button(("out-layer", layer as usize), "Out", None, Tone::Plain, true).h(px(20.)).on_click(cx.listener(move |this, _, _, cx| this.take_out_layer(layer, cx))))
+                    .h(px(28.))
+                    .text_sm()
+                    .child(glyph(Icon::OnAir).small().text_color(Theme::error()))
+                    .child(div().w(px(56.)).text_xs().text_color(Theme::text_muted()).child(format!("Layer {layer}")))
+                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(name))
+                    .child(Button::new(("out-layer", layer as usize)).label("Out").icon(glyph(Icon::Stop)).xsmall().on_click(cx.listener(move |this, _, _, cx| this.take_out_layer(layer, cx))))
             })
             .collect::<Vec<_>>();
         let can_take = self.item.is_some();
+        let live = !on_air.is_empty();
+        let selected = self.item.and_then(|i| self.project.rundown.get(i)).map(|i| i.name.clone());
+        let monitor = |id: &'static str, title: String, dot: Option<gpui::Hsla>, edge: gpui::Hsla, image: Option<std::sync::Arc<gpui::RenderImage>>, extra: Option<AnyElement>| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .w(px(cw * k))
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(dot.unwrap_or(Theme::text_muted()))
+                        .child(div().size(px(8.)).flex_none().rounded_full().bg(dot.unwrap_or(Theme::border())))
+                        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(title))
+                        .children(extra),
+                )
+                .child(div().id(id).debug_selector(move || id.into()).w(px(cw * k)).h(px(ch * k)).border_2().border_color(edge).child(picture(image, SharedString::from(format!("{id}-picture")))))
+        };
+        let preview = monitor(
+            "preview",
+            match &selected {
+                Some(name) => format!("PREVIEW · {name}"),
+                None => "PREVIEW".to_string(),
+            },
+            selected.as_ref().map(|_| Theme::success()),
+            if selected.is_some() { Theme::success().opacity(0.7) } else { Theme::border_variant() },
+            self.preview_image.clone(),
+            Some(
+                div()
+                    .id("over-program")
+                    .debug_selector(|| "over-program".into())
+                    .flex_none()
+                    .font_weight(FontWeight::NORMAL)
+                    .child(Switch::new("over-program-switch").checked(self.settings.preview_over_program).xsmall().label("Over program").tooltip("Show the cued item over what is on air").on_click(cx.listener(|this, _: &bool, _, cx| this.toggle_preview_over_program(cx))))
+                    .into_any_element(),
+            ),
+        );
+        let program = monitor("program", if live { "PROGRAM · ON AIR".to_string() } else { "PROGRAM".to_string() }, live.then(Theme::error), if live { Theme::error() } else { Theme::border_variant() }, self.program.as_ref().map(|(_, i)| i.clone()), None);
         div()
             .flex_1()
             .min_w_0()
@@ -147,46 +219,40 @@ impl Studio {
             .flex_col()
             .items_center()
             .justify_center()
-            .gap(px(12.))
+            .gap(px(14.))
             .bg(Theme::editor_bg())
-            .child(div().id("program").debug_selector(|| "program".into()).w(px(cw * k)).h(px(ch * k)).border_1().border_color(if on_air.is_empty() { Theme::border_variant() } else { Theme::error() }).child(Self::picture(self.program.as_ref().map(|(_, i)| i.clone()), "program-picture")))
+            .child(div().flex().when(!side_by_side, |el| el.flex_col()).gap(px(16.)).child(preview).child(program))
             .child(
                 div()
                     .flex()
                     .gap(px(8.))
-                    .child(button("take", "Take", Some(Icon::Play), Tone::Primary, can_take).debug_selector(|| "take".into()).on_click(cx.listener(|this, _, window, cx| this.take(&Take, window, cx))))
-                    .child(button("take-out", "Out", None, Tone::Plain, can_take).debug_selector(|| "take-out".into()).on_click(cx.listener(|this, _, window, cx| this.take_out(&TakeOut, window, cx))))
-                    .child(button("next", "Next", Some(Icon::SkipBack), Tone::Plain, !self.project.rundown.is_empty()).debug_selector(|| "next".into()).on_click(cx.listener(|this, _, window, cx| this.next(&Next, window, cx))))
-                    .child(button("all-out", "All out", Some(Icon::Stop), Tone::Plain, !on_air.is_empty()).debug_selector(|| "all-out".into()).on_click(cx.listener(|this, _, window, cx| this.all_out(&AllOut, window, cx)))),
+                    .child(Button::new("take").label("Take").icon(glyph(Icon::Play)).primary().disabled(!can_take).tooltip("Take the cued item (Enter or Space)").debug_selector(|| "take".into()).on_click(cx.listener(|this, _, window, cx| this.take(&Take, window, cx))))
+                    .child(Button::new("take-out").label("Out").icon(glyph(Icon::Stop)).disabled(!live).tooltip("Take out what was taken last (Shift-Enter)").debug_selector(|| "take-out".into()).on_click(cx.listener(|this, _, window, cx| this.take_out(&TakeOut, window, cx))))
+                    .child(Button::new("skip").label("Skip").icon(glyph(Icon::Next)).disabled(self.project.rundown.is_empty()).tooltip("Cue the next item without taking it (Down)").debug_selector(|| "skip".into()).on_click(cx.listener(|this, _, window, cx| this.select_down(&SelectDown, window, cx))))
+                    .child(Button::new("all-out").label("All out").danger().disabled(!live).tooltip("Take everything out (Cmd-Backspace)").debug_selector(|| "all-out".into()).on_click(cx.listener(|this, _, window, cx| this.all_out(&AllOut, window, cx)))),
             )
-            .child(div().w(px((cw * k).min(520.))).flex().flex_col().gap(px(4.)).children(layers))
+            .child(div().w(px((cw * k).clamp(320., 520.))).flex().flex_col().children(layers))
             .into_any_element()
     }
 
-    fn render_item(&self, cx: &mut Context<Self>) -> AnyElement {
-        let item = self.item.and_then(|i| self.project.rundown.get(i));
-        let fields = item.and_then(|i| self.project.template(&i.template)).map(|t| t.fields.clone()).unwrap_or_default();
-        div()
-            .id("item-inspector")
-            .w(px(INSPECTOR))
-            .flex_none()
-            .overflow_y_scroll()
-            .bg(Theme::panel_bg())
-            .border_l_1()
-            .border_color(Theme::border_variant())
-            .px(px(12.))
-            .pb(px(16.))
-            .flex()
-            .flex_col()
-            .gap(px(6.))
-            .when_some(item, |el, _| {
-                el.child(div().pt(px(12.)).pb(px(4.)).child(heading("ITEM")))
-                    .child(self.labeled("Name", Field::ItemName, 280., "", cx))
-                    .child(div().flex().gap(px(8.)).child(self.labeled("Layer", Field::ItemLayer, 80., "", cx)).child(self.labeled("Out after (seconds)", Field::ItemHold, 140., "Stays", cx)))
-                    .child(div().pt(px(12.)).pb(px(4.)).child(heading("FIELDS")))
-                    .when(fields.is_empty(), |el| el.child(div().text_sm().text_color(Theme::text_placeholder()).child("No fields")))
-                    .children(fields.iter().enumerate().map(|(i, f)| self.labeled(&f.name, Field::ItemField(i), 280., "", cx)))
-            })
-            .into_any_element()
+    fn render_item(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let item = self.item.and_then(|i| self.project.rundown.get(i)).cloned();
+        let fields = item.as_ref().and_then(|i| self.project.template(&i.template)).map(|t| t.fields.clone()).unwrap_or_default();
+        let mut body: Vec<AnyElement> = Vec::new();
+        if item.is_some() {
+            body.push(section("Item", Vec::new()).into_any_element());
+            body.push(row("Name", self.field(Field::ItemName, "", window, cx)).into_any_element());
+            body.push(row("Layer", self.field(Field::ItemLayer, "", window, cx)).into_any_element());
+            body.push(row("Out after", self.field(Field::ItemHold, "Stays on", window, cx)).into_any_element());
+            body.push(section("Fields", Vec::new()).into_any_element());
+            if fields.is_empty() {
+                body.push(div().text_sm().text_color(Theme::text_placeholder()).child("None").into_any_element());
+            }
+            for (i, f) in fields.iter().enumerate() {
+                body.push(row(&f.name, self.field(Field::ItemField(i), "", window, cx)).into_any_element());
+            }
+        }
+        let w = self.pane(Pane::Item);
+        side_panel("item-inspector", w, false, body, window, cx).child(splitter(Pane::Item, cx)).into_any_element()
     }
 }

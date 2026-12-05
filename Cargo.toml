@@ -12,6 +12,9 @@ anyhow = "1"
 # Characters as people see them (an emoji with a skin tone is one), for
 # moving the caret in fields.
 unicode-segmentation = "1.13"
+# Standard desktop controls (inputs, selects, menus, popovers, switches,
+# sliders, tooltips) for GPUI 0.2.2: 0.5.1 is the last release for it.
+gpui-component = "=0.5.1"
 log = "0.4"
 env_logger = "0.11"
 serde = { version = "1.0.229", features = ["derive"] }
@@ -24,6 +27,8 @@ tiny-skia = "0.12.0"
 cosmic-text = "0.19.0"
 # Pictures in templates, and the frame type GPUI draws.
 image = { version = "0.25.1", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+# SVG pictures, drawn at the size they are shown (the version GPUI uses).
+resvg = "0.45"
 rayon = "1.10"
 # The time of day, for clocks (the system's time zone).
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }

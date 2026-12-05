@@ -11,7 +11,7 @@ use tiny_skia::{FillRule, FilterQuality, GradientStop, IntSize, LinearGradient, 
 
 use super::scene::{Content, Drawn, Picture, Scene};
 use super::text::{self, Text};
-use crate::graphic::{self, Color, Fit, Frame, TextStyle};
+use crate::graphic::{self, Color, Fit, Form, Frame, Sizing, TextStyle};
 
 /// Frames an unused picture is kept for.
 const KEEP_FRAMES: u64 = 600;
@@ -23,6 +23,8 @@ pub struct Renderer {
     images: HashMap<PathBuf, Image>,
     canvas: Option<Pixmap>,
     mask: Option<Mask>,
+    /// For keeping an outline inside its shape.
+    inside: Option<Mask>,
     frame: u64,
 }
 
@@ -31,13 +33,69 @@ struct Image {
     modified: Option<SystemTime>,
     len: u64,
     /// None when the file would not decode.
-    pixmap: Option<Pixmap>,
+    source: Option<Source>,
     used: u64,
+}
+
+enum Source {
+    Raster(Pixmap),
+    /// Drawn at the size it is shown, and kept at that size.
+    Svg { tree: Box<resvg::usvg::Tree>, drawn: Option<Pixmap> },
+}
+
+/// The size a picture `w` by `h` is drawn at in `f`, fitted as `fit` says.
+fn fitted(w: f32, h: f32, f: Frame, fit: Fit) -> (f32, f32) {
+    match fit {
+        Fit::Stretch => (f.w, f.h),
+        Fit::Contain => {
+            let s = (f.w / w).min(f.h / h);
+            (w * s, h * s)
+        }
+        Fit::Cover => {
+            let s = (f.w / w).max(f.h / h);
+            (w * s, h * s)
+        }
+    }
 }
 
 impl Renderer {
     pub fn new() -> Self {
-        Renderer { text: Text::new(), images: HashMap::new(), canvas: None, mask: None, frame: 0 }
+        Renderer { text: Text::new(), images: HashMap::new(), canvas: None, mask: None, inside: None, frame: 0 }
+    }
+
+    /// The font families text can be drawn in.
+    pub fn families(&self) -> Vec<String> {
+        self.text.families()
+    }
+
+    /// The weights `family` comes in, lightest first.
+    pub fn weights(&self, family: &str) -> Vec<u16> {
+        self.text.weights(family)
+    }
+
+    /// Where `text` in `style`, drawn in a `w` by `h` box, puts each
+    /// character.
+    pub fn text_geometry(&mut self, text: &str, style: &crate::graphic::TextStyle, w: f32, h: f32) -> text::Geometry {
+        self.text.geometry(text, style, w, h)
+    }
+
+    /// The box `text` takes in `frame` as its style sizes it: the frame
+    /// itself unless it is sized to the text.
+    pub fn text_frame(&mut self, text: &str, style: &TextStyle, frame: Frame) -> Frame {
+        match self.text_size(text, style, frame.w) {
+            Some(measured) => graphic::text_box(frame, style, measured),
+            None => frame,
+        }
+    }
+
+    /// The size text sized to itself needs (`w` the frame's width, for
+    /// text wrapped to it); none for text in a fixed box.
+    pub fn text_size(&mut self, text: &str, style: &TextStyle, w: f32) -> Option<(f32, f32)> {
+        match style.sizing {
+            Sizing::Fixed => None,
+            Sizing::AutoWidth => Some(self.text.measure(text, style, None)),
+            Sizing::AutoHeight => Some(self.text.measure(text, style, Some(w))),
+        }
     }
 
     pub fn render(&mut self, scene: &Scene, width: u32, height: u32) -> Picture {
@@ -69,8 +127,29 @@ impl Renderer {
 
     /// Draws one layer; false when it was skipped.
     fn layer(&mut self, canvas: &mut Pixmap, layer: &Drawn) -> bool {
-        let Some(f) = sane_frame(layer.frame) else { return false };
-        let look = layer.look;
+        // A line's frame can be flat: it reaches as far as its width either side.
+        let line = match &layer.content {
+            Content::Shape { form, stroke, .. } if form.is_line() => Some(stroke.map_or(0.0, |s| if s.width.is_finite() { s.width.clamp(0.0, FAR) } else { 0.0 }) / 2.0 + 1.0),
+            _ => None,
+        };
+        let raw = layer.frame;
+        let reach = match line {
+            Some(p) => Frame { x: raw.x - p, y: raw.y - p, w: raw.w + p * 2.0, h: raw.h + p * 2.0 },
+            None => raw,
+        };
+        let Some(mut f) = sane_frame(reach) else { return false };
+        if line.is_some() && !(raw.w >= 0.0 && raw.h >= 0.0) {
+            return false;
+        }
+        let mut look = layer.look;
+        // Text sized to itself: its own box, and a wipe across that.
+        if let Content::Text { text, style } = &layer.content
+            && !style.sizing.is_fixed()
+        {
+            let Some(b) = sane_frame(self.text_frame(text, style, f)) else { return false };
+            look.clip = look.clip.map(|c| Frame { x: b.x + (c.x - f.x) / f.w * b.w, y: b.y + (c.y - f.y) / f.h * b.h, w: c.w / f.w * b.w, h: c.h / f.h * b.h });
+            f = b;
+        }
         let (dx, dy, s) = (look.dx, look.dy, look.scale);
         if !(dx.is_finite() && dy.is_finite() && dx.abs() < FAR && dy.abs() < FAR && s.is_finite() && s > 0.0 && s < 1e4) {
             return false;
@@ -102,9 +181,9 @@ impl Renderer {
         let max = (canvas.width().saturating_mul(2), canvas.height().saturating_mul(2));
         let blit = Blit { transform, opacity, mask, crisp: s == 1.0, dx, dy };
         match &layer.content {
-            Content::Shape { fill, radius, stroke } => shape(canvas, f, *fill, *radius, *stroke, &blit),
+            Content::Shape { form, fill, radius, stroke } => shape(canvas, &mut self.inside, if line.is_some() { raw } else { f }, *form, *fill, *radius, *stroke, &blit),
             Content::Image { path, fit } => {
-                if let Some(pixmap) = image(&mut self.images, self.frame, path) {
+                if let Some(pixmap) = image(&mut self.images, self.frame, path, f, *fit) {
                     picture(canvas, f, pixmap, *fit, &blit);
                 }
             }
@@ -198,25 +277,58 @@ fn rounded(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
     p.finish()
 }
 
-fn shape(canvas: &mut Pixmap, f: Frame, fill: graphic::Paint, radius: f32, stroke: Option<graphic::Stroke>, blit: &Blit) {
-    let radius = if radius.is_finite() { radius.clamp(0.0, f.w.min(f.h) / 2.0) } else { 0.0 };
-    let Some(path) = rounded(f.x, f.y, f.w, f.h, radius) else { return };
-    let shader = match fill {
-        graphic::Paint::Solid(c) => Shader::SolidColor(color(c, blit.opacity)),
+/// A paint as a shader across `f`.
+fn shader(paint: graphic::Paint, f: Frame, opacity: f32) -> Shader<'static> {
+    match paint {
+        graphic::Paint::Solid(c) => Shader::SolidColor(color(c, opacity)),
         graphic::Paint::Gradient { from, to, angle } => {
             let a = if angle.is_finite() { angle.to_radians() } else { 0.0 };
             let (cos, sin) = (a.cos(), a.sin());
             // Half the frame's extent along the gradient's direction.
-            let half = (f.w * cos.abs() + f.h * sin.abs()) / 2.0;
+            let half = ((f.w * cos.abs() + f.h * sin.abs()) / 2.0).max(0.5);
             let (cx, cy) = (f.x + f.w / 2.0, f.y + f.h / 2.0);
-            let stops = vec![GradientStop::new(0.0, color(from, blit.opacity)), GradientStop::new(1.0, color(to, blit.opacity))];
-            LinearGradient::new(Point::from_xy(cx - cos * half, cy - sin * half), Point::from_xy(cx + cos * half, cy + sin * half), stops, SpreadMode::Pad, Transform::identity())
-                .unwrap_or(Shader::SolidColor(color(from, blit.opacity)))
+            let stops = vec![GradientStop::new(0.0, color(from, opacity)), GradientStop::new(1.0, color(to, opacity))];
+            LinearGradient::new(Point::from_xy(cx - cos * half, cy - sin * half), Point::from_xy(cx + cos * half, cy + sin * half), stops, SpreadMode::Pad, Transform::identity()).unwrap_or(Shader::SolidColor(color(from, opacity)))
         }
-    };
-    canvas.fill_path(&path, &Paint { shader, ..Paint::default() }, FillRule::Winding, blit.transform, blit.mask);
-    let Some(stroke) = stroke.filter(|s| s.width.is_finite() && s.width > 0.0 && s.color.a > 0) else { return };
-    let paint = Paint { shader: Shader::SolidColor(color(stroke.color, blit.opacity)), ..Paint::default() };
+    }
+}
+
+/// A shape's outline as a path: its edge, or a line's length.
+fn form_path(form: Form, f: Frame, radius: f32) -> Option<tiny_skia::Path> {
+    match form {
+        Form::Rectangle => rounded(f.x, f.y, f.w, f.h, radius),
+        Form::Ellipse => PathBuilder::from_oval(Rect::from_xywh(f.x, f.y, f.w, f.h)?),
+        _ => {
+            let pts = form.points(f)?;
+            let mut p = PathBuilder::new();
+            let (first, rest) = pts.split_first()?;
+            p.move_to(first.0, first.1);
+            for q in rest {
+                p.line_to(q.0, q.1);
+            }
+            if !form.is_line() {
+                p.close();
+            }
+            p.finish()
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn shape(canvas: &mut Pixmap, inside: &mut Option<Mask>, f: Frame, form: Form, fill: graphic::Paint, radius: f32, stroke: Option<graphic::Stroke>, blit: &Blit) {
+    let radius = if radius.is_finite() { radius.clamp(0.0, f.w.min(f.h) / 2.0) } else { 0.0 };
+    let Some(path) = form_path(form, f, radius) else { return };
+    let stroke = stroke.filter(|s| s.width.is_finite() && s.width > 0.0);
+    if form.is_line() {
+        // A line is its outline, centred on it.
+        let Some(s) = stroke else { return };
+        let paint = Paint { shader: shader(s.paint, f, blit.opacity), ..Paint::default() };
+        canvas.stroke_path(&path, &paint, &tiny_skia::Stroke { width: s.width.min(FAR), ..tiny_skia::Stroke::default() }, blit.transform, blit.mask);
+        return;
+    }
+    canvas.fill_path(&path, &Paint { shader: shader(fill, f, blit.opacity), ..Paint::default() }, FillRule::Winding, blit.transform, blit.mask);
+    let Some(stroke) = stroke else { return };
+    let paint = Paint { shader: shader(stroke.paint, f, blit.opacity), ..Paint::default() };
     let half = f.w.min(f.h) / 2.0;
     if stroke.width >= half - 0.01 {
         // The outline meets in the middle: it covers the whole shape.
@@ -224,13 +336,41 @@ fn shape(canvas: &mut Pixmap, f: Frame, fill: graphic::Paint, radius: f32, strok
         return;
     }
     let sw = stroke.width;
-    let Some(inner) = rounded(f.x + sw / 2.0, f.y + sw / 2.0, f.w - sw, f.h - sw, (radius - sw / 2.0).max(0.0)) else { return };
-    canvas.stroke_path(&inner, &paint, &tiny_skia::Stroke { width: sw, ..tiny_skia::Stroke::default() }, blit.transform, blit.mask);
+    match form {
+        // Inset by half the width, so it stays inside.
+        Form::Rectangle | Form::Ellipse => {
+            let inset = Frame { x: f.x + sw / 2.0, y: f.y + sw / 2.0, w: f.w - sw, h: f.h - sw };
+            let Some(inner) = form_path(form, inset, (radius - sw / 2.0).max(0.0)) else { return };
+            canvas.stroke_path(&inner, &paint, &tiny_skia::Stroke { width: sw, ..tiny_skia::Stroke::default() }, blit.transform, blit.mask);
+        }
+        // Twice as wide on the edge, the outer half masked off.
+        _ => {
+            let (w, h) = (canvas.width(), canvas.height());
+            let mut m = match inside.take() {
+                Some(m) if m.width() == w && m.height() == h => m,
+                _ => match Mask::new(w, h) {
+                    Some(m) => m,
+                    None => return,
+                },
+            };
+            match blit.mask {
+                Some(clip) => m.data_mut().copy_from_slice(clip.data()),
+                None => m.data_mut().fill(255),
+            }
+            m.intersect_path(&path, FillRule::Winding, true, blit.transform);
+            let join = tiny_skia::Stroke { width: sw * 2.0, line_join: tiny_skia::LineJoin::Miter, miter_limit: 10.0, ..tiny_skia::Stroke::default() };
+            canvas.stroke_path(&path, &paint, &join, blit.transform, Some(&m));
+            *inside = Some(m);
+        }
+    }
 }
 
 /// The decoded picture at `path`, read again when the file changes; none
 /// when it is missing or will not decode.
-fn image<'a>(images: &'a mut HashMap<PathBuf, Image>, frame: u64, path: &Path) -> Option<&'a Pixmap> {
+/// The picture at `path`, read again when the file changes, to draw in
+/// `f`; none when it is missing or will not decode. An SVG is drawn at the
+/// size it is shown.
+fn image<'a>(images: &'a mut HashMap<PathBuf, Image>, frame: u64, path: &Path, f: Frame, fit: Fit) -> Option<&'a Pixmap> {
     let Ok(meta) = std::fs::metadata(path) else {
         images.remove(path);
         return None;
@@ -238,11 +378,59 @@ fn image<'a>(images: &'a mut HashMap<PathBuf, Image>, frame: u64, path: &Path) -
     let (modified, len) = (meta.modified().ok(), meta.len());
     let fresh = images.get(path).is_some_and(|i| i.modified == modified && i.len == len);
     if !fresh {
-        images.insert(path.to_owned(), Image { modified, len, pixmap: decode(path), used: frame });
+        let source = if is_svg(path) { svg(path).map(|tree| Source::Svg { tree: Box::new(tree), drawn: None }) } else { decode(path).map(Source::Raster) };
+        images.insert(path.to_owned(), Image { modified, len, source, used: frame });
     }
     let image = images.get_mut(path)?;
     image.used = frame;
-    image.pixmap.as_ref()
+    match image.source.as_mut()? {
+        Source::Raster(p) => Some(p),
+        Source::Svg { tree, drawn } => {
+            let size = tree.size();
+            let (dw, dh) = fitted(size.width(), size.height(), f, fit);
+            let (w, h) = ((dw.round() as u32).clamp(1, 8192), (dh.round() as u32).clamp(1, 8192));
+            if drawn.as_ref().is_none_or(|p| p.width() != w || p.height() != h) {
+                *drawn = draw_svg(tree, w, h);
+            }
+            drawn.as_ref()
+        }
+    }
+}
+
+fn is_svg(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg") || e.eq_ignore_ascii_case("svgz"))
+}
+
+/// Text in SVGs is drawn in the system's fonts, loaded once.
+fn svg_fonts() -> std::sync::Arc<resvg::usvg::fontdb::Database> {
+    static FONTS: std::sync::OnceLock<std::sync::Arc<resvg::usvg::fontdb::Database>> = std::sync::OnceLock::new();
+    FONTS
+        .get_or_init(|| {
+            let mut db = resvg::usvg::fontdb::Database::new();
+            db.load_system_fonts();
+            std::sync::Arc::new(db)
+        })
+        .clone()
+}
+
+fn svg(path: &Path) -> Option<resvg::usvg::Tree> {
+    let bytes = std::fs::read(path).ok()?;
+    let options = resvg::usvg::Options { resources_dir: path.parent().map(Path::to_path_buf), fontdb: svg_fonts(), ..Default::default() };
+    match resvg::usvg::Tree::from_data(&bytes, &options) {
+        Ok(t) => Some(t),
+        Err(e) => {
+            log::warn!("cannot read the picture {}: {e}", path.display());
+            None
+        }
+    }
+}
+
+/// An SVG drawn `w` by `h`, premultiplied as the canvas is.
+fn draw_svg(tree: &resvg::usvg::Tree, w: u32, h: u32) -> Option<Pixmap> {
+    let size = tree.size();
+    let mut p = resvg::tiny_skia::Pixmap::new(w, h)?;
+    resvg::render(tree, resvg::tiny_skia::Transform::from_scale(w as f32 / size.width(), h as f32 / size.height()), &mut p.as_mut());
+    Pixmap::from_vec(p.take(), IntSize::from_wh(w, h)?)
 }
 
 fn decode(path: &Path) -> Option<Pixmap> {
@@ -269,18 +457,8 @@ fn decode(path: &Path) -> Option<Pixmap> {
 
 fn picture(canvas: &mut Pixmap, f: Frame, pixmap: &Pixmap, fit: Fit, blit: &Blit) {
     let (iw, ih) = (pixmap.width() as f32, pixmap.height() as f32);
-    let (sx, sy) = match fit {
-        Fit::Stretch => (f.w / iw, f.h / ih),
-        Fit::Contain => {
-            let s = (f.w / iw).min(f.h / ih);
-            (s, s)
-        }
-        Fit::Cover => {
-            let s = (f.w / iw).max(f.h / ih);
-            (s, s)
-        }
-    };
-    let (dw, dh) = (iw * sx, ih * sy);
+    let (dw, dh) = fitted(iw, ih, f, fit);
+    let (sx, sy) = (dw / iw, dh / ih);
     let (x, y) = (f.x + (f.w - dw) / 2.0, f.y + (f.h - dh) / 2.0);
     let Some(area) = Rect::from_xywh(x, y, dw, dh).and_then(|r| r.intersect(&Rect::from_xywh(f.x, f.y, f.w, f.h)?)) else { return };
     let exact = blit.crisp && sx == 1.0 && sy == 1.0 && (x + blit.dx).fract() == 0.0 && (y + blit.dy).fract() == 0.0;
@@ -394,7 +572,7 @@ mod tests {
     }
 
     fn solid(c: Color) -> Content {
-        Content::Shape { fill: Fill::Solid(c), radius: 0.0, stroke: None }
+        Content::Shape { form: Form::Rectangle, fill: Fill::Solid(c), radius: 0.0, stroke: None }
     }
 
     fn render(layers: Vec<Drawn>, w: u32, h: u32) -> Picture {
@@ -503,7 +681,7 @@ mod tests {
 
     #[test]
     fn gradient_runs_along_its_angle() {
-        let g = |angle| Content::Shape { fill: Fill::Gradient { from: RED, to: BLUE, angle }, radius: 0.0, stroke: None };
+        let g = |angle| Content::Shape { form: Form::Rectangle, fill: Fill::Gradient { from: RED, to: BLUE, angle }, radius: 0.0, stroke: None };
         let p = render(vec![layer(frame(0.0, 0.0, 100.0, 50.0), g(0.0))], 100, 50);
         let (l, r) = (px(&p, 1, 25), px(&p, 98, 25));
         assert!(l[2] > 240 && l[0] < 15, "left {l:?}");
@@ -517,7 +695,7 @@ mod tests {
 
     #[test]
     fn radius_rounds_the_corners_and_stroke_stays_inside() {
-        let c = Content::Shape { fill: Fill::Solid(RED), radius: 1000.0, stroke: Some(Stroke { color: BLUE, width: 4.0 }) };
+        let c = Content::Shape { form: Form::Rectangle, fill: Fill::Solid(RED), radius: 1000.0, stroke: Some(Stroke { paint: Fill::Solid(BLUE), width: 4.0 }) };
         let p = render(vec![layer(frame(10.0, 10.0, 40.0, 20.0), c)], 60, 40);
         // Radius clamped to 10: the corner is clear, the middle filled.
         assert_eq!(px(&p, 10, 10)[3], 0);
@@ -558,7 +736,7 @@ mod tests {
         let odd = [frame(nan, 0.0, 10.0, 10.0), frame(0.0, 0.0, -5.0, 10.0), frame(0.0, 0.0, 0.0, 0.0), frame(-1e30, -1e30, 1e30, 1e30), frame(0.0, 0.0, f32::INFINITY, 10.0), frame(0.0, 0.0, 1e9, 1e9)];
         let mut layers = Vec::new();
         for f in odd {
-            layers.push(layer(f, Content::Shape { fill: Fill::Gradient { from: RED, to: BLUE, angle: nan }, radius: nan, stroke: Some(Stroke { color: BLUE, width: nan }) }));
+            layers.push(layer(f, Content::Shape { form: Form::Rectangle, fill: Fill::Gradient { from: RED, to: BLUE, angle: nan }, radius: nan, stroke: Some(Stroke { paint: Fill::Solid(BLUE), width: nan }) }));
             layers.push(layer(f, Content::Text { text: String::new(), style: TextStyle::default() }));
             layers.push(layer(f, Content::Text { text: "Hi".into(), style: TextStyle { size: nan, ..TextStyle::default() } }));
             layers.push(layer(f, Content::Text { text: "Hi".into(), style: TextStyle { size: 1e9, shadow: Some(Shadow { color: RED, dx: nan, dy: 1e9, blur: 1e9 }), ..TextStyle::default() } }));
@@ -612,6 +790,26 @@ mod tests {
     }
 
     #[test]
+    fn svg_pictures_draw_sharp_at_the_size_shown() {
+        let dir = std::env::temp_dir().join(format!("airsplice-graphics-draw-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("halves.svg");
+        // 20 by 10: red on the left, blue on the right.
+        std::fs::write(&path, r##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect width="10" height="10" fill="#f00"/><rect x="10" width="10" height="10" fill="#00f"/></svg>"##).unwrap();
+        let draw = |fit, w: f32| render(vec![layer(frame(0.0, 0.0, w, w), Content::Image { path: path.clone(), fit })], w as u32, w as u32);
+        let p = draw(Fit::Contain, 40.0);
+        assert_eq!(ink(&p), Some((0, 10, 39, 29)));
+        assert_eq!((px(&p, 5, 20), px(&p, 35, 20)), ([0, 0, 255, 255], [255, 0, 0, 255]));
+        // Ten times larger: drawn at that size, so the edge between the
+        // halves stays a hard one.
+        let p = draw(Fit::Contain, 400.0);
+        assert_eq!((px(&p, 198, 200), px(&p, 201, 200)), ([0, 0, 255, 255], [255, 0, 0, 255]));
+        std::fs::write(&path, b"<svg broken").unwrap();
+        assert!(draw(Fit::Contain, 40.0).bgra.iter().all(|&b| b == 0));
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
     fn an_edited_image_reloads_and_a_missing_one_draws_nothing() {
         let path = png("edit.png", 4, 4);
         let draw = || render(vec![layer(frame(0.0, 0.0, 4.0, 4.0), Content::Image { path: path.clone(), fit: Fit::Stretch })], 4, 4);
@@ -639,6 +837,80 @@ mod tests {
     }
 
     #[test]
+    fn text_sized_to_itself_keeps_to_one_line_pinned_by_its_alignment() {
+        if !has_fonts() {
+            return;
+        }
+        // A frame too narrow for the text: sized to it, it does not wrap or cut.
+        let f = frame(100.0, 20.0, 40.0, 40.0);
+        let text = "Wider than the frame";
+        let draw = |align| {
+            let s = TextStyle { sizing: Sizing::AutoWidth, ..style(24.0, align, VAlign::Middle) };
+            render(vec![layer(f, Content::Text { text: text.into(), style: s })], 400, 80)
+        };
+        let (l, t, r, b) = ink(&draw(Align::Left)).expect("text draws");
+        assert!(l >= 100 && r > 200 && b - t < 40, "one line from the left {:?}", (l, t, r, b));
+        let (cx, _) = ink_centre(&draw(Align::Center));
+        assert!((cx - 120.0).abs() < 6.0, "centred on the frame's centre {cx}");
+        let (.., r, _) = ink(&draw(Align::Right)).unwrap();
+        assert!((r as f32 - 140.0).abs() < 4.0, "ending at its right {r}");
+        // The box the renderer gives matches.
+        let s = TextStyle { sizing: Sizing::AutoWidth, ..style(24.0, Align::Left, VAlign::Middle) };
+        let b = renderer().text_frame(text, &s, f);
+        assert!(b.x == f.x && b.w > 100.0 && b.h < 40.0, "{b:?}");
+        // Wrapped to the width, as high as its lines.
+        let s = TextStyle { sizing: Sizing::AutoHeight, ..s };
+        let b = renderer().text_frame(text, &s, f);
+        assert!(b.w == f.w && b.h > 60.0, "{b:?}");
+    }
+
+    #[test]
+    fn every_form_fills_its_frame_and_a_line_is_its_outline() {
+        let f = frame(10.0, 10.0, 80.0, 60.0);
+        let shape = |form| layer(f, Content::Shape { form, fill: Fill::Solid(RED), radius: 0.0, stroke: None });
+        // An ellipse: the middle, not the corners.
+        let p = render(vec![shape(Form::Ellipse)], 100, 80);
+        assert_eq!(px(&p, 50, 40)[3], 255);
+        assert_eq!(px(&p, 12, 12)[3], 0);
+        assert_eq!(ink(&p), Some((10, 10, 89, 69)));
+        // A triangle, point up, its base the frame's bottom.
+        let p = render(vec![shape(Form::Polygon { sides: 3 })], 100, 80);
+        assert_eq!((px(&p, 50, 14)[3], px(&p, 14, 14)[3], px(&p, 12, 68)[3]), (255, 0, 255));
+        // A star's middle, not its notches.
+        let p = render(vec![shape(Form::Star { points: 5, inner: 0.4 })], 100, 80);
+        assert_eq!(px(&p, 50, 42)[3], 255);
+        // A parallelogram leaning right: its top left and bottom right clear.
+        let p = render(vec![shape(Form::Parallelogram { slant: 20.0 })], 100, 80);
+        assert_eq!((px(&p, 12, 12)[3], px(&p, 87, 67)[3], px(&p, 50, 40)[3]), (0, 0, 255));
+        // A line: nothing without an outline, its outline from corner to corner.
+        assert!(render(vec![shape(Form::Line { flip: false })], 100, 80).bgra.iter().all(|&b| b == 0));
+        let line = layer(f, Content::Shape { form: Form::Line { flip: true }, fill: Fill::Solid(RED), radius: 0.0, stroke: Some(Stroke { paint: Fill::Solid(BLUE), width: 4.0 }) });
+        let p = render(vec![line], 100, 80);
+        assert_eq!(px(&p, 50, 40), [255, 0, 0, 255], "blue across the middle");
+        assert_eq!(px(&p, 12, 12)[3], 0, "not the other diagonal");
+        // Flat: a frame with no height.
+        let flat = layer(frame(10.0, 40.0, 80.0, 0.0), Content::Shape { form: Form::Line { flip: false }, fill: Fill::Solid(RED), radius: 0.0, stroke: Some(Stroke { paint: Fill::Solid(BLUE), width: 4.0 }) });
+        let p = render(vec![flat], 100, 80);
+        assert_eq!(ink(&p), Some((10, 38, 89, 41)), "level, as wide as its outline");
+    }
+
+    #[test]
+    fn outlines_take_gradients_and_stay_inside_any_form() {
+        let f = frame(10.0, 10.0, 80.0, 60.0);
+        let stroke = Stroke { paint: Fill::Gradient { from: RED, to: BLUE, angle: 0.0 }, width: 6.0 };
+        for form in [Form::Rectangle, Form::Polygon { sides: 6 }, Form::Parallelogram { slant: 10.0 }] {
+            let p = render(vec![layer(f, Content::Shape { form, fill: Fill::Solid(Color { a: 0, ..RED }), radius: 0.0, stroke: Some(stroke) })], 100, 80);
+            let (l, t, r, b) = ink(&p).expect("an outline");
+            assert!(l >= 10 && t >= 10 && r <= 89 && b <= 69, "{form:?} inside: {:?}", (l, t, r, b));
+            // Redder on the left, bluer on the right.
+            let row = (t + b) / 2;
+            let left = (0..100).map(|x| px(&p, x, row)).find(|q| q[3] > 0).unwrap();
+            let right = (0..100).rev().map(|x| px(&p, x, row)).find(|q| q[3] > 0).unwrap();
+            assert!(left[2] > left[0] && right[0] > right[2], "{form:?}: {left:?} {right:?}");
+        }
+    }
+
+    #[test]
     fn text_aligns_in_its_frame() {
         if !has_fonts() {
             return;
@@ -658,7 +930,7 @@ mod tests {
             return;
         }
         let f = frame(0.0, 0.0, 120.0, 60.0);
-        let plain = TextStyle { color: Color { a: 128, ..RED }, ..style(40.0, Align::Left, VAlign::Top) };
+        let plain = TextStyle { fill: graphic::Paint::Solid(Color { a: 128, ..RED }), ..style(40.0, Align::Left, VAlign::Top) };
         let p = render(vec![layer(f, Content::Text { text: "I".into(), style: plain.clone() })], 120, 60);
         let max_a = p.bgra.as_chunks::<4>().0.iter().map(|c| c[3]).max().unwrap();
         assert!((max_a as i32 - 128).abs() <= 2, "alpha {max_a}");
@@ -669,6 +941,25 @@ mod tests {
         assert_eq!(sl, pl);
         assert!(sr >= pr + 9, "shadow to the right: {pr} {sr}");
         assert_eq!(px(&s, sr, 20)[0], 255, "shadow is blue");
+    }
+
+    #[test]
+    fn text_takes_a_gradient_across_its_box() {
+        if !has_fonts() {
+            return;
+        }
+        let f = frame(0.0, 0.0, 400.0, 80.0);
+        let fill = graphic::Paint::Gradient { from: RED, to: BLUE, angle: 0.0 };
+        let text = TextStyle { fill, ..style(60.0, Align::Left, VAlign::Top) };
+        let p = render(vec![layer(f, Content::Text { text: "IIIIIIIIIIIIIIIIIIII".into(), style: text.clone() })], 400, 80);
+        let (l, _, r, _) = ink(&p).unwrap();
+        let reddest = |x: u32| (0..80).map(|y| px(&p, x, y)).filter(|c| c[3] > 200).map(|c| c[2] as i32 - c[0] as i32).max();
+        let left = (l..l + 20).filter_map(reddest).max().unwrap();
+        let right = (r - 20..=r).filter_map(reddest).min().unwrap();
+        assert!(left > 150 && right < -50, "red on the left ({left}), towards blue on the right ({right})");
+        // A solid paint is as it was.
+        let solid = render(vec![layer(f, Content::Text { text: "I".into(), style: TextStyle { fill: graphic::Paint::Solid(RED), ..text } })], 400, 80);
+        assert!(solid.bgra.as_chunks::<4>().0.iter().filter(|c| c[3] == 255).all(|c| c[2] == 255 && c[0] == 0));
     }
 
     /// Rows (top, bottom) where a pixel is mostly `channel` (0 blue, 2 red).
@@ -685,7 +976,7 @@ mod tests {
         // Text filling its box to the bottom, a shadow 12 pixels below.
         let f = frame(10.0, 10.0, 100.0, 40.0);
         let shadow = Some(Shadow { color: BLUE, dx: 0.0, dy: 12.0, blur: 0.0 });
-        let text = TextStyle { color: RED, shadow, ..style(40.0, Align::Left, VAlign::Bottom) };
+        let text = TextStyle { fill: graphic::Paint::Solid(RED), shadow, ..style(40.0, Align::Left, VAlign::Bottom) };
         let p = render(vec![layer(f, Content::Text { text: "Hg".into(), style: text.clone() })], 140, 90);
         let (_, red_bottom) = rows_of(&p, 2).expect("red text");
         let (_, blue_bottom) = rows_of(&p, 0).expect("blue shadow");
@@ -782,7 +1073,7 @@ mod tests {
         };
         let name = TextStyle { size: 56.0, weight: 700, shadow: Some(Shadow { color: Color::BLACK, dx: 2.0, dy: 2.0, blur: 6.0 }), ..TextStyle::default() };
         let lower = vec![
-            layer(frame(100.0, 860.0, 900.0, 140.0), Content::Shape { fill: Fill::Gradient { from: Color { r: 20, g: 40, b: 120, a: 255 }, to: Color { r: 20, g: 40, b: 120, a: 0 }, angle: 0.0 }, radius: 12.0, stroke: None }),
+            layer(frame(100.0, 860.0, 900.0, 140.0), Content::Shape { form: Form::Rectangle, fill: Fill::Gradient { from: Color { r: 20, g: 40, b: 120, a: 255 }, to: Color { r: 20, g: 40, b: 120, a: 0 }, angle: 0.0 }, radius: 12.0, stroke: None }),
             layer(frame(130.0, 870.0, 840.0, 70.0), Content::Text { text: "Jane Example".into(), style: name }),
             layer(frame(130.0, 940.0, 840.0, 50.0), Content::Text { text: "Correspondent, somewhere".into(), style: TextStyle { size: 36.0, ..TextStyle::default() } }),
         ];

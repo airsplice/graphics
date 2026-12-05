@@ -4,14 +4,12 @@
 use super::*;
 
 impl Studio {
-    /// Select an item; it is cued, so Next takes it.
+    /// Select an item: it is cued, what preview shows and Take puts on air.
     pub(in crate::ui) fn select_item(&mut self, ix: Option<usize>, cx: &mut Context<Self>) {
         self.commit_editing(cx);
         self.item = ix.filter(|i| *i < self.project.rundown.len());
-        if let Some(i) = self.item {
-            self.playout.cue(&self.project, i);
-        }
         self.design_stale = true;
+        self.preview_stale = true;
         cx.notify();
     }
 
@@ -48,21 +46,7 @@ impl Studio {
         self.project.rundown.remove(ix);
         let now = self.now();
         self.playout.tick(&self.project, now);
-        self.playout.cued = self.playout.cued.and_then(|c| if c == ix { None } else if c > ix { Some(c - 1) } else { Some(c) });
-        self.playout.last = self.playout.last.and_then(|c| if c == ix { None } else if c > ix { Some(c - 1) } else { Some(c) });
         self.item = (!self.project.rundown.is_empty()).then(|| ix.min(self.project.rundown.len() - 1));
-        self.changed(cx);
-    }
-
-    /// Move the selected item up the rundown (`by` -1) or down.
-    pub(in crate::ui) fn move_item(&mut self, by: isize, cx: &mut Context<Self>) {
-        let Some(ix) = self.item else { return };
-        let to = ix as isize + by;
-        if to < 0 || to as usize >= self.project.rundown.len() {
-            return;
-        }
-        self.project.rundown.swap(ix, to as usize);
-        self.item = Some(to as usize);
         self.changed(cx);
     }
 
@@ -71,29 +55,51 @@ impl Studio {
         self.take_item(ix, cx);
     }
 
+    /// Take item `ix` to air; with auto-advance on, the next item is
+    /// cued (none after the last, so nothing is taken twice by mistake).
     pub(in crate::ui) fn take_item(&mut self, ix: usize, cx: &mut Context<Self>) {
         self.commit_editing(cx);
+        if ix >= self.project.rundown.len() {
+            return;
+        }
         let now = self.now();
         self.playout.take(&self.project, ix, now);
+        if self.settings.auto_advance {
+            self.item = (ix + 1 < self.project.rundown.len()).then_some(ix + 1);
+            self.design_stale = true;
+        }
+        self.program_stale = true;
+        self.preview_stale = true;
+        cx.notify();
+    }
+
+    /// Out: what was taken last, of what is on air.
+    pub(in crate::ui) fn take_out(&mut self, _: &TakeOut, _: &mut Window, cx: &mut Context<Self>) {
+        let now = self.now();
+        self.playout.take_out_latest(now);
         self.program_stale = true;
         cx.notify();
     }
 
-    pub(in crate::ui) fn take_out(&mut self, _: &TakeOut, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.item.and_then(|i| self.project.rundown.get(i)).map(|i| i.id) else { return };
+    /// Take item `ix` out, wherever it is on air.
+    pub(in crate::ui) fn take_out_item(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(id) = self.project.rundown.get(ix).map(|i| i.id) else { return };
         let now = self.now();
         self.playout.take_out_item(id, now);
         self.program_stale = true;
         cx.notify();
     }
 
-    pub(in crate::ui) fn next(&mut self, _: &Next, _: &mut Window, cx: &mut Context<Self>) {
-        self.commit_editing(cx);
-        let now = self.now();
-        self.playout.next(&self.project, now);
-        // The selection follows what went to air.
-        self.item = self.playout.last;
-        self.program_stale = true;
+    pub(in crate::ui) fn toggle_auto_advance(&mut self, cx: &mut Context<Self>) {
+        self.settings.auto_advance = !self.settings.auto_advance;
+        self.doc.keep_settings(&self.settings);
+        cx.notify();
+    }
+
+    pub(in crate::ui) fn toggle_preview_over_program(&mut self, cx: &mut Context<Self>) {
+        self.settings.preview_over_program = !self.settings.preview_over_program;
+        self.doc.keep_settings(&self.settings);
+        self.preview_stale = true;
         cx.notify();
     }
 
@@ -135,7 +141,7 @@ impl Studio {
                 if len > 0 {
                     // The list shows the top layer first.
                     let at = self.layer.map_or(len - 1, |l| (l as isize - by).clamp(0, len as isize - 1) as usize);
-                    self.select_layer(Some(at), cx);
+                    self.select_layer(Some(at), false, cx);
                 }
             }
             View::Data => {}
@@ -143,6 +149,28 @@ impl Studio {
     }
 
     pub(in crate::ui) fn delete_selected(&mut self, _: &DeleteSelected, _: &mut Window, cx: &mut Context<Self>) {
-        self.delete_layer(cx);
+        self.delete_selected_layers(cx);
+    }
+
+    pub(in crate::ui) fn rename_item(&mut self, ix: usize, name: &str, cx: &mut Context<Self>) {
+        let name = name.trim();
+        if let Some(i) = self.project.rundown.get_mut(ix)
+            && !name.is_empty()
+            && i.name != name
+        {
+            i.name = name.to_string();
+            self.changed(cx);
+        }
+    }
+
+    /// Move item `from` to `to`, as a drag in the rundown does.
+    pub(in crate::ui) fn move_item_to(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        if from == to || from >= self.project.rundown.len() || to >= self.project.rundown.len() {
+            return;
+        }
+        let item = self.project.rundown.remove(from);
+        self.project.rundown.insert(to, item);
+        self.item = Some(to);
+        self.changed(cx);
     }
 }
