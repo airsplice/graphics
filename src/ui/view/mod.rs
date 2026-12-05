@@ -4,6 +4,7 @@
 
 mod data;
 mod design;
+mod field_text;
 mod inspector;
 mod playout;
 mod samples;
@@ -21,22 +22,22 @@ use crate::ui::icons::Icon;
 use crate::ui::theme::Theme;
 use crate::ui::widgets::*;
 
+pub use field_text::LINE as FIELD_LINE;
+
 /// The side panels' width.
 const SIDE: f32 = 260.;
 /// The inspector's width.
 const INSPECTOR: f32 = 320.;
 
 impl Studio {
-    /// A typed field: what it holds, or what is being typed with a caret.
+    /// A typed field: what it holds, or what is being typed, with the
+    /// caret or selection.
     fn field_el(&self, field: Field, placeholder: &str, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-        let (text, editing) = self.field_shown(field);
-        crate::ui::widgets::field(field.id(), &text, placeholder, editing, self.invalid == Some(field)).debug_selector(move || field.id().to_string()).on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |this, _, _, cx| {
-                cx.stop_propagation();
-                this.start_editing(field, cx);
-            }),
-        )
+        let editing = self.editing_in(field);
+        let text = editing.map_or_else(|| self.field_text(field), |e| e.text.clone());
+        let edit = editing.map(|e| field_text::Edit { selection: e.selection.clone(), cursor: e.cursor(), downstream: e.downstream, marked: e.marked.clone(), scroll: e.scroll });
+        let el = field_text::FieldText { studio: cx.entity(), field, text: text.into(), placeholder: placeholder.to_string().into(), multiline: field.multiline(), edit };
+        crate::ui::widgets::field(field.id(), el, editing.is_some(), self.invalid == Some(field)).debug_selector(move || field.id().to_string())
     }
 
     /// A field with a small label over it.
@@ -75,6 +76,8 @@ fn checker() -> impl IntoElement {
 
 impl Render for Studio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Fields add themselves as they are drawn.
+        self.field_order.clear();
         let mut context = KeyContext::new_with_defaults();
         context.add(STUDIO_CONTEXT);
         context.add(match self.view {
@@ -117,6 +120,11 @@ impl Render for Studio {
             .on_action(cx.listener(Self::save_project_as))
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
+            .on_action(cx.listener(Self::cut))
+            .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(Self::paste))
+            .on_action(cx.listener(Self::select_all))
+            .on_action(cx.listener(Self::character_palette))
             .on_action(cx.listener(Self::open_samples))
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
                 this.commit_editing(cx);

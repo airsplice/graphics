@@ -41,6 +41,179 @@ fn set_time(view: &gpui::Entity<Studio>, cx: &mut VisualTestContext, t: f64) {
     view.update_in(cx, |s, window, cx| s.tick(window, cx));
 }
 
+/// A press and release at `at`: `clicks` in a row.
+fn press(cx: &mut VisualTestContext, at: gpui::Point<gpui::Pixels>, clicks: usize, modifiers: Modifiers) {
+    cx.simulate_mouse_move(at, None, modifiers);
+    cx.simulate_event(gpui::MouseDownEvent { button: gpui::MouseButton::Left, position: at, modifiers, click_count: clicks, first_mouse: false });
+    cx.simulate_event(gpui::MouseUpEvent { button: gpui::MouseButton::Left, position: at, modifiers, click_count: clicks });
+    cx.run_until_parked();
+}
+
+/// A key with Command on a Mac, Control elsewhere.
+fn secondary(key: &str) -> String {
+    format!("{}-{key}", if cfg!(target_os = "macos") { "cmd" } else { "ctrl" })
+}
+
+fn edited(view: &gpui::Entity<Studio>, cx: &mut VisualTestContext) -> Option<(Field, String, std::ops::Range<usize>)> {
+    view.read_with(cx, |s, _| s.editing.as_ref().map(|e| (e.field, e.text.clone(), e.selection.clone())))
+}
+
+/// Where the field being typed in drew the place `at` in its text, in
+/// the window, halfway down its line.
+fn drawn_at(view: &gpui::Entity<Studio>, cx: &mut VisualTestContext, at: usize) -> gpui::Point<gpui::Pixels> {
+    view.read_with(cx, |s, _| {
+        let l = s.editing.as_ref().and_then(|e| e.layout.clone()).expect("drawn");
+        l.origin + l.position(at, false) + gpui::point(gpui::px(0.5), l.line_height / 2.)
+    })
+}
+
+#[gpui::test]
+fn fields_take_clicks_drags_tab_and_the_clipboard(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = studio(cx, no_outputs);
+    click(cx, "new-Lower third");
+    click(cx, "layer 2");
+    let none = Modifiers::none();
+    let b = cx.debug_bounds("field-LayerName").expect("the layer's name");
+    // A click puts the caret where it lands: past the end, the end.
+    press(cx, gpui::point(b.right() - gpui::px(3.), b.center().y), 1, none);
+    cx.simulate_keystrokes(&secondary("a"));
+    cx.simulate_input("hello world");
+    assert_eq!(edited(&view, cx).map(|e| (e.0, e.1)), Some((Field::LayerName, "hello world".into())));
+    press(cx, gpui::point(b.left() + gpui::px(2.), b.center().y), 1, none);
+    assert_eq!(edited(&view, cx).unwrap().2, 0..0, "at the left edge, the start");
+    let at = drawn_at(&view, cx, 3);
+    press(cx, at, 1, none);
+    assert_eq!(edited(&view, cx).unwrap().2, 3..3, "on a character, there");
+    // Two clicks select a word, three the whole line.
+    let at = drawn_at(&view, cx, 8);
+    press(cx, at, 2, none);
+    assert_eq!(edited(&view, cx).unwrap().2, 6..11);
+    press(cx, at, 3, none);
+    assert_eq!(edited(&view, cx).unwrap().2, 0..11);
+    // A drag selects; Shift-click reaches further.
+    let (from, to) = (drawn_at(&view, cx, 1), drawn_at(&view, cx, 4));
+    cx.simulate_mouse_move(from, None, none);
+    cx.simulate_event(gpui::MouseDownEvent { button: gpui::MouseButton::Left, position: from, modifiers: none, click_count: 1, first_mouse: false });
+    cx.simulate_mouse_move(to, Some(gpui::MouseButton::Left), none);
+    cx.simulate_event(gpui::MouseUpEvent { button: gpui::MouseButton::Left, position: to, modifiers: none, click_count: 1 });
+    cx.run_until_parked();
+    assert_eq!(edited(&view, cx).unwrap().2, 1..4, "dragged over");
+    let at = drawn_at(&view, cx, 7);
+    press(cx, at, 1, Modifiers::shift());
+    assert_eq!(edited(&view, cx).unwrap().2, 1..7, "Shift-click");
+    // Copy, then paste at the end; the paste undoes on its own.
+    cx.simulate_keystrokes(&secondary("c"));
+    cx.simulate_keystrokes("end");
+    cx.simulate_keystrokes(&secondary("v"));
+    assert_eq!(edited(&view, cx).unwrap().1, "hello worldello w");
+    cx.simulate_keystrokes(&secondary("z"));
+    assert_eq!(edited(&view, cx).map(|e| e.1), Some("hello world".into()), "undone in the field, still typing");
+    // Cut takes it out.
+    cx.simulate_keystrokes("shift-left shift-left");
+    cx.simulate_keystrokes(&secondary("x"));
+    assert_eq!(edited(&view, cx).unwrap().1, "hello wor");
+    // Tab sets it and goes on to the next field, all of it selected.
+    cx.simulate_keystrokes("tab");
+    let (next, text, sel) = edited(&view, cx).expect("the next field");
+    assert!(next != Field::LayerName && sel == (0..text.len()), "{next:?} {text:?} {sel:?}");
+    assert_eq!(view.read_with(cx, |s, _| s.current_layer().map(|l| l.name.clone())), Some("hello wor".into()));
+    cx.simulate_keystrokes("shift-tab");
+    assert_eq!(edited(&view, cx).map(|e| (e.0, e.2)), Some((Field::LayerName, 0..9)), "Shift-Tab goes back");
+    // A long name scrolls, keeping the caret in the field.
+    cx.simulate_keystrokes("end");
+    cx.simulate_input(&"long ".repeat(30));
+    let b = cx.debug_bounds("field-LayerName").unwrap();
+    let len = edited(&view, cx).unwrap().1.len();
+    let caret = drawn_at(&view, cx, len);
+    assert!(view.read_with(cx, |s, _| s.editing.as_ref().unwrap().scroll) > gpui::px(0.), "scrolled");
+    assert!(caret.x > b.left() && caret.x < b.right(), "caret {caret:?} in {b:?}");
+    cx.simulate_keystrokes("escape");
+    assert_eq!(view.read_with(cx, |s, _| s.current_layer().map(|l| l.name.clone())), Some("hello wor".into()), "Escape leaves it as it was");
+}
+
+#[gpui::test]
+fn a_field_with_several_lines_grows_to_show_them(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = studio(cx, no_outputs);
+    click(cx, "new-Lower third");
+    click(cx, "layer 2");
+    let one = cx.debug_bounds("field-Text").expect("the text").size.height;
+    let at = cx.debug_bounds("field-Text").unwrap().center();
+    press(cx, at, 1, Modifiers::none());
+    cx.simulate_keystrokes("shift-enter");
+    cx.simulate_input("second line");
+    cx.simulate_keystrokes("shift-enter");
+    cx.simulate_input(&"and a third that is long enough to wrap onto another line ".repeat(2));
+    let tall = cx.debug_bounds("field-Text").unwrap().size.height;
+    let lines = view.read_with(cx, |s, _| s.editing.as_ref().and_then(|e| e.layout.as_ref()).map(|l| l.lines())).unwrap();
+    assert!(lines >= 5, "wrapped: {lines} lines");
+    assert!(tall >= one + gpui::px(18. * (lines - 1) as f32) - gpui::px(1.), "{one:?} grew to {tall:?}");
+    // Up keeps to the column it started from, a line at a time.
+    // Up a line at a time, in the column it started from, to the second
+    // paragraph: 5 wrapped lines up from the last.
+    let row = |view: &gpui::Entity<Studio>, cx: &mut VisualTestContext| {
+        view.read_with(cx, |s, _| {
+            let e = s.editing.as_ref().unwrap();
+            let l = e.layout.as_ref().unwrap();
+            let p = l.position(e.cursor(), e.downstream);
+            ((p.y / l.line_height) as usize, p.x)
+        })
+    };
+    let (last, x) = row(&view, cx);
+    assert_eq!(last, lines - 1);
+    for n in 1..lines - 1 {
+        cx.simulate_keystrokes("up");
+        let (r, rx) = row(&view, cx);
+        assert_eq!(r, last - n, "a line at a time");
+        assert!((rx - x).abs() < gpui::px(8.), "in the same column: {rx:?} {x:?}");
+    }
+    let (_, text, sel) = edited(&view, cx).unwrap();
+    // Home on a wrapped line: that line's start, not the end of the one
+    // above (the same place in the text).
+    cx.simulate_keystrokes("down down home");
+    assert_eq!(row(&view, cx), (3, gpui::px(0.)));
+    cx.simulate_keystrokes("shift-end");
+    let picked = edited(&view, cx).unwrap();
+    assert!(!picked.2.is_empty() && !picked.1[picked.2.clone()].contains('\n'), "Shift-End selects to the line's end: {:?}", &picked.1[picked.2.clone()]);
+    let second = text.find("second").unwrap();
+    assert!(sel.start > second && sel.start < second + "second line".len(), "in the second paragraph: {sel:?}");
+    cx.simulate_keystrokes("enter");
+    assert!(view.read_with(cx, |s, _| match &s.current_layer().unwrap().kind {
+        LayerKind::Text { text, .. } => text.contains("second line\nand a third"),
+        _ => false,
+    }));
+}
+
+#[gpui::test]
+fn the_caret_moves_with_the_arrow_keys(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = studio(cx, no_outputs);
+    click(cx, "new-Lower third");
+    click(cx, "layer 2");
+    view.update(cx, |s, cx| s.start_editing(Field::Text, cx));
+    cx.simulate_keystrokes("cmd-backspace");
+    cx.simulate_input("{First} {Last}");
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") { "alt-left" } else { "ctrl-left" });
+    cx.simulate_keystrokes("left");
+    cx.simulate_input("{Middle} ");
+    cx.simulate_keystrokes("end");
+    cx.simulate_input("!");
+    cx.simulate_keystrokes("home right backspace");
+    cx.simulate_input("{");
+    assert_eq!(view.read_with(cx, |s, _| s.editing.as_ref().map(|e| e.split().0.to_string())), Some("{".into()));
+    cx.simulate_keystrokes("enter");
+    let text = view.read_with(cx, |s, _| match &s.current_layer().unwrap().kind {
+        crate::graphic::LayerKind::Text { text, .. } => text.clone(),
+        _ => String::new(),
+    });
+    let fields: Vec<String> = view.read_with(cx, |s, _| s.current_template().unwrap().fields.iter().map(|f| f.name.clone()).collect());
+    if cfg!(target_os = "macos") {
+        assert_eq!(text, "{First} {Middle} {Last}!");
+    } else {
+        // Without Command, Command-Backspace types nothing and removes nothing.
+        assert!(text.ends_with("{First} {Middle} {Last}!"), "{text}");
+    }
+    assert!(fields.contains(&"Middle".to_string()), "{fields:?}");
+}
+
 #[gpui::test]
 fn a_lower_third_is_made_from_a_starting_template(cx: &mut gpui::TestAppContext) {
     let (view, cx) = studio(cx, no_outputs);

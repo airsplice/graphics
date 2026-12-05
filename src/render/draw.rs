@@ -110,7 +110,10 @@ impl Renderer {
             }
             Content::Text { text, style } => {
                 if let Some(r) = self.text.block(text, style, f.w, f.h, max) {
-                    blit.draw(canvas, &r.pixmap, f.x + r.x as f32, f.y + r.y as f32, f);
+                    // The text is cut at its box already; the shadow may
+                    // fall outside it.
+                    let (x, y) = (f.x + r.x as f32, f.y + r.y as f32);
+                    blit.draw(canvas, &r.pixmap, x, y, Frame { x, y, w: r.pixmap.width() as f32, h: r.pixmap.height() as f32 });
                 }
             }
             Content::Ticker { items, separator, style, speed, elapsed } => ticker(canvas, &mut self.text, f, items, separator, style, *speed, *elapsed, max, &blit),
@@ -324,7 +327,10 @@ fn ticker(canvas: &mut Pixmap, text: &mut Text, f: Frame, items: &[String], sepa
                     && x + w as f64 + slack > left
                     && let Some(r) = text.line(piece, style, f.h, max)
                 {
-                    blit.draw(canvas, &r.pixmap, (x as f32) + r.x as f32, f.y + r.y as f32, f);
+                    // Cut at the frame's sides, where it scrolls in and
+                    // out; above and below, its shadow may fall outside.
+                    let y = f.y + r.y as f32;
+                    blit.draw(canvas, &r.pixmap, (x as f32) + r.x as f32, y, Frame { y, h: r.pixmap.height() as f32, ..f });
                 }
                 x += w as f64;
             }
@@ -663,6 +669,41 @@ mod tests {
         assert_eq!(sl, pl);
         assert!(sr >= pr + 9, "shadow to the right: {pr} {sr}");
         assert_eq!(px(&s, sr, 20)[0], 255, "shadow is blue");
+    }
+
+    /// Rows (top, bottom) where a pixel is mostly `channel` (0 blue, 2 red).
+    fn rows_of(p: &Picture, channel: usize) -> Option<(u32, u32)> {
+        let rows: Vec<u32> = p.bgra.as_chunks::<4>().0.iter().enumerate().filter(|(_, c)| c[3] > 40 && c[channel] > 200 && c[2 - channel] < 60).map(|(i, _)| i as u32 / p.width).collect();
+        Some((*rows.iter().min()?, *rows.iter().max()?))
+    }
+
+    #[test]
+    fn a_shadow_falls_past_its_box_and_the_text_is_still_cut() {
+        if !has_fonts() {
+            return;
+        }
+        // Text filling its box to the bottom, a shadow 12 pixels below.
+        let f = frame(10.0, 10.0, 100.0, 40.0);
+        let shadow = Some(Shadow { color: BLUE, dx: 0.0, dy: 12.0, blur: 0.0 });
+        let text = TextStyle { color: RED, shadow, ..style(40.0, Align::Left, VAlign::Bottom) };
+        let p = render(vec![layer(f, Content::Text { text: "Hg".into(), style: text.clone() })], 140, 90);
+        let (_, red_bottom) = rows_of(&p, 2).expect("red text");
+        let (_, blue_bottom) = rows_of(&p, 0).expect("blue shadow");
+        assert!(red_bottom < 50, "the text is cut at its box: {red_bottom}");
+        assert!(blue_bottom >= 55, "the shadow falls below it: {blue_bottom}");
+        // Text overflowing its box: what is cut casts no shadow either.
+        let long = TextStyle { valign: VAlign::Top, ..text.clone() };
+        let p = render(vec![layer(f, Content::Text { text: "One\nTwo\nThree\nFour".into(), style: long })], 140, 90);
+        let (_, blue_bottom) = rows_of(&p, 0).expect("blue shadow");
+        assert!(blue_bottom < 50 + 12 + 2, "the shadow of the visible text only: {blue_bottom}");
+        // A ticker: the shadow falls below the band, the sides still cut.
+        let band = frame(20.0, 10.0, 100.0, 30.0);
+        let ticker = Content::Ticker { items: vec!["Hg Hg Hg Hg Hg Hg".into()], separator: String::new(), style: TextStyle { size: 30.0, ..text }, speed: 100.0, elapsed: 2.0 };
+        let p = render(vec![layer(band, ticker)], 140, 90);
+        let (_, blue_bottom) = rows_of(&p, 0).expect("blue shadow");
+        let (l, _, r, _) = ink(&p).expect("ink");
+        assert!(blue_bottom >= 42, "below the band: {blue_bottom}");
+        assert!(l >= 20 && r < 120, "inside the band's sides: {l} {r}");
     }
 
     #[test]

@@ -86,18 +86,25 @@ impl Text {
         self.fonts.db().faces().next().is_some()
     }
 
-    /// Text wrapped to `w`, aligned in a `w` by `h` box, as a pixmap the
-    /// box's size (at most `max`): what spills out of the box is cut.
+    /// Text wrapped to `w`, aligned in a `w` by `h` box (at most `max`), as
+    /// a pixmap: text that spills out of the box is cut, but its shadow is
+    /// not, so the pixmap reaches past the box by as far as the shadow
+    /// falls.
     pub fn block(&mut self, text: &str, style: &TextStyle, w: f32, h: f32, max: (u32, u32)) -> Option<&Raster> {
         let max = (max.0.clamp(1, MAX_SIDE), max.1.clamp(1, MAX_SIDE));
         let key = self.key(text, style, Some(w), h, max)?;
         let entry = self.entry(key.clone(), text, style)?;
         if entry.raster.is_none() {
             let voff = valign_offset(style.valign, h, entry.height);
-            let rw = (w.ceil() as u32).min(max.0);
-            let rh = (h.ceil() as u32).min(max.1);
+            let bw = (w.ceil() as u32).min(max.0);
+            let bh = (h.ceil() as u32).min(max.1);
+            let p = Pads::of(style);
+            let rw = (bw + p.left + p.right).min(MAX_SIDE);
+            let rh = (bh + p.top + p.bottom).min(MAX_SIDE);
+            let (l, t) = (p.left as i32, p.top as i32);
+            let clip = (l as i64, t as i64, (l as i64 + bw as i64), (t as i64 + bh as i64));
             let glyphs = std::mem::take(&mut entry.glyphs);
-            let raster = rasterise(&mut self.fonts, &mut self.swash, &glyphs, style, 0, -voff, rw, rh).map(|pixmap| Raster { pixmap, x: 0, y: 0 });
+            let raster = rasterise(&mut self.fonts, &mut self.swash, &glyphs, style, -l, -voff - t, rw, rh, clip).map(|pixmap| Raster { pixmap, x: -l, y: -t });
             let entry = self.laid.get_mut(&key)?;
             entry.glyphs = glyphs;
             entry.raster = Some(raster);
@@ -114,7 +121,8 @@ impl Text {
 
     /// `text` on one line, aligned vertically in a box `h` high, as a
     /// pixmap from a little left of its start to a little past its
-    /// advance, so overhanging glyphs and the shadow are kept.
+    /// advance, so overhanging glyphs and the shadow are kept. Text is cut
+    /// at the box's top and bottom; its shadow reaches past them.
     pub fn line(&mut self, text: &str, style: &TextStyle, h: f32, max: (u32, u32)) -> Option<&Raster> {
         let max = (max.0.clamp(1, MAX_SIDE), max.1.clamp(1, MAX_SIDE));
         let key = self.key(text, style, None, h, max)?;
@@ -122,12 +130,15 @@ impl Text {
         let entry = self.entry(key.clone(), text, style)?;
         if entry.raster.is_none() {
             let voff = valign_offset(style.valign, h, entry.height);
-            let shadow = style.shadow.map_or(0.0, |s| s.dx.abs().max(s.dy.abs()) + s.blur.max(0.0) * 2.0);
-            let pad = (size * 0.5 + shadow.min(MAX_SIZE)).ceil() as i32;
+            let p = Pads::of(style);
+            let pad = (size * 0.5).ceil() as i32 + p.left.max(p.right) as i32;
             let rw = ((entry.width.ceil() as i64 + 2 * pad as i64).max(0) as u32).min(MAX_SIDE);
-            let rh = (h.ceil() as u32).min(max.1);
+            let bh = (h.ceil() as u32).min(max.1);
+            let rh = (bh + p.top + p.bottom).min(MAX_SIDE);
+            let t = p.top as i32;
+            let clip = (0, t as i64, rw as i64, t as i64 + bh as i64);
             let glyphs = std::mem::take(&mut entry.glyphs);
-            let raster = rasterise(&mut self.fonts, &mut self.swash, &glyphs, style, -pad, -voff, rw, rh).map(|pixmap| Raster { pixmap, x: -pad, y: 0 });
+            let raster = rasterise(&mut self.fonts, &mut self.swash, &glyphs, style, -pad, -voff - t, rw, rh, clip).map(|pixmap| Raster { pixmap, x: -pad, y: -t });
             let entry = self.laid.get_mut(&key)?;
             entry.glyphs = glyphs;
             entry.raster = Some(raster);
@@ -237,11 +248,32 @@ fn shape(fonts: &mut FontSystem, text: &str, style: &TextStyle, size: f32, width
     (glyphs, w, h)
 }
 
+/// How far past its box a style's shadow can fall on each side, in
+/// pixels: its offset, and three times the blur's box radius.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Pads {
+    left: u32,
+    top: u32,
+    right: u32,
+    bottom: u32,
+}
+
+impl Pads {
+    fn of(style: &TextStyle) -> Self {
+        let Some(s) = style.shadow.filter(|s| s.color.a > 0 && s.dx.is_finite() && s.dy.is_finite()) else { return Pads::default() };
+        let spread = if s.blur.is_finite() { 3.0 * (s.blur.clamp(0.0, 200.0) / 2.0).round() } else { 0.0 };
+        let side = |v: f32| (v.clamp(0.0, MAX_SIZE).round() + spread) as u32;
+        Pads { left: side(-s.dx), top: side(-s.dy), right: side(s.dx), bottom: side(s.dy) }
+    }
+}
+
 /// Draws `glyphs` (and the style's shadow) into a new `rw` by `rh`
-/// pixmap whose top left pixel is at `ox`, `oy` in layout space. None
-/// when nothing would show.
+/// pixmap whose top left pixel is at `ox`, `oy` in layout space. Text
+/// shows only inside `clip` (left, top, right, bottom in the pixmap's
+/// pixels); its shadow is of that text, wherever it falls. None when
+/// nothing would show.
 #[allow(clippy::too_many_arguments)]
-fn rasterise(fonts: &mut FontSystem, swash: &mut SwashCache, glyphs: &[Glyph], style: &TextStyle, ox: i32, oy: i32, rw: u32, rh: u32) -> Option<Pixmap> {
+fn rasterise(fonts: &mut FontSystem, swash: &mut SwashCache, glyphs: &[Glyph], style: &TextStyle, ox: i32, oy: i32, rw: u32, rh: u32, clip: Clip) -> Option<Pixmap> {
     if glyphs.is_empty() || rw == 0 || rh == 0 {
         return None;
     }
@@ -249,9 +281,10 @@ fn rasterise(fonts: &mut FontSystem, swash: &mut SwashCache, glyphs: &[Glyph], s
     let (w, h) = (rw as usize, rh as usize);
     if let Some(shadow) = style.shadow.filter(|s| s.color.a > 0 && s.dx.is_finite() && s.dy.is_finite()) {
         let mut alpha = vec![0u8; w * h];
-        let sx = ox - shadow.dx.clamp(-1e5, 1e5).round() as i32;
-        let sy = oy - shadow.dy.clamp(-1e5, 1e5).round() as i32;
-        each_glyph_pixel(fonts, swash, glyphs, sx, sy, w, h, |i, cov, _| {
+        let (dx, dy) = (shadow.dx.clamp(-1e5, 1e5).round() as i32, shadow.dy.clamp(-1e5, 1e5).round() as i32);
+        let (sx, sy) = (ox - dx, oy - dy);
+        let moved = (clip.0 + dx as i64, clip.1 + dy as i64, clip.2 + dx as i64, clip.3 + dy as i64);
+        each_glyph_pixel(fonts, swash, glyphs, sx, sy, w, h, moved, |i, cov, _| {
             alpha[i] = over(alpha[i], cov);
         });
         let radius = if shadow.blur.is_finite() { (shadow.blur.clamp(0.0, 200.0) / 2.0).round() as usize } else { 0 };
@@ -268,7 +301,7 @@ fn rasterise(fonts: &mut FontSystem, swash: &mut SwashCache, glyphs: &[Glyph], s
     }
     let c = style.color;
     let data = pixmap.data_mut();
-    each_glyph_pixel(fonts, swash, glyphs, ox, oy, w, h, |i, cov, rgb| {
+    each_glyph_pixel(fonts, swash, glyphs, ox, oy, w, h, clip, |i, cov, rgb| {
         let (r, g, b) = rgb.unwrap_or((c.r, c.g, c.b));
         let a = mul(cov, c.a);
         if a > 0 {
@@ -283,11 +316,14 @@ fn rasterise(fonts: &mut FontSystem, swash: &mut SwashCache, glyphs: &[Glyph], s
     Some(pixmap)
 }
 
+/// A rectangle in a raster's pixels: left, top, right, bottom.
+type Clip = (i64, i64, i64, i64);
+
 /// Calls `f(index, coverage, colour)` for every pixel of every glyph that
-/// falls in the `w` by `h` raster at `ox`, `oy`; colour is some for a
-/// colour glyph (emoji).
+/// falls in the `w` by `h` raster at `ox`, `oy` and inside `clip`; colour
+/// is some for a colour glyph (emoji).
 #[allow(clippy::too_many_arguments)]
-fn each_glyph_pixel(fonts: &mut FontSystem, swash: &mut SwashCache, glyphs: &[Glyph], ox: i32, oy: i32, w: usize, h: usize, mut f: impl FnMut(usize, u8, Option<(u8, u8, u8)>)) {
+fn each_glyph_pixel(fonts: &mut FontSystem, swash: &mut SwashCache, glyphs: &[Glyph], ox: i32, oy: i32, w: usize, h: usize, clip: Clip, mut f: impl FnMut(usize, u8, Option<(u8, u8, u8)>)) {
     for g in glyphs {
         let Some(image) = swash.get_image(fonts, g.key) else { continue };
         let p = image.placement;
@@ -302,10 +338,10 @@ fn each_glyph_pixel(fonts: &mut FontSystem, swash: &mut SwashCache, glyphs: &[Gl
         if image.data.len() < (gw * gh * bpp) as usize {
             continue;
         }
-        let x0 = left.max(0);
-        let x1 = (left + gw).min(w as i64);
-        let y0 = top.max(0);
-        let y1 = (top + gh).min(h as i64);
+        let x0 = left.max(0).max(clip.0);
+        let x1 = (left + gw).min(w as i64).min(clip.2);
+        let y0 = top.max(0).max(clip.1);
+        let y1 = (top + gh).min(h as i64).min(clip.3);
         for y in y0..y1 {
             let row = (y - top) * gw;
             for x in x0..x1 {

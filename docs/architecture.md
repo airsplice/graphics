@@ -61,19 +61,25 @@ models, each with plain unit tests:
 | Model | Holds |
 |---|---|
 | `document` | the project's file, unsaved changes, the working project and this computer's settings |
-| `field` | the fields that can be typed in, and the text of the one being typed in |
+| `field` | the fields that can be typed in, and the one being typed in: its text, selection, keys and its own undo |
 | `history` | the project before each change, to undo, and what was undone, to redo |
 
 What acts across them is `impl Studio`, one module per area: `design`
 (templates and layers; a template's fields follow the placeholders its
-text uses), `rundown` (items, take, out, next), `typing`, `files`,
+text uses), `rundown` (items, take, out, next), `typing` (fields: keys,
+mouse, Tab, the clipboard, and the system's text input), `files`,
 `settings` (outputs, displays, remote) and `canvas` (dragging layers).
 Views are in `ui/view/`, one module per region: `title_bar`, `design`,
 `inspector`, `playout`, `data`, `settings` and `status_bar`.
+`ui/view/field_text.rs` draws a field's text with GPUI's text layout, so
+clicks, the caret and selections land on the characters drawn, and
+registers the window's input handler for the field being typed in.
 `ui/screen.rs` is a full-screen window on another display.
 
 `theme.rs`, `icons.rs` and `widgets.rs` are copies of airsplice-lighting's,
 which copied airsplice-player's: change them in every repository together.
+`widgets::field` is the exception: here it boxes `field_text`, which the
+other tools do not have yet.
 
 ## Tests
 

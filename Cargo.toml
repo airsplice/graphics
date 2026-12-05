@@ -9,6 +9,9 @@ license = "Apache-2.0"
 # UI: Zed's own GPU-accelerated UI framework, as in airsplice-player.
 gpui = "0.2.2"
 anyhow = "1"
+# Characters as people see them (an emoji with a skin tone is one), for
+# moving the caret in fields.
+unicode-segmentation = "1.13"
 log = "0.4"
 env_logger = "0.11"
 serde = { version = "1.0.229", features = ["derive"] }

@@ -2,7 +2,10 @@
 //! was typed. A value that does not fit is refused, with the reason in
 //! the status bar.
 
-use gpui::KeyDownEvent;
+use std::ops::Range;
+use std::rc::Rc;
+
+use gpui::{Bounds, ClipboardItem, EntityInputHandler, KeyDownEvent, Pixels, Point, UTF16Selection, point, px, size};
 
 use super::design::style_mut;
 use crate::graphic::{Clock, Color, LayerKind, Paint, TickerItems};
@@ -110,14 +113,13 @@ impl Studio {
         }
     }
 
-    /// What a field shows: the typed text while typing in it.
-    pub(in crate::ui) fn field_shown(&self, field: Field) -> (String, bool) {
-        match &self.editing {
-            Some(e) if e.field == field => (e.text.clone(), true),
-            _ => (self.field_text(field), false),
-        }
+    /// The field being typed in, if it is `field`.
+    pub(in crate::ui) fn editing_in(&self, field: Field) -> Option<&Editing> {
+        self.editing.as_ref().filter(|e| e.field == field)
     }
 
+    /// Type in `field`, the caret at the end of its text.
+    #[cfg(test)]
     pub(in crate::ui) fn start_editing(&mut self, field: Field, cx: &mut Context<Self>) {
         self.commit_editing(cx);
         self.editing = Some(Editing::new(field, self.field_text(field)));
@@ -127,12 +129,15 @@ impl Studio {
     /// Keys typed into the field being edited.
     pub(in crate::ui) fn editing_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let ks = &event.keystroke;
-        if ks.modifiers.control || ks.modifiers.platform || ks.modifiers.alt {
+        let Some(editing) = self.editing.as_mut() else { return };
+        // Keys an input method is composing with are its own.
+        if editing.marked.is_some() {
             return;
         }
-        let Some(editing) = self.editing.as_mut() else { return };
-        match editing.key(&ks.key, ks.modifiers.shift, ks.key_char.as_deref()) {
-            Typed::Commit | Typed::Next => self.commit_editing(cx),
+        match editing.key(&ks.key, Held::of(&ks.modifiers)) {
+            Typed::Commit => self.commit_editing(cx),
+            Typed::Next => self.tab(false, cx),
+            Typed::Prev => self.tab(true, cx),
             Typed::Cancel => self.editing = None,
             Typed::Edited => {}
             Typed::Ignored => return,
@@ -141,9 +146,121 @@ impl Studio {
         cx.notify();
     }
 
+    /// Tab: apply what was typed, then type in the next field drawn (or
+    /// the one before), all of it selected.
+    fn tab(&mut self, back: bool, cx: &mut Context<Self>) {
+        let Some(from) = self.editing.as_ref().map(|e| e.field) else { return };
+        self.commit_editing(cx);
+        let order = &self.field_order;
+        if let Some(i) = order.iter().position(|f| *f == from) {
+            let n = order.len();
+            let to = order[if back { (i + n - 1) % n } else { (i + 1) % n }];
+            self.editing = Some(Editing::selecting_all(to, self.field_text(to)));
+        }
+        cx.notify();
+    }
+
+    /// A press in a field, at `at` in its text: one click puts the caret
+    /// there, two select a word, three a paragraph; with Shift, the
+    /// selection reaches to it. A drag from there selects by the same.
+    pub(in crate::ui) fn field_mouse_down(&mut self, field: Field, at: usize, downstream: bool, clicks: usize, shift: bool, cx: &mut Context<Self>) {
+        let same = self.editing_in(field).is_some();
+        if !same {
+            self.commit_editing(cx);
+            self.editing = Some(Editing::new(field, self.field_text(field)));
+        }
+        let Some(e) = self.editing.as_mut() else { return };
+        if shift && same {
+            let anchor = if e.reversed { e.selection.end } else { e.selection.start };
+            e.drag = Some(Drag { by: Unit::Char, from: anchor..anchor });
+            e.drag_to(at);
+        } else {
+            let (by, from) = match clicks {
+                0 | 1 => (Unit::Char, at..at),
+                2 => (Unit::Word, e.word_at(at)),
+                _ => (Unit::Paragraph, e.paragraph_at(at)),
+            };
+            e.move_to(at);
+            e.drag = Some(Drag { by, from });
+            e.drag_to(at);
+        }
+        if e.selection.is_empty() {
+            e.downstream = downstream;
+        }
+        e.goal_x = None;
+        cx.notify();
+    }
+
+    /// Whether a drag is selecting in `field`.
+    pub(in crate::ui) fn dragging_in(&self, field: Field) -> bool {
+        self.editing_in(field).is_some_and(|e| e.drag.is_some())
+    }
+
+    pub(in crate::ui) fn field_drag(&mut self, at: usize, downstream: bool, cx: &mut Context<Self>) {
+        if let Some(e) = self.editing.as_mut() {
+            e.drag_to(at);
+            if e.selection.is_empty() {
+                e.downstream = downstream;
+            }
+            cx.notify();
+        }
+    }
+
+    pub(in crate::ui) fn field_mouse_up(&mut self) {
+        if let Some(e) = self.editing.as_mut() {
+            e.drag = None;
+        }
+    }
+
+    /// A field was drawn: where Tab goes, and for the one being typed in,
+    /// where its text is and how far it is scrolled.
+    pub(in crate::ui) fn field_drawn(&mut self, field: Field, layout: Rc<FieldLayout>, scroll: Option<Pixels>) {
+        if !self.field_order.contains(&field) {
+            self.field_order.push(field);
+        }
+        if let Some(e) = self.editing.as_mut().filter(|e| e.field == field) {
+            e.layout = Some(layout);
+            if let Some(s) = scroll {
+                e.scroll = s;
+            }
+        }
+    }
+
+    pub(in crate::ui) fn cut(&mut self, _: &CutText, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(e) = self.editing.as_mut().filter(|e| !e.selection.is_empty()) else { return };
+        cx.write_to_clipboard(ClipboardItem::new_string(e.selected().to_string()));
+        e.cut();
+        cx.notify();
+    }
+
+    pub(in crate::ui) fn copy(&mut self, _: &CopyText, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(e) = self.editing.as_ref().filter(|e| !e.selection.is_empty()) {
+            cx.write_to_clipboard(ClipboardItem::new_string(e.selected().to_string()));
+        }
+    }
+
+    pub(in crate::ui) fn paste(&mut self, _: &PasteText, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else { return };
+        if let Some(e) = self.editing.as_mut() {
+            e.paste(&text);
+            cx.notify();
+        }
+    }
+
+    pub(in crate::ui) fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(e) = self.editing.as_mut() {
+            e.select_all();
+            cx.notify();
+        }
+    }
+
+    pub(in crate::ui) fn character_palette(&mut self, _: &ShowCharacterPalette, window: &mut Window, _: &mut Context<Self>) {
+        window.show_character_palette();
+    }
+
     /// Apply what was typed.
     pub(in crate::ui) fn commit_editing(&mut self, cx: &mut Context<Self>) {
-        let Some(Editing { field, text }) = self.editing.take() else { return };
+        let Some(Editing { field, text, .. }) = self.editing.take() else { return };
         if text == self.field_text(field) {
             if self.invalid == Some(field) {
                 self.invalid = None;
@@ -363,6 +480,93 @@ impl Studio {
     }
 }
 
+/// A place in `text` counted in UTF-16 code units, as the system's input
+/// methods count, as a byte offset.
+fn from_utf16(text: &str, at: usize) -> usize {
+    let mut units = 0;
+    for (i, c) in text.char_indices() {
+        if units >= at {
+            return i;
+        }
+        units += c.len_utf16();
+    }
+    text.len()
+}
+
+fn to_utf16(text: &str, at: usize) -> usize {
+    text[..at.min(text.len())].chars().map(char::len_utf16).sum()
+}
+
+fn range_from_utf16(text: &str, r: &Range<usize>) -> Range<usize> {
+    from_utf16(text, r.start)..from_utf16(text, r.end.max(r.start))
+}
+
+fn range_to_utf16(text: &str, r: &Range<usize>) -> Range<usize> {
+    to_utf16(text, r.start)..to_utf16(text, r.end)
+}
+
+/// The system's text input (typing, accents, input methods, the emoji
+/// picker) into the field being typed in.
+impl EntityInputHandler for Studio {
+    fn text_for_range(&mut self, range: Range<usize>, actual: &mut Option<Range<usize>>, _: &mut Window, _: &mut Context<Self>) -> Option<String> {
+        let e = self.editing.as_ref()?;
+        let r = range_from_utf16(&e.text, &range);
+        actual.replace(range_to_utf16(&e.text, &r));
+        Some(e.text[r].to_string())
+    }
+
+    fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) -> Option<UTF16Selection> {
+        let e = self.editing.as_ref()?;
+        Some(UTF16Selection { range: range_to_utf16(&e.text, &e.selection), reversed: e.reversed })
+    }
+
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        let e = self.editing.as_ref()?;
+        e.marked.as_ref().map(|m| range_to_utf16(&e.text, m))
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {
+        if let Some(e) = self.editing.as_mut() {
+            e.marked = None;
+        }
+    }
+
+    fn replace_text_in_range(&mut self, range: Option<Range<usize>>, text: &str, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(e) = self.editing.as_mut() else { return };
+        if let Some(r) = range {
+            let r = range_from_utf16(&e.text, &r);
+            e.marked = None;
+            e.selection = r;
+        }
+        e.type_text(text);
+        cx.notify();
+    }
+
+    fn replace_and_mark_text_in_range(&mut self, range: Option<Range<usize>>, text: &str, selected: Option<Range<usize>>, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(e) = self.editing.as_mut() else { return };
+        let range = range.map(|r| range_from_utf16(&e.text, &r));
+        let selected = selected.map(|s| range_from_utf16(text, &s));
+        e.compose(range, text, selected);
+        cx.notify();
+    }
+
+    fn bounds_for_range(&mut self, range: Range<usize>, _: Bounds<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<Bounds<Pixels>> {
+        let e = self.editing.as_ref()?;
+        let l = e.layout.as_ref()?;
+        let r = range_from_utf16(&e.text, &range);
+        let (a, b) = (l.position(r.start, false), l.position(r.end, false));
+        let width = if b.y == a.y { (b.x - a.x).max(px(1.)) } else { px(1.) };
+        Some(Bounds::new(l.origin + a, size(width, l.line_height)))
+    }
+
+    fn character_index_for_point(&mut self, p: Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
+        let e = self.editing.as_ref()?;
+        let l = e.layout.as_ref()?;
+        let (at, _) = l.index_at(point(p.x - l.origin.x, p.y - l.origin.y), e.text.len());
+        Some(to_utf16(&e.text, at))
+    }
+}
+
 /// Set one of a layer's colors.
 fn set_color(l: &mut crate::graphic::Layer, hue: Hue, c: Color) {
     match (&mut l.kind, hue) {
@@ -387,5 +591,13 @@ mod tests {
     #[test]
     fn numbers_are_written_as_typed() {
         assert_eq!((num(12.0), num(0.5), num(1.0 / 3.0)), ("12".to_string(), "0.5".to_string(), "0.33".to_string()));
+    }
+
+    #[test]
+    fn utf16_places_are_bytes_and_back() {
+        let t = "a😀é";
+        // a: 1 unit, 1 byte; 😀: 2 units, 4 bytes; é: 1 unit, 2 bytes.
+        assert_eq!((from_utf16(t, 1), from_utf16(t, 3), from_utf16(t, 4), from_utf16(t, 99)), (1, 5, 7, 7));
+        assert_eq!((to_utf16(t, 1), to_utf16(t, 5), to_utf16(t, 7)), (1, 3, 4));
     }
 }

@@ -25,7 +25,18 @@ fn main() {
                     MenuItem::action("Save As…", SaveProjectAs),
                 ],
             },
-            Menu { name: "Edit".into(), items: vec![MenuItem::action("Undo", Undo), MenuItem::action("Redo", Redo)] },
+            Menu {
+                name: "Edit".into(),
+                items: vec![
+                    MenuItem::action("Undo", Undo),
+                    MenuItem::action("Redo", Redo),
+                    MenuItem::separator(),
+                    MenuItem::action("Cut", app::CutText),
+                    MenuItem::action("Copy", app::CopyText),
+                    MenuItem::action("Paste", app::PasteText),
+                    MenuItem::action("Select All", app::SelectAll),
+                ],
+            },
         ]);
         let bounds = Bounds::centered(None, size(px(1440.), px(860.)), cx);
         cx.open_window(

@@ -5,7 +5,7 @@
 //! | Model | Holds |
 //! |---|---|
 //! | `document` | the project's file, unsaved changes, the working project and this computer's settings, kept between launches |
-//! | `field` | which fields can be typed in, and the text of the one being typed in |
+//! | `field` | which fields can be typed in, and the one being typed in: its text, selection, keys and undo |
 //!
 //! The rest are `impl Studio` by area: `design` (templates and layers),
 //! `rundown` (items and playout), `typing`, `files`, `settings` and
@@ -30,7 +30,7 @@ use gpui::{App, Context, FocusHandle, KeyBinding, RenderImage, Task, Window, act
 pub use document::{Document, Screen, Settings};
 pub use settings::Display;
 pub use files::Samples;
-pub use field::{Editing, Field, Hue, Typed, Way};
+pub use field::{Drag, Editing, Field, FieldLayout, Held, Hue, Typed, Unit, Way};
 
 use crate::data::Feeds;
 use crate::graphic::Project;
@@ -59,6 +59,11 @@ actions!(
         SaveProjectAs,
         Undo,
         Redo,
+        CutText,
+        CopyText,
+        PasteText,
+        SelectAll,
+        ShowCharacterPalette,
         OpenSamples,
         Quit,
     ]
@@ -71,6 +76,7 @@ pub fn bind_keys(cx: &mut App) {
     let playout = Some("Studio && Playout && !editing");
     let design = Some("Studio && Design && !editing");
     let keys = Some("Studio && !editing");
+    let typing = Some("Studio && editing");
     cx.bind_keys([
         KeyBinding::new("secondary-1", ShowDesign, None),
         KeyBinding::new("secondary-2", ShowPlayout, None),
@@ -91,6 +97,11 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-z", Undo, None),
         KeyBinding::new("secondary-shift-z", Redo, None),
         KeyBinding::new("secondary-q", Quit, None),
+        KeyBinding::new("secondary-x", CutText, typing),
+        KeyBinding::new("secondary-c", CopyText, typing),
+        KeyBinding::new("secondary-v", PasteText, typing),
+        KeyBinding::new("secondary-a", SelectAll, typing),
+        KeyBinding::new("ctrl-cmd-space", ShowCharacterPalette, typing),
     ]);
 }
 
@@ -125,6 +136,8 @@ pub struct Studio {
     /// The rundown item selected, by its place.
     pub(super) item: Option<usize>,
     pub(super) editing: Option<Editing>,
+    /// The fields drawn last, in order: where Tab goes next.
+    pub(in crate::ui) field_order: Vec<Field>,
     /// The field whose last typed value was refused.
     pub(super) invalid: Option<Field>,
     pub(super) settings_open: bool,
@@ -204,6 +217,7 @@ impl Studio {
             layer: None,
             item: None,
             editing: None,
+            field_order: Vec::new(),
             invalid: None,
             settings_open: false,
             samples: None,
@@ -353,15 +367,29 @@ impl Studio {
     }
 
     /// Take back the last change to the project.
+    /// Undo: while typing in a field, what was typed there; then the
+    /// project's last change.
     pub(super) fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
-        // What was being typed is let go, not set.
-        self.editing = None;
+        if let Some(e) = self.editing.as_mut() {
+            if e.undo() {
+                cx.notify();
+                return;
+            }
+            // Nothing typed to take back: let the field go, as it was.
+            self.editing = None;
+        }
         let Some(before) = self.history.undo(&self.project) else { return };
         self.restore(before, cx);
     }
 
     pub(super) fn redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
-        self.editing = None;
+        if let Some(e) = self.editing.as_mut() {
+            if e.redo() {
+                cx.notify();
+                return;
+            }
+            self.editing = None;
+        }
         let Some(after) = self.history.redo(&self.project) else { return };
         self.restore(after, cx);
     }

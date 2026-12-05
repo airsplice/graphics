@@ -93,15 +93,13 @@ pub fn pill(id: impl Into<ElementId>, label: impl Into<SharedString>, on: bool) 
         .child(label.into())
 }
 
-/// A typed field: its text (or a muted placeholder), and a caret while
-/// it is being typed in.
-pub fn field(id: impl Into<ElementId>, text: &str, placeholder: &str, editing: bool, invalid: bool) -> Stateful<Div> {
+/// A typed field's box around `text` (see `view::field_text`): edged in
+/// the accent while being typed in, in red when what was typed last was
+/// refused.
+pub fn field(id: impl Into<ElementId>, text: impl IntoElement, editing: bool, invalid: bool) -> Stateful<Div> {
     div()
         .id(id)
-        .h(px(24.))
-        .px(px(6.))
-        .flex()
-        .items_center()
+        .min_h(px(24.))
         .min_w_0()
         .rounded(px(4.))
         .border_1()
@@ -114,16 +112,10 @@ pub fn field(id: impl Into<ElementId>, text: &str, placeholder: &str, editing: b
         })
         .bg(Theme::editor_bg())
         .text_sm()
+        .line_height(px(crate::ui::view::FIELD_LINE))
+        .text_color(Theme::text())
         .cursor_text()
-        .child(if text.is_empty() && !editing {
-            one_line(div().text_color(Theme::text_placeholder())).child(placeholder.to_string())
-        } else {
-            div().flex().items_center().min_w_0().overflow_hidden().whitespace_nowrap().text_color(Theme::text()).child(text.to_string()).when(editing, |el| el.child(caret()))
-        })
-}
-
-pub fn caret() -> impl IntoElement {
-    div().w(px(1.5)).h(px(16.)).ml(px(1.)).flex_none().bg(Theme::accent())
+        .child(text)
 }
 
 /// A small uppercase heading over a section.

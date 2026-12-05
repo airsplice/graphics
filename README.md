@@ -62,6 +62,16 @@ A template's fields are the names its text uses; each has a default.
 `{Feed:ref}` shows a value from a data feed (below), in text, ticker items
 and item fields alike.
 
+Fields work as text does anywhere on the computer: click to put the
+caret, drag or Shift-click to select, double-click for a word and
+triple-click for a line. The arrow keys move a character, with Option
+(Ctrl on Windows and Linux) a word and with Cmd to a line's start or end;
+Shift selects as they go. Cut, copy, paste and Select All work, as do
+accents and the emoji picker. Text with several lines wraps and the field
+grows to show it all; Shift-Enter starts a new line. Enter sets what was
+typed, Tab sets it and goes to the next field, Escape leaves the field as
+it was, and Cmd-Z takes back typing before it undoes earlier changes.
+
 **Playout** (Cmd-2). The rundown lists items, each a template filled in.
 Select one to fill in its fields and cue it, then:
 
@@ -143,10 +153,6 @@ and saving one keeps the others. See [docs/file-format.md](docs/file-format.md).
 ## Known limitations
 
 - Data feeds are files; URLs are not read yet.
-- Text is edited at its end only (no cursor movement), as in the other
-  AirSplice tools.
-- Shadows are cut at their text's box: leave a little room under text with
-  a shadow.
 - MIDI input on Windows has been type-checked, not run. On Linux the ALSA
   sequencer path has not received real MIDI.
 - Spout has been type-checked for Windows but not run.
