@@ -1,6 +1,6 @@
 [package]
 name = "airsplice-graphics"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Broadcast graphics: templates of text, shapes, images, tickers and clocks, a rundown to play them, with alpha over OMT, Syphon, Spout and a full-screen window"
 license = "Apache-2.0"
