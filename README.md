@@ -1,6 +1,6 @@
 # airsplice-graphics
 
-Broadcast graphics with a Zed-style UI, built on GPUI like
+Broadcast graphics with a dark, GPU-rendered UI, built on GPUI like
 [airsplice-player](https://github.com/airsplice/player): lower thirds,
 titles, tickers, clocks and scoreboards, designed as templates and played
 from a rundown.
@@ -177,7 +177,7 @@ Set in Settings (Cmd-,):
 | Output | Reaches |
 |---|---|
 | OMT | receivers on the network ([Open Media Transport](https://openmediatransport.org)), with alpha |
-| Syphon (macOS) | apps on this Mac, such as OBS, Resolume and MadMapper, with alpha |
+| Syphon (macOS) | apps on this Mac, with alpha |
 | Spout (Windows) | apps on this PC, with alpha |
 | Displays | a full-screen window on any other display: the fill, or the fill and the key side by side |
 
@@ -213,9 +213,17 @@ MSC.
 The project being worked on is kept between launches, in the
 configuration folder (`~/Library/Application Support/airsplice-graphics`
 on macOS), with this computer's settings. **Save** writes an `.airsplice`
-file, the YAML format the Airsplice tools share, with the project under
-`graphics`; one file can hold a playlist, a lighting show and graphics,
-and saving one keeps the others. See [docs/file-format.md](docs/file-format.md).
+file with the project under `graphics`.
+
+**One file for the whole show.** Every Airsplice tool reads and writes
+`.airsplice` files: the player's playlist under `player`, this project
+under `graphics`, the lighting show under `lighting` and the monitors
+under `display`. Each tool opens its own section and keeps the others
+(and any key it does not know) when it saves, so one file carries the
+whole show and can be opened in every tool. The file and each section
+have a `version`; a section from a newer version is refused rather than
+misread, and a file without graphics in it is not opened. See
+[docs/file-format.md](docs/file-format.md).
 
 ## Known limitations
 

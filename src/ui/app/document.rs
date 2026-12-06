@@ -11,10 +11,6 @@ use crate::graphic::Project;
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Working {
-    /// The version of the `graphics` section the project was kept as;
-    /// absent before there was one, version 1.
-    #[serde(default = "first_version")]
-    version: u64,
     file: Option<PathBuf>,
     project: Project,
     /// Changed since it was last saved to its file, or never saved.
@@ -188,10 +184,6 @@ fn keep_json<T: Serialize>(path: &Path, value: &T) {
     }
 }
 
-fn first_version() -> u64 {
-    1
-}
-
 fn read_json<T: serde::de::DeserializeOwned + Default>(path: Option<PathBuf>) -> T {
     path.and_then(|p| std::fs::read(&p).ok())
         .and_then(|bytes| serde_json::from_slice(&bytes).map_err(|e| log::warn!("ignoring an unreadable file: {e}")).ok())
@@ -201,8 +193,7 @@ fn read_json<T: serde::de::DeserializeOwned + Default>(path: Option<PathBuf>) ->
 impl Document {
     /// What is kept in `dir`: the document, its project, and the settings.
     pub fn open(dir: Option<PathBuf>) -> (Document, Project, Settings) {
-        let mut working: Working = read_json(dir.as_ref().map(|d| d.join("working.json")));
-        working.project.upgrade(working.version);
+        let working: Working = read_json(dir.as_ref().map(|d| d.join("working.json")));
         let settings: Settings = read_json(dir.as_ref().map(|d| d.join("settings.json")));
         (Document { dir, file: working.file, dirty: working.dirty, dialog_open: false }, working.project, settings)
     }
@@ -210,7 +201,7 @@ impl Document {
     /// Keep `project` as the working project.
     pub fn keep(&self, project: &Project) {
         if let Some(dir) = &self.dir {
-            keep_json(&dir.join("working.json"), &Working { version: crate::project::SECTION_VERSION, file: self.file.clone(), project: project.clone(), dirty: self.dirty });
+            keep_json(&dir.join("working.json"), &Working { file: self.file.clone(), project: project.clone(), dirty: self.dirty });
         }
     }
 
@@ -244,29 +235,6 @@ mod tests {
         let (again, project, settings) = Document::open(Some(dir.clone()));
         assert_eq!((project.width, again.dirty, again.name()), (1280, true, "Election".to_string()));
         assert!(settings.omt && settings.screens[0].1 == Screen::FillAndKey);
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn a_working_project_from_before_sizing_is_brought_forward_and_one_kept_now_is_not() {
-        use crate::graphic::{LayerKind, Sizing};
-        let dir = std::env::temp_dir().join(format!("airsplice-graphics-working-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let old = r##"{"project":{"templates":[{"id":"t1","name":"T","layers":[{"name":"Line","text":{"text":"Back soon","style":{"size":50.0,"color":"#FFFFFF","align":"left"}},"frame":{"x":26.0,"y":813.0,"w":1600.0,"h":80.0}}]}]}}"##;
-        std::fs::write(dir.join("working.json"), old).unwrap();
-        let sizing = |p: &Project| match &p.templates[0].layers[0].kind {
-            LayerKind::Text { style, .. } => style.sizing,
-            _ => unreachable!(),
-        };
-        let (doc, mut project, _) = Document::open(Some(dir.clone()));
-        assert_eq!(sizing(&project), Sizing::AutoWidth);
-        if let LayerKind::Text { style, .. } = &mut project.templates[0].layers[0].kind {
-            style.sizing = Sizing::Fixed;
-        }
-        doc.keep(&project);
-        let (_, again, _) = Document::open(Some(dir.clone()));
-        assert_eq!(sizing(&again), Sizing::Fixed);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

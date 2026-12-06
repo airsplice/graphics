@@ -156,7 +156,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-=", ZoomIn, design),
         KeyBinding::new("secondary--", ZoomOut, design),
         KeyBinding::new("secondary-0", ZoomFit, design),
-        // Justify text, selected or being typed, as PowerPoint does.
+        // Justify text, selected or being typed, as presentation apps do.
         KeyBinding::new("secondary-l", AlignTextLeft, Some("Studio && Design")),
         KeyBinding::new("secondary-e", AlignTextCenter, Some("Studio && Design")),
         KeyBinding::new("secondary-r", AlignTextRight, Some("Studio && Design")),

@@ -370,7 +370,7 @@ impl Studio {
             let m = me.clone();
             menu.item(PopupMenuItem::new("New field…").icon(glyph(Icon::Plus)).on_click(move |_, window, cx| m.update(cx, |s, cx| s.ask_field_name(window, cx))))
         });
-        // Justify the selected text in its box, as in PowerPoint's toolbar.
+        // Justify the selected text in its box, as presentation apps' toolbars do.
         let aligns: Vec<crate::graphic::Align> = self
             .selected()
             .iter()

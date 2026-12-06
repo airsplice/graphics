@@ -1,4 +1,4 @@
-//! Zed's default "One Dark" palette, for this app's own drawing and, by
+//! The dark palette, for this app's own drawing and, by
 //! `install`, for gpui-component's controls.
 
 use gpui::{App, Hsla, px, rgb, rgba};

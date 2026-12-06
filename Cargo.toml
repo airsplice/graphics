@@ -2,7 +2,7 @@
 name = "airsplice-graphics"
 version = "0.1.0"
 edition = "2024"
-description = "Broadcast graphics with a Zed-style UI: templates of text, shapes, images, tickers and clocks, a rundown to play them, with alpha over OMT, Syphon, Spout and a full-screen window"
+description = "Broadcast graphics: templates of text, shapes, images, tickers and clocks, a rundown to play them, with alpha over OMT, Syphon, Spout and a full-screen window"
 license = "Apache-2.0"
 
 [workspace]
@@ -11,7 +11,7 @@ members = [".", "xtask"]
 default-members = ["."]
 
 [dependencies]
-# UI: Zed's own GPU-accelerated UI framework, as in airsplice-player.
+# UI: GPUI, a GPU-accelerated UI framework, as in airsplice-player.
 gpui = "0.2.2"
 anyhow = "1"
 # Characters as people see them (an emoji with a skin tone is one), for

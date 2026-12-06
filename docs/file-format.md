@@ -3,14 +3,15 @@
 Projects are saved in `.airsplice` files: the versioned YAML documents
 Airsplice tools share, described in airsplice-player's
 `crates/file/README.md`. The project is the `graphics` section. One file
-can hold airsplice-player's playlist (`player`) and airsplice-lighting's
-show (`lighting`) too, and each tool keeps the others' sections, and any
-key it does not know, when it writes the file back.
+can hold the whole show: airsplice-player's playlist (`player`),
+airsplice-lighting's show (`lighting`) and airsplice-display's monitors
+(`display`) too. Each tool opens its own section and keeps the others, and
+any key it does not know, when it writes the file back.
 
 ```yaml
 version: 1
 graphics:
-  version: 2
+  version: 1
   width: 1920
   height: 1080
   templates:
@@ -50,7 +51,7 @@ graphics:
 
 | Key | Meaning |
 |---|---|
-| `version` | the section's version, 2 |
+| `version` | the section's version, 1 |
 | `width`, `height` | the canvas, in pixels |
 | `templates` | the graphics to fill in |
 | `rundown` | the items to play, in order |
@@ -59,12 +60,6 @@ graphics:
 The section's `version` changes only when one of its keys changes meaning
 or shape; adding an optional key does not change it. A project from a
 newer version is refused before anything else in it is read.
-
-Version 1 had no `sizing`, and a style's `color` was always a color:
-every text and clock had a fixed box. A
-version 1 project is read with each one sized to its text, as ready-made
-templates are (`auto_height` when its text has several lines or its box
-has room for about two, otherwise `auto_width`), so it shows where it did.
 
 ### Templates
 

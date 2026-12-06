@@ -42,20 +42,6 @@ impl Default for Project {
     }
 }
 
-impl Project {
-    /// Bring a project read as version `from` of the file format up to
-    /// this one. In version 1 there was no `sizing`: all text had a fixed
-    /// box, often far wider than its text. It is sized to its text as
-    /// ready-made templates are, and what shows stays where it was.
-    pub fn upgrade(&mut self, from: u64) {
-        if from < 2 {
-            for t in &mut self.templates {
-                presets::size_to_text(&mut t.layers);
-            }
-        }
-    }
-}
-
 /// A graphic to fill in and play.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Template {
@@ -875,23 +861,5 @@ mod tests {
         assert!(text.contains(r##""color":{"gradient":{"from":"#FFFFFFFF","to":"#000000FF","angle":90.0}}"##), "{text}");
         assert_eq!(serde_json::from_str::<TextStyle>(&text).unwrap(), gradient);
         assert_eq!(Paint::Gradient { from: Color::WHITE, to: Color::BLACK, angle: 0.0 }.at(Frame { x: 0.0, y: 0.0, w: 100.0, h: 10.0 }, 50.0, 5.0), Color { r: 128, g: 128, b: 128, a: 255 });
-    }
-
-    #[test]
-    fn text_in_files_from_before_sizing_is_sized_to_its_text_and_fixed_text_stays_fixed() {
-        let layer = |text: &str, h: f32| format!(r##"{{"name":"T","text":{{"text":"{text}","style":{{"size":50.0,"color":"#FFFFFF","align":"left"}}}},"frame":{{"x":26.0,"y":813.0,"w":1600.0,"h":{h}}}}}"##);
-        let old = format!(r##"{{"templates":[{{"id":"t1","name":"T","layers":[{},{},{}]}}]}}"##, layer("{{Note}}", 80.0), layer("a\\nb", 80.0), layer("Quote", 300.0));
-        let mut p: Project = serde_json::from_str(&old).unwrap();
-        p.upgrade(1);
-        let sizing: Vec<Sizing> = p.templates[0].layers.iter().map(|l| match &l.kind { LayerKind::Text { style, .. } => style.sizing, _ => unreachable!() }).collect();
-        assert_eq!(sizing, [Sizing::AutoWidth, Sizing::AutoHeight, Sizing::AutoHeight], "one line, typed lines, laid out for lines");
-        // In this version, a box fixed on purpose stays fixed.
-        let mut fixed = p.clone();
-        if let LayerKind::Text { style, .. } = &mut fixed.templates[0].layers[0].kind {
-            style.sizing = Sizing::Fixed;
-        }
-        let mut back: Project = serde_json::from_str(&serde_json::to_string(&fixed).unwrap()).unwrap();
-        back.upgrade(2);
-        assert_eq!(back, fixed);
     }
 }

@@ -16,7 +16,7 @@ pub const EXTENSION: &str = airsplice_file::EXTENSION;
 pub const SECTION: &str = "graphics";
 /// The newest version of the section this reads, and the one it writes.
 /// It changes only when an existing key changes meaning or shape.
-pub const SECTION_VERSION: u64 = 2;
+pub const SECTION_VERSION: u64 = 1;
 
 /// The project in the `.airsplice` file at `path`.
 pub fn load(path: &Path) -> Result<Project> {
@@ -30,11 +30,9 @@ pub fn load(path: &Path) -> Result<Project> {
     };
     // The version first: a newer project is reported as newer, not as
     // whatever its new shape fails on.
-    let version = airsplice_file::take_section_version(SECTION, &mut section, SECTION_VERSION).with_context(|| name.clone())?;
+    airsplice_file::take_section_version(SECTION, &mut section, SECTION_VERSION).with_context(|| name.clone())?;
     let json = serde_json::to_value(Value::Mapping(section))?;
-    let mut project: Project = serde_json::from_value(json).with_context(|| format!("{name}: {SECTION}"))?;
-    project.upgrade(version);
-    Ok(project)
+    serde_json::from_value(json).with_context(|| format!("{name}: {SECTION}"))
 }
 
 /// Write `project` into the `.airsplice` file at `path`, atomically. Over
@@ -108,7 +106,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("show.airsplice");
         // Another tool's section, kept.
-        std::fs::write(&path, "version: 1\nlighting:\n  version: 2\n  cues: []\n").unwrap();
+        std::fs::write(&path, "version: 1\nlighting:\n  version: 1\n  cues: []\n").unwrap();
         let mut p = Project::default();
         p.templates.push(Template {
             id: "t1".into(),
@@ -129,13 +127,13 @@ mod tests {
         p.rundown.push(item);
         save(&p, &path).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.contains("lighting:\n  version: 2\n"), "the console's show stays:\n{text}");
-        assert!(text.contains("graphics:\n  version: 2\n"), "{text}");
+        assert!(text.contains("lighting:\n  version: 1\n"), "the console's show stays:\n{text}");
+        assert!(text.contains("graphics:\n  version: 1\n"), "{text}");
         assert!(text.contains("    text: '{Title}'\n") || text.contains("    text: \"{Title}\"\n"), "a layer's kind as a plain mapping:\n{text}");
         assert!(!text.contains('!'), "no YAML tags:\n{text}");
         assert_eq!(load(&path).unwrap(), p);
-        std::fs::write(&path, "version: 1\ngraphics:\n  version: 3\n").unwrap();
-        assert!(format!("{:#}", load(&path).unwrap_err()).contains("written for version 3"));
+        std::fs::write(&path, "version: 1\ngraphics:\n  version: 2\n").unwrap();
+        assert!(format!("{:#}", load(&path).unwrap_err()).contains("written for version 2"));
         assert_eq!(with_extension(Path::new("/a/b")), Path::new("/a/b.airsplice"));
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -152,6 +150,33 @@ mod tests {
         let p = load(&path).unwrap();
         assert_eq!((p.templates[0].layers.len(), p.rundown[0].hold, p.feeds[0].name.as_str()), (2, Some(8.0), "Scores"));
         assert_eq!(p.templates[0].layers[0].animate_in.kind, Motion::WipeRight);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn opens_its_part_of_the_whole_show_and_keeps_the_rest() {
+        // The whole show in airsplice-file's README, as every tool reads it.
+        let readme = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../player/crates/file/README.md"));
+        let start = readme.find("```yaml\n").unwrap() + 8;
+        let text = &readme[start..start + readme[start..].find("```").unwrap()];
+        let dir = std::env::temp_dir().join(format!("airsplice-graphics-whole-show-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("show.airsplice");
+        std::fs::write(&path, text).unwrap();
+        let project = load(&path).unwrap();
+        assert_eq!((project.width, project.height), (1920, 1080));
+        save(&project, &path).unwrap();
+        let before = airsplice_file::Document::from_yaml(text).unwrap();
+        let after = airsplice_file::Document::read(&path).unwrap();
+        assert_eq!(after.player, before.player, "the player's playlist stays");
+        for (k, v) in &before.other {
+            if k.as_str() != Some(SECTION) {
+                assert_eq!(after.other.get(k), Some(v), "{k:?} stays");
+            }
+        }
+        let order: Vec<_> = after.other.keys().filter_map(|k| k.as_str()).collect();
+        assert_eq!(order, ["graphics", "lighting", "display"], "in their places");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

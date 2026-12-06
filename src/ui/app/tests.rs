@@ -731,14 +731,16 @@ fn changing_the_alignment_of_text_sized_to_itself_keeps_it_in_its_box(cx: &mut g
 }
 
 #[gpui::test]
-fn text_in_a_project_from_before_sizing_stays_in_its_box_when_realigned(cx: &mut gpui::TestAppContext) {
+fn a_line_sized_to_itself_in_a_wide_box_stays_in_its_box_when_realigned(cx: &mut gpui::TestAppContext) {
     use crate::graphic::Align;
     let (view, cx) = studio(cx, no_outputs);
-    // As written before text could size itself: a line of left aligned
-    // text in a box most of the canvas wide.
+    // A line of left aligned text laid out in a box most of the canvas
+    // wide, sized to itself as ready-made templates are.
     let old = r##"{"templates":[{"id":"t1","name":"Be right back","layers":[{"name":"Second line","text":{"text":"Back soon","style":{"size":50.0,"color":"#FFFFFF","align":"left","valign":"middle"}},"frame":{"x":26.0,"y":813.0,"w":1600.0,"h":80.0}}]}]}"##;
     let mut project: crate::graphic::Project = serde_json::from_str(old).unwrap();
-    project.upgrade(1);
+    for t in &mut project.templates {
+        crate::graphic::presets::size_to_text(&mut t.layers);
+    }
     view.update(cx, |s, _| s.load_project(project, None));
     view.update(cx, |s, cx| s.select_layer(Some(0), false, cx));
     set_time(&view, cx, 0.1);
@@ -812,7 +814,7 @@ fn justifying_a_drawn_text_box_moves_its_text_and_never_the_box(cx: &mut gpui::T
         };
         assert!(side, "{how}: {align:?} text drawn at {l}..{r} in {b:?}");
     };
-    // While typing, with the keys PowerPoint uses.
+    // While typing, with the keys presentation apps use.
     cx.simulate_keystrokes("secondary-l");
     check(&view, cx, Align::Left, "secondary-l while typing");
     cx.simulate_keystrokes("secondary-r");

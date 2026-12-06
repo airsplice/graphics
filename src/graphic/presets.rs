@@ -139,8 +139,7 @@ pub fn template(preset: Preset, id: String, width: u32, height: u32) -> Template
 /// Text and clocks in ready-made templates take the box their text needs,
 /// pinned where it was laid out: a box with room for one line is as wide
 /// as its text; one laid out for several lines (a quote, an agenda) wraps
-/// to its width and is as high as its lines. Projects written before text
-/// could size itself are brought forward the same way.
+/// to its width and is as high as its lines.
 pub(crate) fn size_to_text(layers: &mut [Layer]) {
     for l in layers {
         let (style, lines) = match &mut l.kind {
