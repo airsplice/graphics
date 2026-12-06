@@ -2,14 +2,14 @@
 
 ## Building
 
-airsplice-graphics needs airsplice-player checked out beside it: the
-`.airsplice` file crate, the OMT, Syphon and Spout crates and a patched
-`xattr` live there.
+airsplice-graphics needs the player repository checked out beside it,
+as `player`: the `.airsplice` file crate, the OMT, Syphon and Spout crates
+and a patched `xattr` live there.
 
 ```sh
-git clone git@github.com:techiemac/airsplice-player.git
-git clone <this repository> airsplice-graphics
-cd airsplice-graphics
+git clone git@github.com:airsplice/player.git
+git clone git@github.com:airsplice/graphics.git
+cd graphics
 cargo run --release
 ```
 
@@ -29,10 +29,10 @@ and on Linux, in airsplice-player's Docker image (`cargo xtask linux`
 there builds it), from the folder holding both repositories:
 
 ```sh
-docker run --rm -v "$PWD/airsplice-player:/work/airsplice-player" \
-  -v "$PWD/airsplice-graphics:/work/airsplice-graphics" \
+docker run --rm -v "$PWD/player:/work/player" \
+  -v "$PWD/graphics:/work/graphics" \
   -v airsplice-graphics-linux-target:/target -e CARGO_TARGET_DIR=/target \
-  -e CARGO_PROFILE_DEV_DEBUG=0 -w /work/airsplice-graphics \
+  -e CARGO_PROFILE_DEV_DEBUG=0 -w /work/graphics \
   airsplice-player-linux sh -c "cargo clippy --all-targets -- -D warnings && cargo test"
 ```
 

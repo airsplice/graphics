@@ -1,8 +1,9 @@
 # airsplice-graphics
 
 Broadcast graphics with a Zed-style UI, built on GPUI like
-[airsplice-player](../airsplice-player): lower thirds, titles, tickers,
-clocks and scoreboards, designed as templates and played from a rundown.
+[airsplice-player](https://github.com/airsplice/player): lower thirds,
+titles, tickers, clocks and scoreboards, designed as templates and played
+from a rundown.
 The graphics go out with their transparency over OMT, Syphon and Spout, as
 fill and key pairs, or full screen on other displays, and can be played
 from show software, a lighting desk or a MIDI controller.
