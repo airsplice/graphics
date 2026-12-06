@@ -26,7 +26,7 @@ pub type Handler = Arc<dyn Fn(&[u8]) + Send + Sync>;
 
 /// The name shown to other MIDI software (WinMM has none).
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-const CLIENT_NAME: &str = "AirSplice Graphics";
+const CLIENT_NAME: &str = "Airsplice Graphics";
 
 /// The command a plain (not SysEx) MIDI message means, if any.
 pub fn command(message: &[u8]) -> Option<Command> {

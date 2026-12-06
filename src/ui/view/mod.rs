@@ -261,6 +261,7 @@ impl Render for Studio {
             }))
             .on_key_down(cx.listener(Self::editing_key))
             .on_action(cx.listener(Self::take))
+            .on_action(cx.listener(Self::update_live))
             .on_action(cx.listener(Self::take_out))
             .on_action(cx.listener(Self::all_out))
             .on_action(cx.listener(Self::select_up))

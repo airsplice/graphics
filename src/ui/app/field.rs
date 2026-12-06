@@ -97,6 +97,12 @@ impl Field {
         matches!(self, Field::Text | Field::TickerLines | Field::ItemField(_) | Field::FieldDefault(_))
     }
 
+    /// Part of the rundown item selected: what is typed in it is kept
+    /// before that item is taken or another is selected.
+    pub fn of_item(self) -> bool {
+        matches!(self, Field::ItemName | Field::ItemLayer | Field::ItemHold | Field::ItemField(_))
+    }
+
     /// A number: what one step of its stepper is, and its unit.
     pub fn number(self) -> Option<(f32, &'static str)> {
         Some(match self {
@@ -116,9 +122,10 @@ impl Field {
         })
     }
 
-    /// Changes what the designer draws, so it shows there as it is typed.
+    /// Changes what the designer or Preview draws, so it shows there as
+    /// it is typed.
     pub fn previews(self) -> bool {
-        !matches!(self, Field::ItemName | Field::ItemLayer | Field::ItemHold | Field::ItemField(_) | Field::FeedName(_) | Field::FeedSheet(_) | Field::OutputName | Field::OscPort | Field::MscDevice | Field::TemplateName | Field::LayerName)
+        !matches!(self, Field::FeedName(_) | Field::FeedSheet(_) | Field::OutputName | Field::OscPort | Field::MscDevice | Field::TemplateName | Field::LayerName)
     }
 }
 

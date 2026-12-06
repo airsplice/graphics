@@ -1,5 +1,6 @@
 //! Settings, as a dialog: the canvas size, the outputs and how they are
-//! named, full-screen windows on other displays, and remote control.
+//! named, full-screen windows on other displays, how playout arranges its
+//! monitors, and remote control.
 
 use gpui_component::switch::Switch;
 
@@ -53,6 +54,18 @@ impl Studio {
             let size = if d.here { format!("{}, this window's", d.size) } else { d.size.clone() };
             screens.push(wide(&d.label, div().flex().items_center().gap(px(8.)).child(group).child(div().text_xs().text_color(Theme::text_placeholder()).child(size)).into_any_element()));
         }
+        let arrangements = [Monitors::Automatic, Monitors::SideBySide, Monitors::TopAndBottom];
+        let now = self.settings.monitors;
+        let mut monitors = ButtonGroup::new("monitors").small().outline();
+        for (m, label) in arrangements.iter().zip(["Automatic", "Side by side", "Top and bottom"]) {
+            let id = format!("monitors-{m:?}");
+            monitors = monitors.child(Button::new(SharedString::from(id.clone())).label(label).selected(now == *m).debug_selector(move || id.clone()));
+        }
+        let monitors = monitors.on_click(cx.listener(move |this, picked: &Vec<usize>, _, cx| {
+            if let Some(m) = picked.first().and_then(|i| arrangements.get(*i)) {
+                this.set_monitors(*m, cx);
+            }
+        }));
         let (osc, midi, any) = (self.settings.osc, self.settings.midi, self.settings.msc_any_format);
         let osc_port = self.field(Field::OscPort, "8100", window, cx);
         let device = self.field(Field::MscDevice, "1", window, cx);
@@ -100,6 +113,8 @@ impl Studio {
                         .child(wide("Listed as", div().w(px(260.)).child(listed).into_any_element()))
                         .child(heading("DISPLAYS"))
                         .children(screens)
+                        .child(heading("PLAYOUT"))
+                        .child(wide("Monitors", monitors.into_any_element()))
                         .child(heading("REMOTE CONTROL"))
                         .child(wide(
                             "OSC",

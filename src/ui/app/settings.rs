@@ -227,6 +227,11 @@ impl Studio {
                             self.changed(cx);
                         }
                     }
+                    Command::Update(n) => {
+                        if let Some(ix) = n.map_or(self.item, entry) {
+                            self.update_item(ix, cx);
+                        }
+                    }
                 }
                 self.program_stale = true;
             }

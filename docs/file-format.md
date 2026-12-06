@@ -1,7 +1,7 @@
 # File format
 
 Projects are saved in `.airsplice` files: the versioned YAML documents
-AirSplice tools share, described in airsplice-player's
+Airsplice tools share, described in airsplice-player's
 `crates/file/README.md`. The project is the `graphics` section. One file
 can hold airsplice-player's playlist (`player`) and airsplice-lighting's
 show (`lighting`) too, and each tool keeps the others' sections, and any
@@ -28,7 +28,7 @@ graphics:
     - name: Name
       text:
         text: '{Name}'
-        style: {size: 54, weight: 700, color: '#FFFFFF', align: left, valign: middle}
+        style: {size: 54, weight: 700, color: '#FFFFFFFF', align: left, valign: middle}
       frame: {x: 160, y: 832, w: 840, h: 70}
     fields:
     - name: Name
@@ -104,8 +104,8 @@ optionally `font` (a family; absent for the system's sans serif),
 is cut at its edges), `auto_width` (on its lines as typed, as wide and
 high as the text, pinned in the frame by `align` and `valign`) or
 `auto_height` (wrapped to the frame's width, as high as the text, pinned
-by `valign`). Colors are `#RRGGBB` or
-`#RRGGBBAA`.
+by `valign`). Colors are written
+`#RRGGBBAA`; `#RRGGBB` is read as opaque.
 
 A clock's format uses `HH` or `H` (hours), `hh` or `h` (12-hour), `mm` or
 `m`, `ss` or `s`, `f` (tenths) and `a` (AM or PM); anything else is
@@ -126,6 +126,7 @@ An animation has a `kind` (`cut`, `fade`, `slide_left`, `slide_right`,
 | `fields` | each field's value, with placeholders |
 | `layer` | the playout layer it goes on, from 1 |
 | `hold` | seconds after it is in that it goes out by itself; optional |
+| `on_take` | `clear` to take everything else out when it is taken; left out, it replaces what is on its layer |
 
 ### Feeds
 

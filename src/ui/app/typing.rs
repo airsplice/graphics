@@ -111,7 +111,7 @@ impl Studio {
             Field::FieldDefault(i) => self.current_template().and_then(|t| t.fields.get(i)).map(|f| f.default.clone()).unwrap_or_default(),
             Field::ItemName => item.map(|i| i.name.clone()).unwrap_or_default(),
             Field::ItemLayer => item.map(|i| i.layer.to_string()).unwrap_or_default(),
-            Field::ItemHold => item.and_then(|i| i.hold).map(|h| num(h as f32)).unwrap_or_default(),
+            Field::ItemHold => item.and_then(|i| i.hold).filter(|h| *h > 0.0).map(|h| num(h as f32)).unwrap_or_default(),
             Field::ItemField(f) => match (item, item_template.and_then(|t| t.fields.get(f))) {
                 (Some(i), Some(def)) => i.fields.get(&def.name).cloned().unwrap_or_else(|| def.default.clone()),
                 _ => String::new(),
@@ -201,7 +201,7 @@ impl Studio {
                 });
             }
             Field::Color(hue) => {
-                let c = Color::parse(line).ok_or("a color: #RRGGBB, or #RRGGBBAA with alpha")?;
+                let c = Color::parse(line).ok_or("a color: #RRGGBBAA (#RRGGBB is opaque)")?;
                 self.layer_in(p, |l| set_color(l, hue, c));
             }
             Field::ShadowDx | Field::ShadowDy | Field::ShadowBlur => {
@@ -299,7 +299,8 @@ impl Studio {
             Field::ItemName | Field::ItemLayer | Field::ItemHold | Field::ItemField(_) => {
                 let Some(ix) = self.item else { return Ok(Applied::Project) };
                 let layer = if field == Field::ItemLayer { number(line, "layer", 1.0, 99.0)? as u32 } else { 1 };
-                let hold = if field == Field::ItemHold && !line.is_empty() { Some(number(line, "seconds", 0.0, 86_400.0)? as f64) } else { None };
+                // 0, or nothing, is no out time: it stays on.
+                let hold = if field == Field::ItemHold && !line.is_empty() { Some(number(line, "seconds", 0.0, 86_400.0)? as f64).filter(|h| *h > 0.0) } else { None };
                 let name = p.rundown.get(ix).and_then(|i| p.template(&i.template)).and_then(|t| match field {
                     Field::ItemField(f) => t.fields.get(f).map(|d| d.name.clone()),
                     _ => None,
@@ -362,8 +363,8 @@ impl Studio {
         Ok(())
     }
 
-    /// The project as the designer draws it: with what is being typed in
-    /// a field, and the text being edited on the canvas as written,
+    /// The project as the designer and Preview draw it: with what is being
+    /// typed in a field, and the text being edited on the canvas as written,
     /// placeholders and all.
     pub(in crate::ui) fn design_project(&self) -> std::borrow::Cow<'_, Project> {
         let mut out: Option<Project> = None;

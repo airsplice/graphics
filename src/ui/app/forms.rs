@@ -62,6 +62,8 @@ pub enum Pick {
     Canvas,
     /// A spreadsheet feed's sheet, by the feed's place.
     FeedSheet(usize),
+    /// What taking the selected item does to what is on air.
+    OnTake,
 }
 
 pub type Picker = SelectState<SearchableVec<Choice>>;
@@ -123,6 +125,16 @@ impl Studio {
         }
         let state = self.forms.inputs[&field].state.clone();
         let focused = state.read(cx).focus_handle(cx).is_focused(window);
+        // An item's field still showing what was typed for the item before
+        // (kept when it was taken or another was cued): the item's own.
+        let stale = focused
+            && field.of_item()
+            && !self.preview.as_ref().is_some_and(|(f, _)| *f == field)
+            && state.read(cx).value().as_ref() != self.field_text(field);
+        if stale {
+            let text = self.field_text(field);
+            state.update(cx, |s, cx| s.set_value(text, window, cx));
+        }
         if !focused {
             let text = match &self.preview {
                 Some((f, t)) if *f == field => t.clone(),
@@ -143,8 +155,14 @@ impl Studio {
                 if !state.read(cx).focus_handle(cx).is_focused(window) || !field.previews() {
                     return;
                 }
+                // Typing moved on from another of the item's fields: that
+                // one's text is kept first.
+                if self.preview.as_ref().is_some_and(|(f, _)| *f != field) {
+                    self.keep_typed(cx);
+                }
                 self.preview = Some((field, state.read(cx).value().to_string()));
                 self.design_stale = true;
+                self.preview_stale = true;
                 cx.notify();
             }
             InputEvent::PressEnter { secondary } => {
@@ -158,8 +176,24 @@ impl Studio {
         }
     }
 
+    /// What is typed for the cued item (its name, layer, out time or a
+    /// field), kept: before it is taken, or another item is cued, so Take
+    /// puts on air what Preview shows.
+    pub(in crate::ui) fn keep_typed(&mut self, cx: &mut Context<Self>) {
+        let Some((field, text)) = self.preview.clone().filter(|(f, _)| f.of_item()) else { return };
+        self.preview = None;
+        if let Err(err) = self.apply_field(field, &text, cx) {
+            self.set_notice(err, true);
+        }
+    }
+
     /// Set `field` from its input.
     fn set_input(&mut self, field: Field, state: &Entity<InputState>, cx: &mut Context<Self>) {
+        // An item's field with nothing typed since it was kept: its text
+        // may still be the item before's.
+        if field.of_item() && !self.preview.as_ref().is_some_and(|(f, _)| *f == field) {
+            return;
+        }
         let text = state.read(cx).value().to_string();
         if self.preview.as_ref().is_some_and(|(f, _)| *f == field) {
             self.preview = None;
@@ -195,12 +229,15 @@ impl Studio {
             StepAction::Increment => now + step,
             StepAction::Decrement => now - step,
         };
-        let text = num(v);
-        state.update(cx, |s, cx| s.set_value(text.clone(), window, cx));
-        match self.apply_field(field, &text, cx) {
-            Ok(()) => self.invalid = self.invalid.filter(|f| *f != field),
-            Err(e) => self.set_notice(e, true),
+        // Out after steps down through 1 to Stays on, and up from there.
+        let text = if field == Field::ItemHold && v <= 0.0 { String::new() } else { num(v) };
+        // A stepper stops at the end of its range: what it cannot set is
+        // left as it was.
+        if self.apply_field(field, &text, cx).is_ok() {
+            self.invalid = self.invalid.filter(|f| *f != field);
         }
+        let shown = self.field_text(field);
+        state.update(cx, |s, cx| s.set_value(shown, window, cx));
         cx.notify();
     }
 
@@ -311,6 +348,10 @@ impl Studio {
             Pick::Clock => vec![Choice::new("Time of day", "0"), Choice::new("Countdown", "1"), Choice::new("Count up", "2")],
             Pick::Fit => vec![Choice::new("Fit", "Contain"), Choice::new("Fill", "Cover"), Choice::new("Stretch", "Stretch")],
             Pick::TickerFeed => self.project.feeds.iter().map(|f| Choice::new(f.name.clone(), f.name.clone())).collect(),
+            Pick::OnTake => {
+                let layer = self.item.and_then(|i| self.project.rundown.get(i)).map_or(1, |i| i.layer);
+                vec![Choice::new(format!("Replace layer {layer}"), "Replace"), Choice::new("Clear all", "Clear")]
+            }
             Pick::Canvas => SIZES.iter().map(|(w, h)| Choice::new(format!("{w} × {h}"), format!("{w}x{h}"))).collect(),
             Pick::FeedSheet(i) => {
                 let mut out = vec![Choice::new("First sheet", "")];
@@ -361,6 +402,7 @@ impl Studio {
                 _ => String::new(),
             },
             Pick::Canvas => format!("{}x{}", self.project.width, self.project.height),
+            Pick::OnTake => self.item.and_then(|i| self.project.rundown.get(i)).map(|i| format!("{:?}", i.on_take)).unwrap_or_default(),
             Pick::FeedSheet(i) => self.project.feeds.get(i).map(|f| f.sheet.clone()).unwrap_or_default(),
         }
     }
@@ -409,6 +451,15 @@ impl Studio {
             Pick::FeedSheet(i) => {
                 if let Err(e) = self.apply_field(Field::FeedSheet(i), value, cx) {
                     self.set_notice(e, true);
+                }
+            }
+            Pick::OnTake => {
+                let on_take = if value == "Clear" { crate::graphic::OnTake::Clear } else { crate::graphic::OnTake::Replace };
+                if let Some(item) = self.item.and_then(|i| self.project.rundown.get_mut(i))
+                    && item.on_take != on_take
+                {
+                    item.on_take = on_take;
+                    self.changed(cx);
                 }
             }
         }

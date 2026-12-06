@@ -2,21 +2,24 @@
 //!
 //! Items go on air on their playout layer (1 at the bottom). Taking an
 //! item puts it on its layer; one already there goes out as the new one
-//! comes in, and other layers stay. Taking out plays each graphic layer's
-//! out animation, then it is gone. An item with a hold time goes out by
-//! itself that long after it is fully in.
+//! comes in, and other layers stay, unless the item clears them all (a
+//! full-screen). Taking out plays each graphic layer's out animation, then
+//! it is gone. An item with a hold time goes out by itself that long after
+//! it is fully in.
+//!
+//! A graphic on air keeps the field values it was taken with: editing the
+//! item changes what the next take shows, and Update puts the new values
+//! into the graphic on air, in place, without playing it in again.
 //!
 //! Every function takes the time (`now`, in seconds) rather than reading a
-//! clock, so playout is exact and testable. Fields are read from the
-//! project each frame, so changing an item's field while it is on air
-//! shows at once.
+//! clock, so playout is exact and testable.
 
 mod clock;
 
 use std::collections::BTreeMap;
 
 use crate::graphic::text::{Data, fill};
-use crate::graphic::{Frame, Item, LayerKind, Motion, Project, TickerItems};
+use crate::graphic::{Frame, Item, LayerKind, Motion, OnTake, Project, TickerItems};
 use crate::render::{Content, Drawn, Look, Scene};
 
 pub use clock::{format, read as read_clock};
@@ -29,6 +32,8 @@ pub struct OnAir {
     pub taken: f64,
     /// When it was taken out, while it is going.
     pub out: Option<f64>,
+    /// The item's field values it was taken (or last updated) with.
+    pub fields: BTreeMap<String, String>,
 }
 
 /// Where an item on air is.
@@ -50,11 +55,32 @@ impl Playout {
     /// Take rundown entry `ix` (from 0) to air.
     pub fn take(&mut self, project: &Project, ix: usize, now: f64) {
         let Some(item) = project.rundown.get(ix) else { return };
-        let on = self.layers.entry(item.layer).or_default();
-        for o in on.iter_mut().filter(|o| o.out.is_none()) {
-            o.out = Some(now);
+        match item.on_take {
+            OnTake::Replace => self.take_out_layer(item.layer, now),
+            OnTake::Clear => self.take_out_all(now),
         }
-        on.push(OnAir { item: item.id, taken: now, out: None });
+        self.layers.entry(item.layer).or_default().push(OnAir { item: item.id, taken: now, out: None, fields: item.fields.clone() });
+    }
+
+    /// Put rundown entry `ix`'s field values into its graphic on air, in
+    /// place. Whether it was on air with other values.
+    pub fn update(&mut self, project: &Project, ix: usize) -> bool {
+        let Some(item) = project.rundown.get(ix) else { return false };
+        let mut changed = false;
+        for o in self.layers.values_mut().flatten().filter(|o| o.item == item.id && o.out.is_none()) {
+            if o.fields != item.fields {
+                o.fields = item.fields.clone();
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Whether item `id` is on air with values other than the item has
+    /// now: Update would change it.
+    pub fn outdated(&self, project: &Project, id: u32) -> bool {
+        let Some(item) = project.item(id) else { return false };
+        self.layers.values().flatten().any(|o| o.item == id && o.out.is_none() && o.fields != item.fields)
     }
 
     /// Take out what was taken last, of what is on air.
@@ -96,10 +122,11 @@ impl Playout {
         for on in self.layers.values_mut() {
             for o in on.iter_mut().filter(|o| o.out.is_none()) {
                 let Some((item, t)) = project.item(o.item).and_then(|i| Some((i, project.template(&i.template)?))) else { continue };
-                if let Some(hold) = item.hold
-                    && now >= o.taken + t.in_length() + hold.max(0.0)
+                // No out time, or 0 (from older files), stays on.
+                if let Some(hold) = item.hold.filter(|h| *h > 0.0)
+                    && now >= o.taken + t.in_length() + hold
                 {
-                    o.out = Some(o.taken + t.in_length() + hold.max(0.0));
+                    o.out = Some(o.taken + t.in_length() + hold);
                     changed = true;
                 }
             }
@@ -154,23 +181,28 @@ impl Playout {
         let mut scene = Scene::default();
         for o in self.layers.values().flatten() {
             let Some(item) = project.item(o.item) else { continue };
-            scene.layers.extend(item_scene(project, item, data, now, local, o.taken, o.out));
+            let item = Item { fields: o.fields.clone(), ..item.clone() };
+            scene.layers.extend(item_scene(project, &item, data, now, local, o.taken, o.out));
         }
         scene
     }
 
     /// What program will show once rundown entry `ix` is taken and has
     /// come in: what is on air now and not going out, with `ix` in place
-    /// of whatever is on its layer. Clocks and tickers already on air are
-    /// as they are on program; `ix` is as it is when it has just come in.
+    /// of whatever is on its layer (or alone, if it clears the rest).
+    /// Clocks and tickers already on air are as they are on program; `ix`
+    /// is as it is when it has just come in.
     pub fn after_take(&self, project: &Project, ix: usize, data: &dyn Data, now: f64, local: f64) -> Scene {
         let mut next = self.clone();
         for on in next.layers.values_mut() {
             on.retain(|o| o.out.is_none());
         }
         if let Some(item) = project.rundown.get(ix) {
+            if item.on_take == OnTake::Clear {
+                next.layers.clear();
+            }
             let in_length = project.template(&item.template).map_or(0.0, |t| t.in_length());
-            next.layers.insert(item.layer, vec![OnAir { item: item.id, taken: now - in_length, out: None }]);
+            next.layers.insert(item.layer, vec![OnAir { item: item.id, taken: now - in_length, out: None, fields: item.fields.clone() }]);
         }
         next.scene(project, data, now, local)
     }
@@ -364,9 +396,31 @@ mod tests {
         po.take_out_layer(1, 8.0);
         po.tick(&p, 9.0);
         assert_eq!(po.on_air(), vec![(2, 1)]);
-        // Fields change live.
+        // An edit waits for Update, which changes it in place.
         p.rundown[0].fields.insert("Name".into(), "Ada".into());
+        assert_eq!(text(&po.scene(&p, &NoData, 10.0, 0.0)), ["Ada Lovelace"], "on air keeps what it was taken with");
+        assert!(po.outdated(&p, 1) && !po.outdated(&p, 2));
+        assert!(po.update(&p, 0));
         assert_eq!(text(&po.scene(&p, &NoData, 10.0, 0.0)), ["Ada"]);
+        assert_eq!(po.phase(&p, 1, 10.0), Some(Phase::On), "not played in again");
+        assert!(!po.outdated(&p, 1) && !po.update(&p, 0), "nothing more to update");
+        assert!(!po.update(&p, 1), "an item not on air is not updated");
+    }
+
+    #[test]
+    fn an_item_that_clears_takes_every_other_layer_out() {
+        let mut p = project();
+        p.rundown[1].layer = 2;
+        let mut po = Playout::default();
+        po.take(&p, 0, 0.0);
+        po.take(&p, 1, 1.0);
+        assert_eq!(po.on_air(), vec![(1, 1), (2, 2)], "layers stack");
+        p.rundown[0].on_take = OnTake::Clear;
+        let preview = po.after_take(&p, 0, &NoData, 5.0, 0.0);
+        assert_eq!(text(&preview), ["Ada Lovelace"], "Preview shows it alone");
+        po.take(&p, 0, 5.0);
+        po.tick(&p, 10.0);
+        assert_eq!(po.on_air(), vec![(1, 1)], "the other layer went out");
     }
 
     #[test]

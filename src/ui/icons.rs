@@ -1,4 +1,4 @@
-//! Embedded stroke icons, in the AirSplice apps' one style (a 24-unit
+//! Embedded stroke icons, in the Airsplice apps' one style (a 24-unit
 //! square, 2-unit round strokes, white): those airsplice-player,
 //! airsplice-lighting and airsplice-display have are drawn as they draw
 //! them, and the rest for graphics in the same hand. gpui-component's

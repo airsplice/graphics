@@ -1,4 +1,4 @@
-//! Projects in `.airsplice` files, the YAML documents AirSplice tools
+//! Projects in `.airsplice` files, the YAML documents Airsplice tools
 //! share: the project is the `graphics` section, with its own version, and
 //! a file can hold airsplice-player's playlist and airsplice-lighting's
 //! show too. Keys this version does not know are kept when the file is

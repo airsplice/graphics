@@ -32,7 +32,7 @@ use std::time::Instant;
 
 use gpui::{App, Context, FocusHandle, KeyBinding, RenderImage, Task, Window, actions};
 
-pub use document::{Document, Pane, Panes, Screen, Settings};
+pub use document::{Document, Monitors, Pane, Panes, Screen, Settings};
 pub use settings::Display;
 pub use files::Samples;
 pub use canvas::{Guide, Handle, Tool};
@@ -53,6 +53,7 @@ actions!(
         ShowPlayout,
         ShowData,
         Take,
+        UpdateLive,
         TakeOut,
         AllOut,
         SelectUp,
@@ -122,6 +123,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", Take, playout),
         KeyBinding::new("space", Take, playout),
         KeyBinding::new("shift-enter", TakeOut, playout),
+        // Also while a field is being typed in: what Update is for.
+        KeyBinding::new("secondary-u", UpdateLive, Some("Studio && Playout")),
         KeyBinding::new("secondary-backspace", AllOut, playout),
         KeyBinding::new("up", SelectUp, playout),
         KeyBinding::new("down", SelectDown, playout),
@@ -267,6 +270,8 @@ pub struct Studio {
     /// The field whose last typed value was refused.
     pub(super) invalid: Option<Field>,
     pub(super) settings_open: bool,
+    /// The window's title as last set: the project's name and the app's.
+    pub(super) window_title: String,
     /// The samples chooser, while it is open.
     pub(super) samples: Option<Samples>,
     /// The chooser is closing: its previews go on the next tick.
@@ -366,6 +371,7 @@ impl Studio {
             editing: None,
             invalid: None,
             settings_open: false,
+            window_title: String::new(),
             samples: None,
             samples_closing: false,
             notice: None,
@@ -512,7 +518,8 @@ impl Studio {
     fn draw_preview(&mut self, window: &mut Window) {
         let image = self.item.filter(|i| *i < self.project.rundown.len()).map(|ix| {
             let base = if self.settings.preview_over_program { self.playout.clone() } else { Playout::default() };
-            let scene = base.after_take(&self.project, ix, &self.feeds, self.now(), Self::local_time());
+            // With what is being typed in the cued item's fields.
+            let scene = base.after_take(&self.design_project(), ix, &self.feeds, self.now(), Self::local_time());
             to_render_image(&self.renderer.render(&scene, self.project.width, self.project.height))
         });
         if let Some(old) = std::mem::replace(&mut self.preview_image, image) {

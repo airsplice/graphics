@@ -72,7 +72,7 @@ fn knob(window: &mut Window, p: gpui::Point<Pixels>, color: Hsla) {
 impl Studio {
     /// A color property: the swatch that opens the picker, and its hex.
     pub(super) fn color_row(&mut self, label: &str, hue: Hue, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
-        let hex = self.field(Field::Color(hue), "#RRGGBB", window, cx);
+        let hex = self.field(Field::Color(hue), "#RRGGBBAA", window, cx);
         let shown = self.hsv(hue).map(Hsv::color);
         let me = cx.entity();
         let id = format!("color-{hue:?}");

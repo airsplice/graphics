@@ -939,3 +939,192 @@ fn take_plays_what_preview_shows_and_cues_the_next_item(cx: &mut gpui::TestAppCo
 fn s_id(view: &gpui::Entity<Studio>, cx: &mut VisualTestContext, ix: usize) -> u32 {
     view.read_with(cx, |s, _| s.project.rundown[ix].id)
 }
+
+#[gpui::test]
+fn what_is_typed_in_a_field_shows_on_preview_and_take_puts_it_on_air(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = studio(cx, no_outputs);
+    view.update(cx, |s, cx| s.new_template(crate::graphic::presets::Preset::LowerThird, cx));
+    cx.simulate_keystrokes("secondary-2");
+    view.update(cx, |s, cx| {
+        let id = s.project.templates[0].id.clone();
+        s.add_item(&id, cx);
+        s.add_item(&id, cx);
+        s.select_item(Some(0), cx);
+    });
+    // Typed, not set with Enter or by leaving the field.
+    type_into(cx, "field-ItemField(0)", "Ada Lovelace");
+    let preview = view.read_with(cx, |s, _| s.playout.after_take(&s.design_project(), 0, &s.feeds, 10.0, 0.0));
+    let shows = |scene: &crate::render::Scene, what: &str| scene.layers.iter().any(|d| matches!(&d.content, crate::render::Content::Text { text, .. } if text == what));
+    assert!(shows(&preview, "Ada Lovelace"), "Preview shows it as it is typed");
+    assert!(view.read_with(cx, |s, _| s.preview_stale), "and is drawn again");
+    click(cx, "take");
+    let (fields, on_air, cued) = view.read_with(cx, |s, _| (s.project.rundown.iter().map(|i| i.fields.get("Name").cloned()).collect::<Vec<_>>(), s.playout.on_air(), s.item));
+    assert_eq!(fields[0].as_deref(), Some("Ada Lovelace"), "Take keeps it");
+    assert_ne!(fields[1].as_deref(), Some("Ada Lovelace"), "and not in the item cued next");
+    assert_eq!((on_air.len(), cued), (1, Some(1)));
+    let program = view.read_with(cx, |s, _| s.playout.scene(&s.project, &s.feeds, 10.0, 0.0));
+    assert!(shows(&program, "Ada Lovelace"), "Program has what Preview showed");
+    // The field shows the item now cued, and leaving it changes nothing.
+    cx.run_until_parked();
+    click(cx, "item 2");
+    let fields = view.read_with(cx, |s, _| s.project.rundown.iter().map(|i| i.fields.get("Name").cloned()).collect::<Vec<_>>());
+    assert_ne!(fields[1].as_deref(), Some("Ada Lovelace"), "the typed text stays with its own item");
+}
+
+#[gpui::test]
+fn the_title_bar_and_window_name_the_app_and_the_project(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = studio(cx, no_outputs);
+    cx.run_until_parked();
+    let name = cx.debug_bounds("project-name").expect("the project's name in the title bar");
+    let bar = cx.debug_bounds("title-bar-name").expect("the app's name in the title bar");
+    assert!(bar.origin.x < name.origin.x && (bar.center().y - name.center().y).abs() < gpui::px(2.), "the app's name, then the project's, on one line");
+    assert_eq!(view.read_with(cx, |s, _| s.window_title.clone()), "Untitled - Airsplice Graphics");
+}
+
+#[gpui::test]
+fn a_live_items_edits_wait_for_update_which_changes_it_in_place(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = studio(cx, no_outputs);
+    view.update(cx, |s, cx| s.new_template(crate::graphic::presets::Preset::LowerThird, cx));
+    cx.simulate_keystrokes("secondary-2");
+    view.update(cx, |s, cx| {
+        let id = s.project.templates[0].id.clone();
+        s.add_item(&id, cx);
+        s.settings.auto_advance = false;
+    });
+    let shows = |view: &gpui::Entity<Studio>, cx: &mut VisualTestContext, what: &str| {
+        view.read_with(cx, |s, _| s.playout.scene(&s.project, &s.feeds, 10.0, 0.0).layers.iter().any(|d| matches!(&d.content, crate::render::Content::Text { text, .. } if text == what)))
+    };
+    type_into(cx, "field-ItemField(0)", "Ada");
+    click(cx, "take");
+    assert!(shows(&view, cx, "Ada"));
+    // (GPUI keeps a selector's bounds once drawn, so what drives the tag
+    // is checked when it should be gone.)
+    assert!(!view.read_with(cx, |s, _| s.can_update(0)), "nothing to update");
+    // Typed into while on air: Preview has it, program does not.
+    type_into(cx, "field-ItemField(0)", "Grace");
+    cx.run_until_parked();
+    assert!(shows(&view, cx, "Ada") && !shows(&view, cx, "Grace"), "program keeps what was taken");
+    let preview = view.read_with(cx, |s, _| s.playout.after_take(&s.design_project(), 0, &s.feeds, 10.0, 0.0));
+    assert!(preview.layers.iter().any(|d| matches!(&d.content, crate::render::Content::Text { text, .. } if text == "Grace")), "Preview shows it updated");
+    assert!(cx.debug_bounds("item 1 changed").is_some(), "the row says it has changed");
+    let (button, field, take) = (cx.debug_bounds("update").expect("Update Live"), cx.debug_bounds("field-ItemField(0)").unwrap(), cx.debug_bounds("take").unwrap());
+    assert!(button.origin.y > field.origin.y && button.right() <= field.right() + gpui::px(1.) && button.origin.x > take.right(), "under the fields, not with Take");
+    let taken = view.read_with(cx, |s, _| s.playout.phase(&s.project, s.project.rundown[0].id, 10.0));
+    // Cmd-U while still typing.
+    cx.simulate_keystrokes(&secondary("u"));
+    cx.run_until_parked();
+    assert!(shows(&view, cx, "Grace"), "Update puts it on air");
+    assert_eq!(view.read_with(cx, |s, _| s.playout.phase(&s.project, s.project.rundown[0].id, 10.0)), taken, "in place, not played in again");
+    assert!(!view.read_with(cx, |s, _| s.can_update(0)), "nothing left to update");
+    assert_eq!(view.read_with(cx, |s, _| s.project.rundown[0].fields["Name"].clone()), "Grace", "and the item keeps it");
+}
+
+
+#[gpui::test]
+fn out_after_steps_between_stays_on_and_seconds_and_zero_means_stays_on(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = studio(cx, no_outputs);
+    view.update(cx, |s, cx| s.new_template(crate::graphic::presets::Preset::LowerThird, cx));
+    cx.simulate_keystrokes("secondary-2");
+    view.update(cx, |s, cx| {
+        let id = s.project.templates[0].id.clone();
+        s.add_item(&id, cx);
+    });
+    let hold = |view: &gpui::Entity<Studio>, cx: &mut VisualTestContext| view.read_with(cx, |s, _| (s.project.rundown[0].hold, s.field_text(Field::ItemHold)));
+    click(cx, "field-ItemHold");
+    cx.simulate_keystrokes("down");
+    assert_eq!(hold(&view, cx), (None, String::new()), "down from Stays on stays there, never -1");
+    cx.simulate_keystrokes("up");
+    assert_eq!(hold(&view, cx), (Some(1.0), "1".into()), "up from Stays on is 1 second");
+    cx.simulate_keystrokes("up");
+    cx.simulate_keystrokes("down");
+    cx.simulate_keystrokes("down");
+    assert_eq!(hold(&view, cx), (None, String::new()), "down from 1 is Stays on");
+    type_into(cx, "field-ItemHold", "8");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(hold(&view, cx), (Some(8.0), "8".into()));
+    type_into(cx, "field-ItemHold", "0");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(hold(&view, cx), (None, String::new()), "0 is Stays on");
+    // Steppers elsewhere stop at their range too: the layer stays at 1.
+    click(cx, "field-ItemLayer");
+    cx.simulate_keystrokes("down");
+    assert_eq!(view.read_with(cx, |s, _| (s.project.rundown[0].layer, s.field_text(Field::ItemLayer), s.invalid)), (1, "1".into(), None));
+}
+
+
+#[gpui::test]
+fn a_name_layer_or_out_time_typed_is_kept_when_another_item_is_cued_or_taken(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = studio(cx, no_outputs);
+    view.update(cx, |s, cx| s.new_template(crate::graphic::presets::Preset::LowerThird, cx));
+    cx.simulate_keystrokes("secondary-2");
+    view.update(cx, |s, cx| {
+        let id = s.project.templates[0].id.clone();
+        s.add_item(&id, cx);
+        s.add_item(&id, cx);
+        s.select_item(Some(0), cx);
+    });
+    let names = |view: &gpui::Entity<Studio>, cx: &mut VisualTestContext| view.read_with(cx, |s, _| s.project.rundown.iter().map(|i| i.name.clone()).collect::<Vec<_>>());
+    let before = names(&view, cx);
+    // Typed, then another row clicked: no Enter, and rows take no focus.
+    type_into(cx, "field-ItemName", "Guest");
+    click(cx, "item 2");
+    assert_eq!(names(&view, cx), vec!["Guest".to_string(), before[1].clone()], "kept for its own item only");
+    // Typed, then Take.
+    type_into(cx, "field-ItemName", "Host");
+    type_into(cx, "field-ItemLayer", "3");
+    click(cx, "take");
+    let (names, layer) = view.read_with(cx, |s, _| (s.project.rundown.iter().map(|i| i.name.clone()).collect::<Vec<_>>(), s.project.rundown[1].layer));
+    assert_eq!((names, layer), (vec!["Guest".to_string(), "Host".to_string()], 3));
+    assert_eq!(view.read_with(cx, |s, _| s.playout.on_air()), vec![(3, s_id(&view, cx, 1))], "taken on the layer typed");
+}
+
+#[gpui::test]
+fn preview_and_program_sit_side_by_side_or_top_and_bottom_as_set(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = studio(cx, no_outputs);
+    view.update(cx, |s, cx| s.new_template(crate::graphic::presets::Preset::LowerThird, cx));
+    cx.simulate_keystrokes("secondary-2");
+    let arranged = |cx: &mut VisualTestContext| {
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        let (p, q) = (cx.debug_bounds("preview").unwrap(), cx.debug_bounds("program").unwrap());
+        assert!(p.size.width > gpui::px(100.) && q.size.width > gpui::px(100.));
+        if p.origin.y == q.origin.y && p.right() <= q.origin.x {
+            "side by side"
+        } else if p.origin.x == q.origin.x && p.bottom() <= q.origin.y {
+            "top and bottom"
+        } else {
+            panic!("neither: {p:?} {q:?}")
+        }
+    };
+    for (button, want) in [("monitors-TopAndBottom", "top and bottom"), ("monitors-SideBySide", "side by side"), ("monitors-TopAndBottom", "top and bottom")] {
+        view.update(cx, |s, cx| {
+            s.settings_open = true;
+            cx.notify();
+        });
+        click(cx, button);
+        view.update(cx, |s, cx| {
+            s.settings_open = false;
+            cx.notify();
+        });
+        assert_eq!(arranged(cx), want, "{button}");
+    }
+    assert_eq!(view.read_with(cx, |s, _| s.settings.monitors), Monitors::TopAndBottom, "kept in the settings");
+}
+
+
+#[gpui::test]
+fn side_by_side_monitors_sit_near_the_top(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = studio(cx, no_outputs);
+    view.update(cx, |s, cx| {
+        s.new_template(crate::graphic::presets::Preset::LowerThird, cx);
+        s.settings.monitors = Monitors::SideBySide;
+    });
+    cx.simulate_keystrokes("secondary-2");
+    cx.simulate_resize(gpui::size(gpui::px(1440.), gpui::px(1000.)));
+    view.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    let (bar, preview, controls) = (cx.debug_bounds("title-bar-name").unwrap(), cx.debug_bounds("preview").unwrap(), cx.debug_bounds("playout-controls").unwrap());
+    // The title bar is 38 high: preview starts under it, near the top.
+    assert!(preview.origin.y - bar.origin.y < gpui::px(90.), "near the top: {preview:?}");
+    assert!(controls.origin.y > preview.bottom() && controls.origin.y - preview.bottom() < gpui::px(40.), "the controls just under them");
+}

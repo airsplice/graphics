@@ -18,6 +18,7 @@
 //! | [`Command::OutLayer`] n | `/out/<n>`, or `/out` with n | | |
 //! | [`Command::OutAll`] | `/out` | STOP, GO OFF (without a cue), ALL OFF, RESET | Note On 0; CC 120 or 123 |
 //! | [`Command::Set`] | `/set/<n>/<field>` with the value | | |
+//! | [`Command::Update`] | `/update/<n>`, or `/update` for the cued entry | | |
 //!
 //! The details are in [`osc`], [`msc`] and [`midi`]. Anything else, or
 //! anything malformed, is ignored.
@@ -49,8 +50,12 @@ pub enum Command {
     OutLayer(u32),
     /// Take everything out.
     OutAll,
-    /// Set field `field` of entry n to `value` (if it is on air, it updates live).
+    /// Set field `field` of entry n to `value`. On air, it shows once
+    /// updated.
     Set { entry: usize, field: String, value: String },
+    /// Put entry n's field values (or the cued entry's) into its graphic
+    /// on air, in place.
+    Update(Option<usize>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -520,7 +525,7 @@ mod tests {
             .unwrap();
         let found = loop {
             match next(&rx) {
-                Event::MidiInputs(names) if names.iter().any(|n| n.contains("AirSplice Graphics test desk")) => break true,
+                Event::MidiInputs(names) if names.iter().any(|n| n.contains("Airsplice Graphics test desk")) => break true,
                 Event::MidiInputs(_) => {}
                 e => break { eprintln!("{e:?}"); false },
             }
@@ -545,7 +550,7 @@ mod tests {
             return;
         }
         let client = coremidi::Client::new("airsplice-graphics-test").unwrap();
-        let desk = client.virtual_source("AirSplice Graphics test desk").unwrap();
+        let desk = client.virtual_source("Airsplice Graphics test desk").unwrap();
         // Inputs are looked for every second.
         std::thread::sleep(Duration::from_millis(2500));
         let send = |m: &[u8]| desk.received(&coremidi::PacketBuffer::new(0, m)).unwrap();

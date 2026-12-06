@@ -7,6 +7,7 @@ impl Studio {
     /// Select an item: it is cued, what preview shows and Take puts on air.
     pub(in crate::ui) fn select_item(&mut self, ix: Option<usize>, cx: &mut Context<Self>) {
         self.commit_editing(cx);
+        self.keep_typed(cx);
         self.item = ix.filter(|i| *i < self.project.rundown.len());
         self.design_stale = true;
         self.preview_stale = true;
@@ -17,6 +18,7 @@ impl Studio {
     /// the end), and select it.
     pub(in crate::ui) fn add_item(&mut self, id: &str, cx: &mut Context<Self>) {
         self.commit_editing(cx);
+        self.keep_typed(cx);
         let Some(t) = self.project.template(id) else { return };
         let mut item = self.project.item_for(t);
         // Under the selected item's layer, as a rundown usually runs.
@@ -43,6 +45,7 @@ impl Studio {
     pub(in crate::ui) fn delete_item(&mut self, cx: &mut Context<Self>) {
         let Some(ix) = self.item.filter(|i| *i < self.project.rundown.len()) else { return };
         self.editing = None;
+        self.preview = None;
         self.project.rundown.remove(ix);
         let now = self.now();
         self.playout.tick(&self.project, now);
@@ -59,6 +62,7 @@ impl Studio {
     /// cued (none after the last, so nothing is taken twice by mistake).
     pub(in crate::ui) fn take_item(&mut self, ix: usize, cx: &mut Context<Self>) {
         self.commit_editing(cx);
+        self.keep_typed(cx);
         if ix >= self.project.rundown.len() {
             return;
         }
@@ -71,6 +75,33 @@ impl Studio {
         self.program_stale = true;
         self.preview_stale = true;
         cx.notify();
+    }
+
+    /// Update: the cued item's changed fields into its graphic on air.
+    pub(in crate::ui) fn update_live(&mut self, _: &UpdateLive, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(ix) = self.item else { return };
+        self.update_item(ix, cx);
+    }
+
+    /// Put item `ix`'s field values, what is typed in them included, into
+    /// its graphic on air, in place: it does not play in again.
+    pub(in crate::ui) fn update_item(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.commit_editing(cx);
+        self.keep_typed(cx);
+        if self.playout.update(&self.project, ix) {
+            self.program_stale = true;
+            self.preview_stale = true;
+        }
+        cx.notify();
+    }
+
+    /// Whether Update would change item `ix` on air: it is on air with
+    /// other values, or something is typed in its fields.
+    pub(in crate::ui) fn can_update(&self, ix: usize) -> bool {
+        let Some(item) = self.project.rundown.get(ix) else { return false };
+        let live = self.playout.on_air().iter().any(|(_, id)| *id == item.id);
+        let typing = self.item == Some(ix) && matches!(&self.preview, Some((f @ Field::ItemField(_), t)) if *t != self.field_text(*f));
+        live && (typing || self.playout.outdated(&self.project, item.id))
     }
 
     /// Out: what was taken last, of what is on air.
@@ -92,6 +123,12 @@ impl Studio {
 
     pub(in crate::ui) fn toggle_auto_advance(&mut self, cx: &mut Context<Self>) {
         self.settings.auto_advance = !self.settings.auto_advance;
+        self.doc.keep_settings(&self.settings);
+        cx.notify();
+    }
+
+    pub(in crate::ui) fn set_monitors(&mut self, monitors: Monitors, cx: &mut Context<Self>) {
+        self.settings.monitors = monitors;
         self.doc.keep_settings(&self.settings);
         cx.notify();
     }

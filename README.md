@@ -120,16 +120,20 @@ what it held.
 
 **Playout** (Cmd-2). The rundown lists items, each a template filled in.
 The selected item is cued (a green light; red is on air, amber going
-out): fill in its fields there. Preview shows what program will be once
-Take puts it on air: everything on air stays, except what is going out,
-and the item takes the place of whatever is on its layer. With Over
-program off, preview shows the cued item alone. Program, beside it, shows
-what is on air. Then:
+out): fill in its fields there. Preview shows them as they are typed,
+and Take puts on air what Preview shows, typed values included. Preview
+shows what program will be once Take puts it on air: everything on air
+stays, except what is going out, and the item takes the place of
+whatever is on its layer. With Over program off, preview shows the cued
+item alone. Program, beside it, shows what is on air. Settings, under
+Monitors, puts them side by side or top and bottom; Automatic picks
+whichever shows them larger. Then:
 
 | Key | Does |
 |---|---|
 | Enter, Space, or Take | takes the cued item to air, and cues the next one |
 | Down, or Skip | cues the next item without taking it |
+| Cmd-U, or Update Live (under the item's fields) | puts the cued item's changed fields into its graphic on air |
 | Shift-Enter, or Out | takes out what was taken last |
 | Out beside a layer, or Take out from an item's menu | takes out that layer, or that item |
 | Cmd-Backspace, or All out | takes everything out |
@@ -141,9 +145,15 @@ twice by mistake.
 
 Each item goes on a playout layer (1 at the bottom). Taking an item
 replaces what is on its layer, so a new lower third takes over from the
-last one while a clock and a ticker on other layers stay. An item can go
-out by itself a set number of seconds after it is in. Fields changed while
-an item is on air show at once.
+last one while a clock and a ticker on other layers stay. An item set to
+Clear all on take (On take, in its fields) takes everything else out
+instead, as a full-screen does. An item can go out by itself a set number
+of seconds after it is in (Out after; empty or 0, it stays on).
+
+A graphic on air keeps the values it was taken with. Editing a live
+item's fields shows in Preview and marks its row Changed; Update Live puts
+the new values on air in place, without playing it in again. Values from a
+data feed change on air as the feed does.
 
 **Data** (Cmd-3). A feed is a CSV, JSON, XLSX or ODS file, watched: when
 it changes, every graphic reading it changes too. A file being written is
@@ -190,6 +200,7 @@ the rundown, from 1.
 | Out on layer n | `/airsplice/graphics/out/<n>` or `/out n` | | |
 | All out | `/airsplice/graphics/out` | STOP or GO OFF with no cue, ALL OFF, RESET | note 0, or controller 120 or 123 |
 | Set a field | `/airsplice/graphics/set/<n>/<field>` with the value | | |
+| Update entry n on air | `/airsplice/graphics/update/<n>`, or `/update` for the cued entry | | |
 
 Control surfaces send 1 when a button is pressed and 0 when it is
 released; the 0 is ignored. MIDI Show Control answers its device ID (0 to
@@ -202,7 +213,7 @@ MSC.
 The project being worked on is kept between launches, in the
 configuration folder (`~/Library/Application Support/airsplice-graphics`
 on macOS), with this computer's settings. **Save** writes an `.airsplice`
-file, the YAML format the AirSplice tools share, with the project under
+file, the YAML format the Airsplice tools share, with the project under
 `graphics`; one file can hold a playlist, a lighting show and graphics,
 and saving one keeps the others. See [docs/file-format.md](docs/file-format.md).
 

@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use crate::render::{Picture, Renderer, Scene};
 
 /// The name outputs are shared as, without a project name of its own.
-pub const NAME: &str = "AirSplice Graphics";
+pub const NAME: &str = "Airsplice Graphics";
 
 /// How often the last picture is sent again while nothing changes.
 const RESEND: Duration = Duration::from_secs(1);
@@ -243,23 +243,7 @@ fn run(rx: Receiver<Job>, shared: Arc<Mutex<Shared>>, opener: Opener) {
         };
         match job {
             Job::Settings(settings) => {
-                let want = sources_of(&settings);
-                sources.retain(|k, (name, _)| want.get(k) == Some(name));
-                let mut problems = BTreeMap::new();
-                for (key, name) in want {
-                    if sources.contains_key(&key) {
-                        continue;
-                    }
-                    match opener(key.0, &name) {
-                        Ok(sink) => {
-                            sources.insert(key, (name, start_source(key.1, sink)));
-                        }
-                        Err(e) => {
-                            problems.insert(key.0, e.to_string());
-                        }
-                    }
-                }
-                shared.lock().unwrap().problems = problems;
+                configure(&settings, &mut sources, &shared, opener);
                 if let Some((p, alpha, fps)) = &last {
                     send(&sources, p, *alpha, *fps);
                 }
@@ -271,7 +255,9 @@ fn run(rx: Receiver<Job>, shared: Arc<Mutex<Shared>>, opener: Opener) {
                         Job::Draw { scene: s, width: w, height: h, fps: f } => {
                             (scene, width, height, fps) = (s, w, h, f);
                         }
-                        Job::Settings(_) => {}
+                        // Settings are never skipped: they apply before
+                        // the newest picture is sent.
+                        Job::Settings(settings) => configure(&settings, &mut sources, &shared, opener),
                     }
                 }
                 let started = Instant::now();
@@ -287,6 +273,28 @@ fn run(rx: Receiver<Job>, shared: Arc<Mutex<Shared>>, opener: Opener) {
             }
         }
     }
+}
+
+/// Open the outputs `settings` asks for and close the others; why any
+/// would not open is kept for the settings to show.
+fn configure(settings: &Settings, sources: &mut BTreeMap<(Kind, Signal), (String, Source)>, shared: &Mutex<Shared>, opener: Opener) {
+    let want = sources_of(settings);
+    sources.retain(|k, (name, _)| want.get(k) == Some(name));
+    let mut problems = BTreeMap::new();
+    for (key, name) in want {
+        if sources.contains_key(&key) {
+            continue;
+        }
+        match opener(key.0, &name) {
+            Ok(sink) => {
+                sources.insert(key, (name, start_source(key.1, sink)));
+            }
+            Err(e) => {
+                problems.insert(key.0, e.to_string());
+            }
+        }
+    }
+    shared.lock().unwrap().problems = problems;
 }
 
 fn sources_of(settings: &Settings) -> BTreeMap<(Kind, Signal), String> {
@@ -336,6 +344,33 @@ mod tests {
 
     fn recorder(_: Kind, name: &str) -> anyhow::Result<Box<dyn Sink>> {
         Ok(Box::new(Recorder(name.to_string())))
+    }
+
+    static OPENED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    struct Null;
+
+    impl Sink for Null {
+        fn picture(&mut self, _: &Picture, _: bool, _: f64) {}
+    }
+
+    fn opening(_: Kind, name: &str) -> anyhow::Result<Box<dyn Sink>> {
+        OPENED.lock().unwrap().push(name.to_string());
+        Ok(Box::new(Null))
+    }
+
+    #[test]
+    fn settings_queued_behind_pictures_are_applied_not_skipped() {
+        // Waiting before the thread runs: a picture, new settings, a newer
+        // picture. The older picture is skipped; the settings are not.
+        let (tx, rx) = mpsc::sync_channel(4);
+        let draw = || Job::Draw { scene: Scene::default(), width: 8, height: 8, fps: 30.0 };
+        tx.send(draw()).unwrap();
+        tx.send(Job::Settings(Settings { on: vec![Kind::Omt], split: false, name: "Queued".into() })).unwrap();
+        tx.send(draw()).unwrap();
+        drop(tx);
+        run(rx, Arc::new(Mutex::new(Shared::default())), opening);
+        assert_eq!(*OPENED.lock().unwrap(), ["Queued"]);
     }
 
     #[test]

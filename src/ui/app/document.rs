@@ -70,6 +70,19 @@ pub struct Settings {
     /// Preview shows program with the cued item taken; off, the cued item
     /// alone.
     pub preview_over_program: bool,
+    /// How playout arranges preview and program.
+    pub monitors: Monitors,
+}
+
+/// How playout arranges its preview and program monitors.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Monitors {
+    /// Whichever shows them larger in the room there is.
+    #[default]
+    Automatic,
+    SideBySide,
+    TopAndBottom,
 }
 
 /// A panel whose width can be dragged.
@@ -155,6 +168,7 @@ impl Default for Settings {
             panes: Panes::default(),
             auto_advance: true,
             preview_over_program: true,
+            monitors: Monitors::Automatic,
         }
     }
 }

@@ -6,6 +6,7 @@
 use gpui_component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_component::switch::Switch;
 
+use crate::graphic::OnTake;
 use crate::playout::Phase;
 
 use super::design::Dragged;
@@ -31,6 +32,7 @@ impl Studio {
             .map(|(i, item)| {
                 let on = self.item == Some(i);
                 let phase = self.playout.phase(&self.project, item.id, now);
+                let changed = self.can_update(i);
                 let cued = on;
                 let template = self.project.template(&item.template).map_or("Template missing".to_string(), |t| t.name.clone());
                 let (state_color, state_tip) = match phase {
@@ -48,7 +50,10 @@ impl Studio {
                         .flex()
                         .flex_col()
                         .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_sm().text_color(if on { Theme::text() } else { Theme::text_muted() }).child(item.name.clone()))
-                        .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_xs().text_color(Theme::text_placeholder()).child(format!("{template} · layer {}", item.layer)))
+                        .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_xs().text_color(Theme::text_placeholder()).child(match item.on_take {
+                            OnTake::Replace => format!("{template} · layer {}", item.layer),
+                            OnTake::Clear => format!("{template} · layer {} · clears all", item.layer),
+                        }))
                         .into_any_element(),
                 };
                 div()
@@ -76,6 +81,8 @@ impl Studio {
                     .child(div().w(px(20.)).flex_none().text_xs().text_color(Theme::text_placeholder()).child((i + 1).to_string()))
                     .child(div().size(px(8.)).flex_none().rounded_full().when_some(state_color, |el, c| el.bg(c)).when(state_color.is_none(), |el| el.border_1().border_color(Theme::border())).id(("item-state", i)).when(!state_tip.is_empty(), |el| el.tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(state_tip).build(window, cx))))
                     .child(name)
+                    // On air with changes not yet updated.
+                    .when(changed, |el| el.child(div().debug_selector(move || format!("item {} changed", i + 1)).flex_none().text_xs().text_color(Theme::warning()).child("Changed")))
                     .context_menu(move |menu: PopupMenu, _, _| {
                         let item = |label: &'static str, icon: Option<Icon>, f: fn(&mut Studio, usize, &mut Window, &mut Context<Studio>)| {
                             let m = me.clone();
@@ -149,7 +156,12 @@ impl Studio {
         // that makes them larger.
         let beside = ((room_w - 16.0) / 2.0 / cw).min((room_h - 24.0) / ch);
         let stacked = (room_w / cw).min(((room_h - 24.0) / 2.0 - 24.0) / ch);
-        let (k, side_by_side) = if beside >= stacked { (beside, true) } else { (stacked, false) };
+        let (k, side_by_side) = match self.settings.monitors {
+            Monitors::SideBySide => (beside, true),
+            Monitors::TopAndBottom => (stacked, false),
+            Monitors::Automatic if beside >= stacked => (beside, true),
+            Monitors::Automatic => (stacked, false),
+        };
         let k = k.max(0.02);
         let on_air = self.playout.on_air();
         let layers = on_air
@@ -218,13 +230,21 @@ impl Studio {
             .flex()
             .flex_col()
             .items_center()
-            .justify_center()
+            // Side by side they sit near the top, the controls under them;
+            // one above the other, they fill the height, centred.
+            .when(side_by_side, |el| el.justify_start().pt(px(24.)))
+            .when(!side_by_side, |el| el.justify_center())
             .gap(px(14.))
             .bg(Theme::editor_bg())
             .child(div().flex().when(!side_by_side, |el| el.flex_col()).gap(px(16.)).child(preview).child(program))
             .child(
                 div()
+                    .id("playout-controls")
+                    .debug_selector(|| "playout-controls".into())
+                    .max_w_full()
                     .flex()
+                    .flex_wrap()
+                    .justify_center()
                     .gap(px(8.))
                     .child(Button::new("take").label("Take").icon(glyph(Icon::Play)).primary().disabled(!can_take).tooltip("Take the cued item (Enter or Space)").debug_selector(|| "take".into()).on_click(cx.listener(|this, _, window, cx| this.take(&Take, window, cx))))
                     .child(Button::new("take-out").label("Out").icon(glyph(Icon::Stop)).disabled(!live).tooltip("Take out what was taken last (Shift-Enter)").debug_selector(|| "take-out".into()).on_click(cx.listener(|this, _, window, cx| this.take_out(&TakeOut, window, cx))))
@@ -244,12 +264,23 @@ impl Studio {
             body.push(row("Name", self.field(Field::ItemName, "", window, cx)).into_any_element());
             body.push(row("Layer", self.field(Field::ItemLayer, "", window, cx)).into_any_element());
             body.push(row("Out after", self.field(Field::ItemHold, "Stays on", window, cx)).into_any_element());
+            body.push(row("On take", self.dropdown(Pick::OnTake, "", window, cx)).into_any_element());
             body.push(section("Fields", Vec::new()).into_any_element());
             if fields.is_empty() {
                 body.push(div().text_sm().text_color(Theme::text_placeholder()).child("None").into_any_element());
             }
             for (i, f) in fields.iter().enumerate() {
                 body.push(row(&f.name, self.field(Field::ItemField(i), "", window, cx)).into_any_element());
+            }
+            if !fields.is_empty() {
+                let can_update = self.item.is_some_and(|i| self.can_update(i));
+                body.push(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .child(Button::new("update").label("Update Live").small().when(can_update, |b| b.primary()).disabled(!can_update).tooltip("Put the changed fields on air, in place (Cmd-U)").debug_selector(|| "update".into()).on_click(cx.listener(|this, _, window, cx| this.update_live(&UpdateLive, window, cx))))
+                        .into_any_element(),
+                );
             }
         }
         let w = self.pane(Pane::Item);

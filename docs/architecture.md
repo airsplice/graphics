@@ -98,7 +98,7 @@ handler. Single-key shortcuts work only while the window itself has the
 focus, not while an input, a dropdown or a menu has it.
 `ui/screen.rs` is a full-screen window on another display.
 
-Icons are drawn in the AirSplice apps' one style, in `icons.rs`: those
+Icons are drawn in the Airsplice apps' one style, in `icons.rs`: those
 airsplice-player, airsplice-lighting and airsplice-display have, as they
 draw them; the rest in the same hand. gpui-component's controls ask for
 their icons by path (`icons/chevron-down.svg`), and get the same style

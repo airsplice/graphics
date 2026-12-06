@@ -485,7 +485,8 @@ pub enum Fit {
     Stretch,
 }
 
-/// Straight (not premultiplied) RGBA, written as `#RRGGBB` or `#RRGGBBAA`.
+/// Straight (not premultiplied) RGBA, written as `#RRGGBBAA`; `#RRGGBB`
+/// is read as opaque.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Color {
     pub r: u8,
@@ -498,8 +499,9 @@ impl Color {
     pub const WHITE: Color = Color { r: 255, g: 255, b: 255, a: 255 };
     pub const BLACK: Color = Color { r: 0, g: 0, b: 0, a: 255 };
 
+    /// Always with its alpha: `#RRGGBBAA`.
     pub fn hex(self) -> String {
-        if self.a == 255 { format!("#{:02X}{:02X}{:02X}", self.r, self.g, self.b) } else { format!("#{:02X}{:02X}{:02X}{:02X}", self.r, self.g, self.b, self.a) }
+        format!("#{:02X}{:02X}{:02X}{:02X}", self.r, self.g, self.b, self.a)
     }
 
     pub fn parse(text: &str) -> Option<Color> {
@@ -665,10 +667,30 @@ pub struct Item {
     /// Seconds after it is fully in that it goes out by itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hold: Option<f64>,
+    /// What taking it does to what is already on air.
+    #[serde(default, skip_serializing_if = "OnTake::is_replace")]
+    pub on_take: OnTake,
 }
 
 fn first_layer() -> u32 {
     1
+}
+
+/// What taking an item does to the graphics already on air.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OnTake {
+    /// The graphic on its layer goes out; other layers stay.
+    #[default]
+    Replace,
+    /// Every other graphic goes out: for a full-screen.
+    Clear,
+}
+
+impl OnTake {
+    fn is_replace(&self) -> bool {
+        *self == OnTake::Replace
+    }
 }
 
 /// A data source fields can read.
@@ -711,6 +733,7 @@ impl Project {
             fields: template.fields.iter().map(|f| (f.name.clone(), f.default.clone())).collect(),
             layer: 1,
             hold: None,
+            on_take: OnTake::Replace,
         }
     }
 }
@@ -736,7 +759,8 @@ mod tests {
         assert_eq!(Color::parse("00000080").map(|c| c.a), Some(128));
         assert_eq!(Color::parse("#fff"), None);
         assert_eq!(Color { r: 1, g: 2, b: 3, a: 4 }.hex(), "#01020304");
-        assert_eq!(Color::WHITE.hex(), "#FFFFFF");
+        assert_eq!(Color::WHITE.hex(), "#FFFFFFFF", "alpha always written");
+        assert_eq!(Color::parse("#FFFFFF"), Some(Color::WHITE), "six digits read as opaque");
     }
 
     #[test]
@@ -788,6 +812,20 @@ mod tests {
     }
 
     #[test]
+    fn on_take_is_written_only_when_an_item_clears() {
+        let p = Project::default();
+        let t = Template { id: "t".into(), name: "T".into(), layers: Vec::new(), fields: Vec::new() };
+        let mut item = p.item_for(&t);
+        let json = serde_json::to_string(&item).unwrap();
+        assert!(!json.contains("on_take"), "replacing its layer, as files before it did: {json}");
+        assert_eq!(serde_json::from_str::<Item>(&json).unwrap().on_take, OnTake::Replace);
+        item.on_take = OnTake::Clear;
+        let json = serde_json::to_string(&item).unwrap();
+        assert!(json.contains(r#""on_take":"clear""#), "{json}");
+        assert_eq!(serde_json::from_str::<Item>(&json).unwrap(), item);
+    }
+
+    #[test]
     fn a_project_round_trips_through_json() {
         let mut p = Project::default();
         p.templates.push(Template {
@@ -820,7 +858,7 @@ mod tests {
         let item = p.item_for(&p.templates[0]);
         p.rundown.push(item);
         let text = serde_json::to_string(&p).unwrap();
-        assert!(text.contains(r##""fill":{"gradient":{"from":"#000000","to":"#00000000","angle":0.0}}"##), "{text}");
+        assert!(text.contains(r##""fill":{"gradient":{"from":"#000000FF","to":"#00000000","angle":0.0}}"##), "{text}");
         assert_eq!(serde_json::from_str::<Project>(&text).unwrap(), p);
         assert_eq!((p.templates[0].in_length(), p.templates[0].out_length()), (0.5, 0.3));
         assert_eq!(p.rundown[0].fields["Name"], "Name");
@@ -830,11 +868,11 @@ mod tests {
     fn a_text_color_is_written_as_a_color_and_may_be_a_gradient() {
         let solid = TextStyle::default();
         let text = serde_json::to_string(&solid).unwrap();
-        assert!(text.contains(r##""color":"#FFFFFF""##), "{text}");
+        assert!(text.contains(r##""color":"#FFFFFFFF""##), "{text}");
         assert_eq!(serde_json::from_str::<TextStyle>(&text).unwrap(), solid);
         let gradient = TextStyle { fill: Paint::Gradient { from: Color::WHITE, to: Color::BLACK, angle: 90.0 }, ..TextStyle::default() };
         let text = serde_json::to_string(&gradient).unwrap();
-        assert!(text.contains(r##""color":{"gradient":{"from":"#FFFFFF","to":"#000000","angle":90.0}}"##), "{text}");
+        assert!(text.contains(r##""color":{"gradient":{"from":"#FFFFFFFF","to":"#000000FF","angle":90.0}}"##), "{text}");
         assert_eq!(serde_json::from_str::<TextStyle>(&text).unwrap(), gradient);
         assert_eq!(Paint::Gradient { from: Color::WHITE, to: Color::BLACK, angle: 0.0 }.at(Frame { x: 0.0, y: 0.0, w: 100.0, h: 10.0 }, 50.0, 5.0), Color { r: 128, g: 128, b: 128, a: 255 });
     }

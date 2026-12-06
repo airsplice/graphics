@@ -125,6 +125,8 @@ pub fn command(addr: &str, args: &[OscType]) -> Option<Command> {
         ("cue", Some(n)) => trigger(Command::Cue(entry(n)?)),
         ("cue", None) => Some(Command::Cue(argument(args, usize::MAX as f64)? as usize)),
         ("next", None) => trigger(Command::Next),
+        ("update", Some(n)) => trigger(Command::Update(Some(entry(n)?))),
+        ("update", None) => trigger(Command::Update(None)),
         ("out", Some(n)) => trigger(Command::OutLayer(layer(n)?)),
         ("out", None) => match args {
             [] | [OscType::Bool(true)] => Some(Command::OutAll),
@@ -152,6 +154,14 @@ mod tests {
 
     fn set(entry: usize, field: &str, value: &str) -> Option<Command> {
         Some(Command::Set { entry, field: field.into(), value: value.into() })
+    }
+
+    #[test]
+    fn update_the_cued_entry_or_one_by_number() {
+        assert_eq!(at("/update", vec![]), Some(Command::Update(None)));
+        assert_eq!(at("/update/4", vec![OscType::Float(1.0)]), Some(Command::Update(Some(4))));
+        assert_eq!(at("/update/4", vec![OscType::Float(0.0)]), None, "release");
+        assert_eq!(at("/update/0", vec![]), None);
     }
 
     #[test]

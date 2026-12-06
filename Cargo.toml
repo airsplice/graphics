@@ -5,6 +5,11 @@ edition = "2024"
 description = "Broadcast graphics with a Zed-style UI: templates of text, shapes, images, tickers and clocks, a rundown to play them, with alpha over OMT, Syphon, Spout and a full-screen window"
 license = "Apache-2.0"
 
+[workspace]
+members = [".", "xtask"]
+# xtask is the packaging tool, run with `cargo xtask`.
+default-members = ["."]
+
 [dependencies]
 # UI: Zed's own GPU-accelerated UI framework, as in airsplice-player.
 gpui = "0.2.2"
@@ -32,7 +37,7 @@ resvg = "0.45"
 rayon = "1.10"
 # The time of day, for clocks (the system's time zone).
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
-# Projects are saved in .airsplice files, the documents AirSplice tools
+# Projects are saved in .airsplice files, the documents Airsplice tools
 # share, under a `graphics` section. The crate lives in airsplice-player,
 # checked out beside this repository.
 airsplice-file = { path = "../player/crates/file" }
@@ -48,6 +53,10 @@ notify = "8"
 rosc = "0.11.4"
 socket2 = { version = "0.6.5", features = ["all"] }
 async-channel = "2.5.0"
+
+# The Windows exe's icon and title: see build.rs.
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Compile GPUI's Metal shaders at launch (no separate Metal Toolchain).
@@ -87,5 +96,5 @@ lto = "thin"
 
 [patch.crates-io]
 # xattr (via GPUI) no longer builds on Linux with current libc; this uses
-# airsplice-player's patched copy, as the other AirSplice tools do.
+# airsplice-player's patched copy, as the other Airsplice tools do.
 xattr = { path = "../player/vendor/xattr" }
