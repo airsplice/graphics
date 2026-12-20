@@ -287,6 +287,9 @@ pub struct Studio {
     design_stale: bool,
     /// Playout's scene needs drawing again even if nothing moves.
     program_stale: bool,
+    /// Something moved at the last tick: when it stops, its last frame is
+    /// still to be drawn, however late the tick that finds it stopped.
+    was_moving: bool,
     /// A layer being dragged on the canvas.
     pub(super) drag: Option<canvas::Drag>,
     pub(super) canvas_bounds: crate::ui::widgets::BoundsCell,
@@ -380,6 +383,7 @@ impl Studio {
             design: None,
             design_stale: true,
             program_stale: true,
+            was_moving: false,
             drag: None,
             canvas_bounds: Default::default(),
             screens: Vec::new(),
@@ -448,10 +452,13 @@ impl Studio {
             self.program_stale = true;
             redraw = true;
         }
-        // Playout's picture: drawn while anything moves, or once after a
-        // change.
+        // Playout's picture: drawn while anything moves, once more on the
+        // tick that finds it still (the last frame of an animation is
+        // drawn at its end, not at the last tick before it), and once
+        // after a change.
         let moving = self.playout.is_moving(&self.project, now);
-        if moving || self.program_stale {
+        if moving || self.was_moving || self.program_stale {
+            self.was_moving = moving;
             self.program_stale = false;
             // Preview is program with the next take in it.
             self.preview_stale = true;
