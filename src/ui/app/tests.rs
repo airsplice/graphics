@@ -19,9 +19,8 @@ fn studio(cx: &mut gpui::TestAppContext, opener: Opener) -> (gpui::Entity<Studio
     let put = slot.clone();
     let (_, cx) = cx.add_window_view(move |window, cx| {
         let studio = cx.new(|cx| {
-            let mut s = Studio::new(None, opener, window, cx);
-            s.fake_now = Some(0.0);
-            s
+            // Its clock stands where the test sets it.
+            Studio::new(None, opener, window, cx)
         });
         *put.borrow_mut() = Some(studio.clone());
         gpui_component::Root::new(studio, window, cx)
@@ -47,7 +46,7 @@ fn no_outputs(_: Kind, _: &str) -> anyhow::Result<Box<dyn Sink>> {
 }
 
 fn set_time(view: &gpui::Entity<Studio>, cx: &mut VisualTestContext, t: f64) {
-    view.update(cx, |s, _| s.fake_now = Some(t));
+    view.update(cx, |s, _| s.clock.set(t));
     view.update_in(cx, |s, window, cx| s.tick(window, cx));
 }
 
@@ -277,7 +276,7 @@ static SEEN: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::new());
 struct Recorder(String);
 
 impl Sink for Recorder {
-    fn picture(&mut self, p: &crate::render::Picture, _: bool, _: f64) {
+    fn picture(&mut self, p: &crate::render::Picture, _: bool, _: f64, _: std::time::Instant) {
         let ink = p.bgra.as_chunks::<4>().0.iter().any(|px| px[3] > 0 && (px[0] > 0 || px[1] > 0 || px[2] > 0));
         SEEN.lock().unwrap().push((self.0.clone(), ink));
     }
@@ -1006,7 +1005,7 @@ fn take_plays_what_preview_shows_and_cues_the_next_item(cx: &mut gpui::TestAppCo
         let in_length = view.read_with(cx, |s, _| s.project.template(&s.project.rundown[cued].template).unwrap().in_length());
         let done = *now + in_length;
         let preview = view.read_with(cx, |s, _| s.playout.after_take(&s.project, cued, &s.feeds, done, 0.0));
-        view.update(cx, |s, _| s.fake_now = Some(*now));
+        view.update(cx, |s, _| s.clock.set(*now));
         cx.simulate_keystrokes("enter");
         let program = view.read_with(cx, |s, _| s.playout.scene(&s.project, &s.feeds, done, 0.0));
         assert_eq!(preview, program, "{what}");
@@ -1256,7 +1255,7 @@ fn an_animation_ends_on_its_last_frame_however_late_the_tick(cx: &mut gpui::Test
     let ix = view.read_with(cx, |s, _| s.project.rundown.iter().position(|i| i.template == id).unwrap());
     assert!(length > 0.0, "{id} comes in");
     view.update(cx, |s, cx| {
-        s.fake_now = Some(1.0);
+        s.clock.set(1.0);
         s.take_item(ix, cx);
     });
     // Ticks while it moves, then one long after its end with none between.
@@ -1275,4 +1274,54 @@ fn an_animation_ends_on_its_last_frame_however_late_the_tick(cx: &mut gpui::Test
         std::thread::sleep(Duration::from_millis(10));
         set_time(&view, cx, end);
     }
+}
+
+#[gpui::test]
+fn a_remotes_take_goes_to_air_and_is_drawn_with_the_window_never_ticking(cx: &mut gpui::TestAppContext) {
+    use crate::remote::Command;
+    let (view, cx) = studio(cx, no_outputs);
+    // A shape fading in over a blank template: no text, so no fonts.
+    view.update(cx, |s, cx| {
+        s.new_template(crate::graphic::presets::Preset::Blank, cx);
+        s.add_layer("shape", cx);
+        s.set_motion(Way::In, crate::graphic::Motion::Fade, cx);
+        let id = s.current_template().unwrap().id.clone();
+        s.add_item(&id, cx);
+        s.add_item(&id, cx);
+        s.select_item(Some(0), cx);
+    });
+    let length = view.read_with(cx, |s, _| s.current_template().unwrap().in_length());
+    // What a listener does with a remote's messages, on its own thread:
+    // a value set, the cued entry taken. The window is not told and does
+    // not tick; only the clock moves on, to the animation's end.
+    let (stage, clock) = view.read_with(cx, |s, _| (s.stage.clone(), s.clock.clone()));
+    let end = 5.0 + length + 1.0;
+    std::thread::spawn(move || {
+        clock.set(5.0);
+        stage.command(Command::Set { entry: 1, field: "Name".into(), value: "Ada".into() });
+        stage.command(Command::Next);
+        clock.set(end);
+    })
+    .join()
+    .unwrap();
+    assert!(view.read_with(cx, |s, _| s.playout.is_empty() && s.item == Some(0)), "the window has not looked yet");
+    // The picture as it is once the shape is fully in reaches the engine.
+    let finished = view.read_with(cx, |s, _| {
+        let mut on_air = Playout::default();
+        on_air.take(&s.project, 0, 5.0);
+        crate::render::Renderer::new().render(&on_air.scene(&s.project, &s.feeds, end, 0.0), s.project.width, s.project.height)
+    });
+    assert!(finished.bgra.iter().any(|b| *b != 0), "something is drawn");
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while view.read_with(cx, |s, _| s.engine.latest().is_none_or(|p| p.bgra != finished.bgra)) {
+        assert!(std::time::Instant::now() < deadline, "the take was never drawn");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(view.read_with(cx, |s, _| s.playout.is_empty() && s.program.as_ref().is_none_or(|(p, _)| p.bgra != finished.bgra)), "and the window still has not looked");
+    // At its next tick the window catches up: what is on air, the next
+    // entry cued, and the value the remote set, in the project.
+    set_time(&view, cx, end);
+    let (on_air, cued, name, dirty) = view.read_with(cx, |s, _| (s.playout.on_air(), s.item, s.project.rundown[0].fields.get("Name").cloned(), s.doc.dirty));
+    assert_eq!((on_air.len(), cued, name.as_deref(), dirty), (1, Some(1), Some("Ada"), true));
+    assert!(view.read_with(cx, |s, _| s.program.as_ref().is_some_and(|(p, _)| p.bgra == finished.bgra)), "and its program monitor shows the picture");
 }

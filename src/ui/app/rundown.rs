@@ -9,6 +9,7 @@ impl Studio {
         self.commit_editing(cx);
         self.keep_typed(cx);
         self.item = ix.filter(|i| *i < self.project.rundown.len());
+        self.publish();
         self.design_stale = true;
         self.preview_stale = true;
         cx.notify();
@@ -47,8 +48,6 @@ impl Studio {
         self.editing = None;
         self.preview = None;
         self.project.rundown.remove(ix);
-        let now = self.now();
-        self.playout.tick(&self.project, now);
         self.item = (!self.project.rundown.is_empty()).then(|| ix.min(self.project.rundown.len() - 1));
         self.changed(cx);
     }
@@ -63,16 +62,17 @@ impl Studio {
     pub(in crate::ui) fn take_item(&mut self, ix: usize, cx: &mut Context<Self>) {
         self.commit_editing(cx);
         self.keep_typed(cx);
-        if ix >= self.project.rundown.len() {
-            return;
-        }
+        // With what remotes set a moment ago.
+        self.take_in(cx);
+        let Some(item) = self.project.rundown.get(ix).cloned() else { return };
         let now = self.now();
-        self.playout.take(&self.project, ix, now);
+        self.act(now, |p| p.take_item(&item, now));
         if self.settings.auto_advance {
             self.item = (ix + 1 < self.project.rundown.len()).then_some(ix + 1);
             self.design_stale = true;
+            // The stage has the new cue before a remote takes the next.
+            self.publish();
         }
-        self.program_stale = true;
         self.preview_stale = true;
         cx.notify();
     }
@@ -88,8 +88,12 @@ impl Studio {
     pub(in crate::ui) fn update_item(&mut self, ix: usize, cx: &mut Context<Self>) {
         self.commit_editing(cx);
         self.keep_typed(cx);
-        if self.playout.update(&self.project, ix) {
-            self.program_stale = true;
+        self.take_in(cx);
+        let Some(item) = self.project.rundown.get(ix).cloned() else { return };
+        let now = self.now();
+        let mut changed = false;
+        self.act(now, |p| changed = p.update_item(&item));
+        if changed {
             self.preview_stale = true;
         }
         cx.notify();
@@ -107,8 +111,7 @@ impl Studio {
     /// Out: what was taken last, of what is on air.
     pub(in crate::ui) fn take_out(&mut self, _: &TakeOut, _: &mut Window, cx: &mut Context<Self>) {
         let now = self.now();
-        self.playout.take_out_latest(now);
-        self.program_stale = true;
+        self.act(now, |p| p.take_out_latest(now));
         cx.notify();
     }
 
@@ -116,13 +119,13 @@ impl Studio {
     pub(in crate::ui) fn take_out_item(&mut self, ix: usize, cx: &mut Context<Self>) {
         let Some(id) = self.project.rundown.get(ix).map(|i| i.id) else { return };
         let now = self.now();
-        self.playout.take_out_item(id, now);
-        self.program_stale = true;
+        self.act(now, |p| p.take_out_item(id, now));
         cx.notify();
     }
 
     pub(in crate::ui) fn toggle_auto_advance(&mut self, cx: &mut Context<Self>) {
         self.settings.auto_advance = !self.settings.auto_advance;
+        self.publish();
         self.doc.keep_settings(&self.settings);
         cx.notify();
     }
@@ -142,15 +145,13 @@ impl Studio {
 
     pub(in crate::ui) fn all_out(&mut self, _: &AllOut, _: &mut Window, cx: &mut Context<Self>) {
         let now = self.now();
-        self.playout.take_out_all(now);
-        self.program_stale = true;
+        self.act(now, |p| p.take_out_all(now));
         cx.notify();
     }
 
     pub(in crate::ui) fn take_out_layer(&mut self, layer: u32, cx: &mut Context<Self>) {
         let now = self.now();
-        self.playout.take_out_layer(layer, now);
-        self.program_stale = true;
+        self.act(now, |p| p.take_out_layer(layer, now));
         cx.notify();
     }
 

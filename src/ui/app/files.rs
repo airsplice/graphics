@@ -39,7 +39,8 @@ impl Studio {
 
     /// Put `project` in place, with nothing on air.
     pub(super) fn load_project(&mut self, project: Project, file: Option<PathBuf>) {
-        self.playout = Playout::default();
+        let now = self.now();
+        self.act(now, |p| p.clear());
         self.history = super::history::History::new(&project);
         self.project = project;
         self.doc.file = file;
@@ -51,9 +52,9 @@ impl Studio {
         self.item = None;
         self.editing = None;
         self.reload_feeds();
-        self.doc.keep(&self.project);
+        self.project_stale = true;
+        self.publish();
         self.design_stale = true;
-        self.program_stale = true;
     }
 
     /// Replace the project, asking first unless there is nothing to lose.
@@ -322,15 +323,19 @@ impl Studio {
             }
             Err(e) => self.set_notice(format!("Not saved: {e:#}"), true),
         }
-        self.doc.keep(&self.project);
+        // Kept again, with its file and whether it is saved as they are now.
+        self.project_stale = true;
+        self.publish();
         cx.notify();
     }
 
     /// Read the feeds again, as the project lists them.
     pub(in crate::ui) fn reload_feeds(&mut self) {
-        self.feeds = crate::data::Feeds::new(&self.project.feeds, self.doc.file.as_deref().and_then(Path::parent));
+        self.feeds = crate::data::Live::new(&self.project.feeds, self.doc.file.as_deref().and_then(Path::parent));
+        self.feeds_seen = self.feeds.version();
+        self.stage.set_feeds(self.feeds.reader());
         self.design_stale = true;
-        self.program_stale = true;
+        self.preview_stale = true;
     }
 
     pub(in crate::ui) fn add_feed(&mut self, window: &mut Window, cx: &mut Context<Self>) {

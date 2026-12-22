@@ -13,7 +13,7 @@ impl Studio {
             None if outputs.is_empty() => ("No outputs".to_string(), false),
             None => (format!("{} as {}{}", outputs.join(", "), self.output_name(), if self.settings.split { ", fill and key" } else { "" }), false),
         };
-        let feeds = self.feeds.problems();
+        let feeds = self.feeds.contents().problems();
         div()
             .h(px(24.))
             .flex_none()

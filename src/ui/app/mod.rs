@@ -1,6 +1,14 @@
 //! The window's state and what the user can do to it. `Studio` is the
-//! root: it owns the project, playout, the render thread and outputs, the
-//! data feeds and remote control, and the models below.
+//! root: it owns the project, the stage (what is on air), the render
+//! thread and outputs, the data feeds and remote control, and the models
+//! below.
+//!
+//! What is on air does not wait for the window. Playout is on the stage
+//! (`crate::stage`), moved on and drawn by the render thread at every
+//! frame; the window hands the stage the project when it changes
+//! (`publish`), takes and takes out through it (`act`), and at each tick
+//! takes in what happened there without it (`take_in`): `playout` here is
+//! a copy for the window's own display.
 //!
 //! | Model | Holds |
 //! |---|---|
@@ -28,7 +36,6 @@ mod typing;
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Instant;
 
 use gpui::{App, Context, FocusHandle, KeyBinding, RenderImage, Task, Window, actions};
 
@@ -40,11 +47,13 @@ pub use design::{Arrange, LineUp};
 pub use field::{CanvasText, Drag, Editing, Field, Held, Hue, PaintOf, Typed, Unit, Way};
 pub use forms::{Choice, Pick, Picker, weight_name};
 
-use crate::data::Feeds;
-use crate::graphic::Project;
+use crate::data::Live;
+use crate::graphic::{Item, Project};
 use crate::output::{self, Engine, Opener};
 use crate::playout::Playout;
 use crate::render::{Picture, Renderer};
+use crate::stage::{Desk, Stage};
+use crate::time::Clock;
 
 actions!(
     graphics,
@@ -202,15 +211,36 @@ pub struct Studio {
     /// Changes to the project, to undo and redo.
     pub(super) history: history::History,
     pub(super) settings: Settings,
+    /// What is on air, as the stage last had it: for the window to show.
     pub(super) playout: Playout,
+    /// What is on air: playout, moved on and drawn by the render thread.
+    pub(super) stage: Stage,
+    /// The stage's count of changes to what is on air, as last seen, and
+    /// whether it has changed since the last tick.
+    on_air_seen: u64,
+    on_air_changed: bool,
+    /// The project has changed and is to be kept as the working project.
+    project_stale: bool,
+    /// The project as the stage was last handed it.
+    sent: Option<Arc<Project>>,
+    /// The cued item as the stage last had it from here, or here from it.
+    cue_sent: Option<usize>,
+    /// The cued item with what is being typed in its fields, as the stage
+    /// has it, and what it was made for.
+    typed: Option<Item>,
+    typed_for: Option<(Field, String, Option<usize>)>,
+    /// The last of the remotes' sets put in the project.
+    sets_through: u64,
     pub(super) engine: Engine,
-    pub(super) feeds: Feeds,
+    pub(super) feeds: Live,
+    /// The feeds' contents shown, by their count of changes.
+    feeds_seen: u64,
     /// Draws the designer's canvas and the samples' previews, on the
     /// window's thread.
     renderer: Renderer,
-    epoch: Instant,
-    #[cfg(test)]
-    pub(super) fake_now: Option<f64>,
+    /// The clock everything on air is timed by (in tests, one that stands
+    /// where the test sets it).
+    pub(super) clock: Clock,
     pub(super) focus: FocusHandle,
     pub(super) view: View,
     /// The template shown in the designer, by id.
@@ -285,10 +315,8 @@ pub struct Studio {
     pub(super) design: Option<Arc<RenderImage>>,
     /// The designer's picture needs drawing again.
     design_stale: bool,
-    /// Playout's scene needs drawing again even if nothing moves.
-    program_stale: bool,
-    /// Something moved at the last tick: when it stops, its last frame is
-    /// still to be drawn, however late the tick that finds it stopped.
+    /// Something on air moved at the last tick: preview, which shows
+    /// program with the next take in it, is drawn once more when it stops.
     was_moving: bool,
     /// A layer being dragged on the canvas.
     pub(super) drag: Option<canvas::Drag>,
@@ -311,7 +339,8 @@ pub struct Studio {
     _on_quit: gpui::Subscription,
 }
 
-/// How often the window wakes: about 60 times a second.
+/// How often the window wakes: about 60 times a second. Only the window
+/// is drawn from here; what is on air has the render thread's time.
 const TICK: std::time::Duration = std::time::Duration::from_millis(16);
 
 impl Studio {
@@ -329,8 +358,12 @@ impl Studio {
                 }
             }
         });
-        let feeds = Feeds::new(&project.feeds, doc.file.as_deref().and_then(|f| f.parent()));
-        // What remotes send is carried out as soon as it arrives.
+        let clock = if cfg!(test) { Clock::standing(0.0) } else { Clock::new() };
+        let stage = Stage::new(clock.clone());
+        let feeds = Live::new(&project.feeds, doc.file.as_deref().and_then(|f| f.parent()));
+        stage.set_feeds(feeds.reader());
+        // What remotes ask for is carried out on the stage as it arrives;
+        // only what they say of themselves comes here, for the status bar.
         let (remote_tx, remote_rx) = async_channel::unbounded();
         let remote_events = cx.spawn_in(window, async move |this, cx| {
             while let Ok(event) = remote_rx.recv().await {
@@ -345,12 +378,20 @@ impl Studio {
             doc,
             settings,
             playout: Playout::default(),
-            engine: Engine::start(opener),
+            engine: Engine::start(opener, clock.clone(), stage.clone()),
+            stage,
+            on_air_seen: 0,
+            on_air_changed: false,
+            project_stale: false,
+            sent: None,
+            cue_sent: None,
+            typed: None,
+            typed_for: None,
+            sets_through: 0,
+            feeds_seen: feeds.version(),
             feeds,
             renderer: Renderer::new(),
-            epoch: Instant::now(),
-            #[cfg(test)]
-            fake_now: None,
+            clock,
             focus,
             view: View::Design,
             template: None,
@@ -388,7 +429,6 @@ impl Studio {
             program_key: None,
             design: None,
             design_stale: true,
-            program_stale: true,
             was_moving: false,
             drag: None,
             canvas_bounds: Default::default(),
@@ -400,9 +440,12 @@ impl Studio {
             save_running: None,
             _remote_events: remote_events,
             _ticker: ticker,
-            // A save that has started gets the moment the app allows on
-            // quitting to finish; the working project is kept anyway.
+            // The working project and settings still waiting are written
+            // before the app goes. A save that has started gets the moment
+            // the app allows on quitting to finish.
             _on_quit: cx.on_app_quit(|this, _| {
+                this.publish();
+                this.doc.flush();
                 let running = this.save_running.clone();
                 async move {
                     if let Some(running) = running {
@@ -414,35 +457,124 @@ impl Studio {
         studio.template = studio.project.templates.first().map(|t| t.id.clone());
         studio.families = studio.renderer.families();
         studio.apply_settings(cx);
+        // The stage is handed the project as it was kept. (Not kept again:
+        // it has not changed.)
+        let project = Arc::new(studio.project.clone());
+        studio.sent = Some(project.clone());
+        let on_air = studio.stage.publish(Desk { project: Some(project), auto_advance: studio.settings.auto_advance, ..Desk::default() });
+        studio.on_air(on_air);
         studio
     }
 
-    /// Seconds since the window opened (a test's own clock in tests).
+    /// Seconds on the app's clock (a test's own clock in tests).
     pub(super) fn now(&self) -> f64 {
-        #[cfg(test)]
-        if let Some(t) = self.fake_now {
-            return t;
-        }
-        self.epoch.elapsed().as_secs_f64()
+        self.clock.now()
     }
 
     /// The time of day, in seconds since local midnight, for clocks.
     pub(super) fn local_time() -> f64 {
-        use chrono::Timelike;
-        let t = chrono::Local::now();
-        t.num_seconds_from_midnight() as f64 + t.nanosecond() as f64 / 1e9
+        crate::time::local_time()
     }
 
-    /// The project changed: keep it, draw again, and redraw.
+    /// The project changed: keep it, hand it to the stage (what is on air
+    /// is drawn again), and redraw.
     pub(super) fn changed(&mut self, cx: &mut Context<Self>) {
         self.history.changed(&self.project);
         self.doc.dirty = true;
         self.doc.edits += 1;
-        self.doc.keep(&self.project);
+        self.project_stale = true;
+        self.publish();
         self.design_stale = true;
-        self.program_stale = true;
         self.preview_stale = true;
         cx.notify();
+    }
+
+    /// Hand the stage what the window has changed since it last did: the
+    /// project (kept as the working project too, from the same copy), the
+    /// cued item, and what is being typed in its fields. The window's copy
+    /// of what is on air is brought up to date.
+    pub(super) fn publish(&mut self) {
+        // The stage's project is never other than the window's: handed
+        // over whenever it differs, whatever changed it.
+        let keep = std::mem::take(&mut self.project_stale);
+        let project = (keep || self.sent.as_deref() != Some(&self.project)).then(|| Arc::new(self.project.clone()));
+        if let Some(p) = &project {
+            if keep {
+                self.doc.keep(p.clone());
+            }
+            self.sent = Some(p.clone());
+        }
+        // The cued item as a take would find it once what is typed is
+        // kept; made again only when what is typed, or the project, has
+        // changed.
+        let typing = self.preview.clone().filter(|(f, _)| f.of_item()).map(|(f, text)| (f, text, self.item));
+        if typing != self.typed_for || (typing.is_some() && project.is_some()) {
+            self.typed = typing.as_ref().and_then(|(field, text, ix)| {
+                let mut p = self.project.clone();
+                self.set_field(&mut p, *field, text).ok()?;
+                p.rundown.get((*ix)?).cloned()
+            });
+            self.typed_for = typing;
+        }
+        // The cue is handed over only when it was changed here: one a
+        // remote moved meanwhile is still to be taken in.
+        let cued = (self.item != self.cue_sent).then_some(self.item);
+        self.cue_sent = self.item;
+        let on_air = self.stage.publish(Desk { project, cued, auto_advance: self.settings.auto_advance, typed: self.typed.clone(), through: self.sets_through });
+        self.on_air(on_air);
+    }
+
+    /// What is on air, from the stage: the window's copy.
+    fn on_air(&mut self, (playout, revision): (Playout, u64)) {
+        self.playout = playout;
+        if revision != self.on_air_seen {
+            self.on_air_seen = revision;
+            self.on_air_changed = true;
+        }
+    }
+
+    /// Change what is on air, as of `now`: the window's own takes and
+    /// outs.
+    pub(super) fn act(&mut self, now: f64, f: impl FnOnce(&mut Playout)) {
+        let on_air = self.stage.act(now, f);
+        self.on_air(on_air);
+    }
+
+    /// Take in what remotes did on the stage without the window: what is
+    /// typed is kept, as before a take from the keyboard; the item they
+    /// cued is selected; and the field values they set are put in the
+    /// project. Then the stage is handed what the window has changed.
+    pub(super) fn take_in(&mut self, cx: &mut Context<Self>) {
+        let news = self.stage.news();
+        if news.took || news.cued.is_some() {
+            self.commit_editing(cx);
+            self.keep_typed(cx);
+        }
+        // Unless another was selected here since: that is the later choice.
+        if let Some(cued) = news.cued
+            && self.item == self.cue_sent
+        {
+            self.cue_sent = cued;
+            self.item = cued.filter(|i| *i < self.project.rundown.len());
+            self.design_stale = true;
+            self.preview_stale = true;
+            cx.notify();
+        }
+        let mut set = false;
+        for s in news.sets.iter().filter(|s| s.seq > self.sets_through) {
+            if let Some(item) = self.project.rundown.iter_mut().find(|i| i.id == s.item)
+                && item.fields.get(&s.field) != Some(&s.value)
+            {
+                item.fields.insert(s.field.clone(), s.value.clone());
+                set = true;
+            }
+        }
+        self.sets_through = news.sets.iter().map(|s| s.seq).fold(self.sets_through, u64::max);
+        if set {
+            self.changed(cx);
+        } else {
+            self.publish();
+        }
     }
 
     pub(super) fn set_notice(&mut self, text: impl Into<String>, problem: bool) {
@@ -458,32 +590,30 @@ impl Studio {
         }
     }
 
+    /// The window's own time: it takes in what happened on air, and draws
+    /// its pictures. Nothing on air waits for this: the render thread
+    /// moves playout on and draws the program whether it runs or not.
     pub(super) fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let now = self.now();
         let mut redraw = false;
-        if self.feeds.poll() {
+        // The feeds are read again on their own thread.
+        let feeds = self.feeds.version();
+        if feeds != self.feeds_seen {
+            self.feeds_seen = feeds;
             self.design_stale = true;
-            self.program_stale = true;
             self.preview_stale = true;
             redraw = true;
         }
-        if self.playout.tick(&self.project, now) {
-            self.program_stale = true;
-            redraw = true;
-        }
-        // Playout's picture: drawn while anything moves, once more on the
-        // tick that finds it still (the last frame of an animation is
-        // drawn at its end, not at the last tick before it), and once
-        // after a change.
+        self.take_in(cx);
+        // Preview is program with the next take in it: drawn while program
+        // moves, once more when it stops, and when what is on air changed.
         let moving = self.playout.is_moving(&self.project, now);
-        if moving || self.was_moving || self.program_stale {
+        let changed = std::mem::take(&mut self.on_air_changed);
+        if moving || self.was_moving || changed {
             self.was_moving = moving;
-            self.program_stale = false;
-            // Preview is program with the next take in it.
             self.preview_stale = true;
-            let scene = self.playout.scene(&self.project, &self.feeds, now, Self::local_time());
-            self.engine.draw(scene, self.project.width, self.project.height, 60.0);
         }
+        redraw |= changed;
         if let Some(p) = self.engine.latest()
             && self.program.as_ref().is_none_or(|(old, _)| !Arc::ptr_eq(old, &p))
         {
@@ -747,13 +877,12 @@ impl Studio {
         if feeds_changed {
             self.reload_feeds();
         }
-        let now = self.now();
-        self.playout.tick(&self.project, now);
         self.doc.dirty = true;
         self.doc.edits += 1;
-        self.doc.keep(&self.project);
+        // Items no longer in the rundown go from air at once.
+        self.project_stale = true;
+        self.publish();
         self.design_stale = true;
-        self.program_stale = true;
         self.preview_stale = true;
         cx.notify();
     }

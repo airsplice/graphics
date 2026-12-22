@@ -38,7 +38,7 @@ impl Studio {
         self.engine.configure(OutputSettings { on, split: s.split, name: self.output_name() });
         self.apply_remote();
         self.doc.keep_settings(&self.settings);
-        self.program_stale = true;
+        self.stage.redraw();
         cx.notify();
     }
 
@@ -189,51 +189,22 @@ impl Studio {
         self.remote = None;
         self.receiving.clear();
         if config != crate::remote::Config::default() {
-            let remote = crate::remote::Remote::start(&config, self.remote_tx.clone());
+            // Commands go to the stage from the listener's own thread, timed
+            // from then; the window takes in what they did at its next tick.
+            let remote = crate::remote::Remote::start(&config, self.stage.listener(self.remote_tx.clone()));
             self.remote = Some((config, remote));
         }
     }
 
-    /// Carry out what a remote sent.
+    /// What a remote says of itself, for the status bar. (Its commands do
+    /// not come this way: listeners hand them to the stage themselves. One
+    /// given here is carried out the same, and taken in at once.)
     pub(super) fn remote_event(&mut self, event: crate::remote::Event, cx: &mut Context<Self>) {
-        use crate::remote::{Command, Event};
-        let now = self.now();
+        use crate::remote::Event;
         match event {
             Event::Command(c) => {
-                // Entries are numbered by their place in the rundown, from 1.
-                let entry = |n: usize| n.checked_sub(1).filter(|i| *i < self.project.rundown.len());
-                match c {
-                    // As from the keyboard: a take cues the next item.
-                    Command::Take(n) => {
-                        if let Some(ix) = entry(n) {
-                            self.take_item(ix, cx);
-                        }
-                    }
-                    Command::Cue(n) => {
-                        if let Some(ix) = entry(n) {
-                            self.select_item(Some(ix), cx);
-                        }
-                    }
-                    Command::Next => {
-                        if let Some(ix) = self.item {
-                            self.take_item(ix, cx);
-                        }
-                    }
-                    Command::OutLayer(l) => self.playout.take_out_layer(l, now),
-                    Command::OutAll => self.playout.take_out_all(now),
-                    Command::Set { entry: n, field, value } => {
-                        if let Some(item) = entry(n).and_then(|ix| self.project.rundown.get_mut(ix)) {
-                            item.fields.insert(field, value);
-                            self.changed(cx);
-                        }
-                    }
-                    Command::Update(n) => {
-                        if let Some(ix) = n.map_or(self.item, entry) {
-                            self.update_item(ix, cx);
-                        }
-                    }
-                }
-                self.program_stale = true;
+                self.stage.command(c);
+                self.take_in(cx);
             }
             Event::Receiving(source, on) => {
                 if on {

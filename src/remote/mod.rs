@@ -1,8 +1,10 @@
 //! Remote control from show software, control surfaces and desks: OSC
 //! messages, MIDI Show Control and plain MIDI notes.
 //!
-//! Each listener turns what it hears into [`Command`]s and sends them to
-//! the app as [`Event`]s, which it carries out as soon as they arrive.
+//! Each listener turns what it hears into [`Command`]s and hands them to
+//! the app as [`Event`]s, on the listener's own thread, as they arrive
+//! ([`Events`]): the app carries commands out there and then, without
+//! waiting for its window.
 //! Nothing listens until the app switches a listener on (a [`Config`]
 //! with it set, given to [`Remote::start`]); dropping the [`Remote`]
 //! stops them all.
@@ -65,6 +67,28 @@ pub enum Source {
     Midi,
 }
 
+/// Where listeners hand their events: called on the listener's thread as
+/// each arrives, so it must not take long. It answers false once nobody is
+/// left to hear them. A channel's sender is one.
+#[derive(Clone)]
+pub struct Events(Arc<dyn Fn(Event) -> bool + Send + Sync>);
+
+impl Events {
+    pub fn new(hear: impl Fn(Event) -> bool + Send + Sync + 'static) -> Self {
+        Events(Arc::new(hear))
+    }
+
+    fn send(&self, event: Event) -> bool {
+        (self.0)(event)
+    }
+}
+
+impl From<Sender<Event>> for Events {
+    fn from(tx: Sender<Event>) -> Self {
+        Events::new(move |e| tx.try_send(e).is_ok())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     Command(Command),
@@ -109,7 +133,8 @@ pub struct Remote {
 const POLL: Duration = Duration::from_millis(50);
 
 impl Remote {
-    pub fn start(config: &Config, events: Sender<Event>) -> Self {
+    pub fn start(config: &Config, events: impl Into<Events>) -> Self {
+        let events: Events = events.into();
         let mut remote = Self { stop: Arc::default(), threads: Vec::new(), problems: Vec::new(), midi: None };
         if config.msc.is_some() || config.midi {
             match Midi::get() {
@@ -145,7 +170,7 @@ impl Remote {
         name: &str,
         socket: UdpSocket,
         source: Source,
-        events: Sender<Event>,
+        events: Events,
         mut handle: impl FnMut(&[u8]) -> Option<Vec<Event>> + Send + 'static,
     ) {
         let stop = self.stop.clone();
@@ -172,12 +197,12 @@ impl Remote {
                     Some(got) => {
                         let first = heard.is_none();
                         heard = Some(Instant::now());
-                        (!first || events.try_send(Event::Receiving(source, true)).is_ok())
-                            && got.into_iter().all(|e| events.try_send(e).is_ok())
+                        (!first || events.send(Event::Receiving(source, true)))
+                            && got.into_iter().all(|e| events.send(e))
                     }
                     None if heard.is_some_and(|at| at.elapsed() >= QUIET) => {
                         heard = None;
-                        events.try_send(Event::Receiving(source, false)).is_ok()
+                        events.send(Event::Receiving(source, false))
                     }
                     None => true,
                 };
@@ -217,7 +242,7 @@ struct Listener {
     msc: Option<msc::Filter>,
     /// Whether to answer notes and controllers.
     notes: bool,
-    events: Sender<Event>,
+    events: Events,
     /// When MSC and plain MIDI were last heard, while sending.
     heard_msc: Option<Instant>,
     heard_midi: Option<Instant>,
@@ -243,10 +268,10 @@ impl Listener {
         };
         let (source, at) = heard;
         if at.replace(Instant::now()).is_none() {
-            let _ = self.events.try_send(Event::Receiving(source, true));
+            let _ = self.events.send(Event::Receiving(source, true));
         }
         for e in out {
-            let _ = self.events.try_send(e);
+            let _ = self.events.send(e);
         }
     }
 
@@ -255,7 +280,7 @@ impl Listener {
         for (source, at) in [(Source::Msc, &mut self.heard_msc), (Source::Midi, &mut self.heard_midi)] {
             if at.is_some_and(|t| t.elapsed() >= QUIET) {
                 *at = None;
-                let _ = self.events.try_send(Event::Receiving(source, false));
+                let _ = self.events.send(Event::Receiving(source, false));
             }
         }
     }
@@ -303,7 +328,7 @@ impl Midi {
 
     /// Listen for MSC (`msc`) and notes, sending events to `events`, in
     /// place of whoever was listening; the turn, to stop with.
-    fn listen(&self, msc: Option<msc::Filter>, notes: bool, events: Sender<Event>) -> u64 {
+    fn listen(&self, msc: Option<msc::Filter>, notes: bool, events: Events) -> u64 {
         let turn = self.turns.fetch_add(1, Ordering::Relaxed) + 1;
         *self.lock() = Some(Listener { turn, msc, notes, events, heard_msc: None, heard_midi: None });
         turn
@@ -318,7 +343,7 @@ impl Midi {
     }
 
     /// The current turn and where it sends events.
-    fn current(&self) -> Option<(u64, Sender<Event>)> {
+    fn current(&self) -> Option<(u64, Events)> {
         self.lock().as_ref().map(|l| (l.turn, l.events.clone()))
     }
 
@@ -348,7 +373,7 @@ impl Midi {
             };
             let names = inputs.refresh();
             if told.as_ref() != Some(&(turn, names.clone())) {
-                let _ = events.try_send(Event::MidiInputs(names.clone()));
+                let _ = events.send(Event::MidiInputs(names.clone()));
                 told = Some((turn, names));
             }
             // New inputs are looked for every second; a new turn at once.
@@ -470,7 +495,7 @@ mod tests {
     fn midi_listener_answers_msc_and_notes_as_configured() {
         let (tx, rx) = async_channel::unbounded();
         let filter = msc::Filter { device: 1, any_format: true };
-        let mut l = Listener { turn: 1, msc: Some(filter), notes: false, events: tx, heard_msc: None, heard_midi: None };
+        let mut l = Listener { turn: 1, msc: Some(filter), notes: false, events: tx.into(), heard_msc: None, heard_midi: None };
         l.hear(&[0x90, 5, 100]);
         assert!(rx.try_recv().is_err(), "notes are off");
         l.hear(&msc::tests::msc(2, 0x01, 0x01, b"3"));
