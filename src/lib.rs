@@ -16,6 +16,7 @@
 
 pub mod data;
 pub mod graphic;
+pub mod memory;
 pub mod output;
 pub mod playout;
 pub mod project;

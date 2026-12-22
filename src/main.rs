@@ -34,6 +34,7 @@ fn dock_icon() {
 }
 
 fn main() {
+    airsplice_graphics::memory::return_large_blocks();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     // The project being worked on and this computer's settings are kept
     // here between launches.
