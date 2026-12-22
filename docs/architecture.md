@@ -7,6 +7,7 @@ below it.
 |---|---|---|
 | UI | `src/ui/` | the window: state, what the user does, drawing; full-screen windows on other displays |
 | Output | `src/output/` | the render thread, and the OMT, Syphon and Spout outputs, fill and key |
+| Stage | `src/stage.rs`, `src/time.rs` | playout kept in time by the render thread and not by the window: what the window hands it, what remotes ask of it, the program's scene at each frame; the one clock all of them read |
 | Playout | `src/playout/` | what is on air, and the scene it makes at each moment; clocks |
 | Render | `src/render/` | drawing a scene off screen at the canvas size, with alpha |
 | Data | `src/data/` | data feeds: CSV, JSON and spreadsheet files, watched |
@@ -18,12 +19,16 @@ Rules that hold the layers apart:
 - `graphic` draws, plays and reads nothing.
 - `playout` takes the time (`now`, in seconds) as an argument and reads no
   clock, so playout is exact and testable. It reads feeds through
-  `graphic::text::Data`, which `data::Feeds` implements.
+  `graphic::text::Data`, which `data::Contents` (the feeds as last read)
+  implements.
+- `stage` decides nothing about the pictures: it calls `Playout::tick` and
+  `Playout::scene` with the clock's time, so the scene for a given time is
+  the one playout makes.
 - `render` knows nothing of templates or playout: it draws a `Scene`, the
   layers showing at one moment, each with its content filled in and its
   animation applied (`Look`: moved, scaled, faded, clipped).
-- `output` knows nothing of the UI: it draws the scenes it is handed and
-  sends the pictures.
+- `output` knows nothing of the UI or of playout: once a frame it asks its
+  `Program` for a scene, draws it and sends the picture.
 - Only `src/ui/` uses GPUI.
 - The `.airsplice` format belongs to airsplice-player's `crates/file`;
   `project` only fills in the `graphics` section. OMT, Syphon and Spout are
@@ -31,31 +36,66 @@ Rules that hold the layers apart:
 
 ## Threads
 
+What is on air keeps its own time: nothing that reaches the outputs waits
+for the window's thread. A slow redraw, a dialog or a long edit holds the
+window up and nothing else.
+
 | Thread | Runs |
 |---|---|
-| UI (GPUI's main thread) | the window, and a 16 ms ticker: polls the feeds, moves playout on, builds the scene while anything moves (or once after a change) and hands it to the render thread; draws the designer's canvas itself |
-| `graphics-render` | draws the newest scene waiting, keeps the latest picture for the window and the displays, and hands it to each output; sends the last picture again once a second while nothing changes |
+| UI (GPUI's main thread) | the window, and a 16 ms ticker for the window's own pictures: it takes in what happened on the stage without it (what is on air, what remotes cued and set), hands the stage the project when it changes and the cued item, and draws the designer's canvas and playout's preview itself. Takes and outs from keys and buttons go to the stage at once, with the time they were pressed |
+| `graphics-render` | 60 times a second, by the app's clock (`output::FPS`): moves playout on to that moment (holds run out, graphics that have gone are let go), and while anything moves, when it has just stopped, or after a change, builds the scene and draws it; keeps the latest picture for the window and the displays, and hands it to each output; sends the last picture again once a second while nothing changes. A picture that takes longer than a frame to draw is followed at once by the next, at the time it is by then |
 | `graphics-output` | one per output source, behind a queue of two: a slow one drops its own frames |
-| remote listeners | OSC, and one MIDI thread for MSC and notes, sending events to the UI |
-| feed watcher | `notify` watches the feeds' folders; `Feeds::poll` reads a file again only when it changed |
+| remote listeners | `remote-osc`, and one MIDI thread for MSC and notes. Each carries its commands out on the stage itself, as they arrive, timed from then; only what a listener says of itself (receiving, MIDI inputs) is sent to the UI |
+| `graphics-feeds` | reads the feeds' files, and reads one again when `notify` says it changed (`data::Live`); the window and the stage read the contents as last read |
+| `graphics-keep` | writes the working project and the settings (`working.json`, `settings.json`): the newest handed over, and what waits before the app quits |
+
+Saving a project to its file is written on GPUI's background executor.
+
+### The stage
+
+`Stage` (`src/stage.rs`) holds playout behind a lock that is only ever
+held for a moment: nobody draws, reads a file or waits with it held.
+
+- The render thread calls `Stage::frame` at every frame. The clock is read
+  with the lock held, so a frame's time is never earlier than a take
+  already made.
+- The window calls `Stage::act` for its own takes and outs and
+  `Stage::publish` to hand over the project (an `Arc`, the same copy that
+  is kept as the working project), the cued item and what is being typed
+  in its fields. Both give back what is on air, which the window keeps a
+  copy of (`Studio::playout`) for its rundown, its title bar and preview.
+- A remote listener calls `Stage::command`. A take or an out is in the
+  next frame. A set (`/set/<n>/<field>`) is held on the stage, so a take
+  or update right behind it uses the new value, until the window has put
+  it in the project (`Stage::news`, `Desk::through`).
+
+What still needs the window after a remote's command: selecting the cued
+item in the rundown, putting set values in the project (and so in undo,
+the working project and a save), and keeping what is being typed. None of
+it holds the picture up. One thing is as fresh as the window's last tick:
+what is being typed in the cued item's fields, which a remote's take of
+that item uses as it was then.
 
 ## From a take to the outputs
 
-1. Enter runs `Take`; `Studio::take` calls `Playout::take` with the time.
-2. Each tick, `Playout::scene` lists the layers showing: each item's
-   template's layers, with placeholders filled from the item's fields and
-   the feeds, clocks read, and each layer's in or out animation turned
-   into a `Look`.
+1. Enter runs `Take`; `Studio::take_item` hands the item to the stage
+   with the time (`Stage::act`, `Playout::take_item`). A remote's take
+   goes straight from its listener (`Stage::command`).
+2. At each frame the render thread asks the stage, and `Playout::scene`
+   lists the layers showing: each item's template's layers, with
+   placeholders filled from the item's fields and the feeds, clocks read,
+   and each layer's in or out animation turned into a `Look`.
 3. The render thread draws the scene (tiny-skia for shapes, gradients and
    pictures, cosmic-text for text), as straight BGRA with alpha.
-4. Each output gets the picture with its alpha, or its fill and key; the
-   window shows it over a checkerboard, and full-screen displays show the
-   fill, or the fill and key side by side.
+4. Each output gets the picture with its alpha, or its fill and key, and
+   the time its scene was made for (OMT sends it as the frame's
+   timestamp); the window shows it over a checkerboard, and full-screen
+   displays show the fill, or the fill and key side by side.
 
 ## The UI (`src/ui/`)
 
-`Studio` (`ui/app/mod.rs`) is the root entity. It owns the project,
-playout, the render engine, the feeds and remote control, and these
+`Studio` (`ui/app/mod.rs`) is the root entity. It owns the project, the
+stage, the render engine, the feeds and remote control, and these
 models, each with plain unit tests:
 
 | Model | Holds |
@@ -110,5 +150,5 @@ so add it to `CONTROLS`. Unlike the other apps, this app's `theme.rs` and
 
 | Where | What |
 |---|---|
-| beside the code, `#[cfg(test)] mod tests` | the project, placeholders, playout and clocks, the renderer (pixels), outputs, feeds, remote parsing and listeners, the file |
+| beside the code, `#[cfg(test)] mod tests` | the project, placeholders, playout and clocks, the stage (animations, holds, tickers and remotes' takes with the window never ticking, against the scenes playout makes), the renderer (pixels), outputs, feeds, remote parsing and listeners, the file |
 | `src/ui/app/tests.rs` | the whole window on GPUI's test platform, by clicks and keys |
