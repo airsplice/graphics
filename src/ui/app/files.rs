@@ -23,6 +23,15 @@ pub struct Samples {
     drawn: Option<(Set, usize, u32, u32)>,
 }
 
+/// A save asked for: the project as it was then, where to, and which
+/// state of the document it came from.
+pub(super) struct SaveJob {
+    project: Project,
+    path: PathBuf,
+    edits: u64,
+    generation: u64,
+}
+
 impl Studio {
     fn is_empty(&self) -> bool {
         self.project.templates.is_empty() && self.project.rundown.is_empty()
@@ -35,6 +44,8 @@ impl Studio {
         self.project = project;
         self.doc.file = file;
         self.doc.dirty = false;
+        self.doc.edits += 1;
+        self.doc.generation += 1;
         self.template = self.project.templates.first().map(|t| t.id.clone());
         self.layer = None;
         self.item = None;
@@ -247,18 +258,66 @@ impl Studio {
         .detach();
     }
 
+    /// Write the project to `path` (with the extension added) without
+    /// holding up the window: what is saved is the project as it is now,
+    /// written by a background task, and the document is marked saved
+    /// (and moved to `path`) when that finishes, unless it was edited
+    /// meanwhile. Saves run one after another, in the order asked for.
     pub(in crate::ui) fn save_to(&mut self, path: &Path, cx: &mut Context<Self>) {
-        let path = project::with_extension(path);
-        match project::save(&self.project, &path) {
+        self.save_queue.push_back(SaveJob { project: self.project.clone(), path: project::with_extension(path), edits: self.doc.edits, generation: self.doc.generation });
+        self.start_save(cx);
+    }
+
+    /// Whether a save is writing or waiting its turn (for tests).
+    #[cfg(test)]
+    pub(in crate::ui) fn saving(&self) -> bool {
+        self.save_running.is_some() || !self.save_queue.is_empty()
+    }
+
+    /// Start the next queued save, unless one is writing.
+    fn start_save(&mut self, cx: &mut Context<Self>) {
+        if self.save_running.is_some() {
+            return;
+        }
+        let Some(SaveJob { project, path, edits, generation }) = self.save_queue.pop_front() else { return };
+        let (done, running) = async_channel::bounded::<()>(1);
+        self.save_running = Some(running);
+        let executor = cx.background_executor().clone();
+        let target = path.clone();
+        let written = executor.clone().spawn(async move {
+            // Closed when the write is over, however it ends.
+            let _done = done;
+            let timer = executor.clone();
+            project::save_within(&project, &target, project::LOCK_WAIT, move |d| timer.timer(d)).await
+        });
+        cx.spawn(async move |this, cx| {
+            let result = written.await;
+            let _ = this.update(cx, |this, cx| {
+                this.save_running = None;
+                this.saved(path, edits, generation, result, cx);
+                this.start_save(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// A save finished, as it was asked for at `edits` of `generation`.
+    fn saved(&mut self, path: PathBuf, edits: u64, generation: u64, result: anyhow::Result<()>, cx: &mut Context<Self>) {
+        match result {
             Ok(()) => {
                 self.set_notice(format!("Saved {}", path.display()), false);
-                let moved = self.doc.file.as_deref() != Some(path.as_path());
-                self.doc.file = Some(path);
-                self.doc.dirty = false;
-                // Relative feed paths follow the file; outputs its name.
-                if moved {
-                    self.reload_feeds();
-                    self.apply_settings(cx);
+                // Another project put in place meanwhile is not the one
+                // that was saved: it keeps its own file and mark.
+                if generation == self.doc.generation {
+                    let moved = self.doc.file.as_deref() != Some(path.as_path());
+                    self.doc.file = Some(path);
+                    // Edits made while it was written are not in the file.
+                    self.doc.dirty = self.doc.edits != edits;
+                    // Relative feed paths follow the file; outputs its name.
+                    if moved {
+                        self.reload_feeds();
+                        self.apply_settings(cx);
+                    }
                 }
             }
             Err(e) => self.set_notice(format!("Not saved: {e:#}"), true),

@@ -27,6 +27,12 @@ pub struct Document {
     pub dirty: bool,
     /// A save or open dialog is showing: another is not opened over it.
     pub dialog_open: bool,
+    /// Counts changes to the project, so a save that finishes later can
+    /// tell whether more was changed after what it wrote.
+    pub edits: u64,
+    /// Counts projects put in place (new, opened), so a save that finishes
+    /// later can tell the document is no longer the one it wrote.
+    pub generation: u64,
 }
 
 /// How a full-screen window on a display shows the graphics.
@@ -195,7 +201,7 @@ impl Document {
     pub fn open(dir: Option<PathBuf>) -> (Document, Project, Settings) {
         let working: Working = read_json(dir.as_ref().map(|d| d.join("working.json")));
         let settings: Settings = read_json(dir.as_ref().map(|d| d.join("settings.json")));
-        (Document { dir, file: working.file, dirty: working.dirty, dialog_open: false }, working.project, settings)
+        (Document { dir, file: working.file, dirty: working.dirty, dialog_open: false, edits: 0, generation: 0 }, working.project, settings)
     }
 
     /// Keep `project` as the working project.

@@ -396,7 +396,9 @@ fn fields_read_data_feeds_and_projects_save(cx: &mut gpui::TestAppContext) {
     // Saved and opened again.
     let file = dir.join("Match.airsplice");
     view.update(cx, |s, cx| s.save_to(&file, cx));
-    assert!(view.read_with(cx, |s, _| !s.doc.dirty && s.doc.name() == "Match"));
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |s, _| !s.doc.dirty && s.doc.name() == "Match" && !s.saving()));
+    assert_eq!(view.read_with(cx, |s, _| s.notice.clone()), Some((format!("Saved {}", file.display()), false)));
     let saved = view.read_with(cx, |s, _| s.project.clone());
     view.update(cx, |s, cx| s.set_canvas((1280, 720), cx));
     view.update_in(cx, |s, window, cx| {
@@ -404,6 +406,111 @@ fn fields_read_data_feeds_and_projects_save(cx: &mut gpui::TestAppContext) {
         s.open_path(&file, window, cx);
     });
     assert_eq!(view.read_with(cx, |s, _| s.project.clone()), saved);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn save_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("airsplice-graphics-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[gpui::test]
+fn a_save_is_written_in_the_background_and_leaves_the_project_saved(cx: &mut gpui::TestAppContext) {
+    let dir = save_dir("save-clears");
+    let (view, cx) = studio(cx, no_outputs);
+    let file = dir.join("Show.airsplice");
+    view.update(cx, |s, cx| {
+        s.set_canvas((1280, 720), cx);
+        assert!(s.doc.dirty);
+        s.save_to(&dir.join("Show"), cx);
+        // Nothing is written until the background task runs.
+        assert!(s.saving() && s.doc.dirty && s.doc.file.is_none() && !file.exists());
+    });
+    cx.run_until_parked();
+    assert!(file.exists());
+    view.read_with(cx, |s, _| {
+        assert!(!s.saving() && !s.doc.dirty);
+        assert_eq!(s.doc.file, Some(file.clone()));
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn an_edit_while_a_save_is_pending_stays_dirty_and_the_save_has_what_was_snapshotted(cx: &mut gpui::TestAppContext) {
+    let dir = save_dir("save-edit");
+    let (view, cx) = studio(cx, no_outputs);
+    let file = dir.join("Show.airsplice");
+    view.update(cx, |s, cx| {
+        s.set_canvas((1280, 720), cx);
+        s.save_to(&file, cx);
+        s.set_canvas((640, 360), cx);
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |s, _| {
+        assert!(s.doc.dirty, "edited after what was written");
+        assert_eq!(s.doc.file, Some(file.clone()));
+        assert_eq!(s.notice, Some((format!("Saved {}", file.display()), false)));
+    });
+    assert_eq!(crate::project::load(&file).unwrap().width, 1280, "the project as it was when saved");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn saves_asked_for_in_quick_succession_are_all_written_in_order(cx: &mut gpui::TestAppContext) {
+    let dir = save_dir("save-queue");
+    let (view, cx) = studio(cx, no_outputs);
+    let (a, b) = (dir.join("A.airsplice"), dir.join("B.airsplice"));
+    view.update(cx, |s, cx| {
+        s.set_canvas((1280, 720), cx);
+        s.save_to(&a, cx);
+        s.set_canvas((640, 360), cx);
+        s.save_to(&b, cx);
+        s.save_to(&a, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(crate::project::load(&b).unwrap().width, 640);
+    assert_eq!(crate::project::load(&a).unwrap().width, 640, "the later save to A won");
+    view.read_with(cx, |s, _| {
+        assert!(!s.saving() && !s.doc.dirty);
+        assert_eq!(s.doc.file, Some(a.clone()));
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn a_save_that_cannot_get_the_lock_fails_with_a_notice_while_the_window_keeps_working(cx: &mut gpui::TestAppContext) {
+    let dir = save_dir("save-busy");
+    let (view, cx) = studio(cx, no_outputs);
+    let file = dir.join("Show.airsplice");
+    let held = airsplice_file::Lock::take_within(&file, std::time::Duration::from_secs(1)).unwrap();
+    view.update(cx, |s, cx| {
+        s.set_canvas((1280, 720), cx);
+        s.save_to(&file, cx);
+    });
+    // Waiting for the lock: the window still takes edits and redraws.
+    cx.run_until_parked();
+    cx.executor().advance_clock(std::time::Duration::from_secs(2));
+    cx.run_until_parked();
+    view.update(cx, |s, cx| s.set_canvas((800, 450), cx));
+    view.read_with(cx, |s, _| assert!(s.saving() && s.notice.is_none(), "still waiting after 2 s"));
+    for _ in 0..40 {
+        cx.executor().advance_clock(std::time::Duration::from_millis(100));
+        cx.run_until_parked();
+    }
+    view.read_with(cx, |s, _| {
+        assert!(!s.saving());
+        assert!(s.doc.dirty && s.doc.file.is_none(), "not saved");
+        let (text, problem) = s.notice.clone().expect("a notice");
+        assert!(problem && text.starts_with("Not saved: Show.airsplice: another Airsplice tool is saving this show"), "{text}");
+    });
+    assert!(!file.exists());
+    // Once the other tool lets go, saving works again.
+    drop(held);
+    view.update(cx, |s, cx| s.save_to(&file, cx));
+    cx.run_until_parked();
+    view.read_with(cx, |s, _| assert!(!s.saving() && !s.doc.dirty && s.doc.file.as_deref() == Some(file.as_path())));
     let _ = std::fs::remove_dir_all(dir);
 }
 

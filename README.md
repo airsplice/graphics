@@ -213,7 +213,11 @@ MSC.
 The project being worked on is kept between launches, in the
 configuration folder (`~/Library/Application Support/airsplice-graphics`
 on macOS), with this computer's settings. **Save** writes an `.airsplice`
-file with the project under `graphics`.
+file with the project under `graphics`. The file is written in the
+background, so the window never waits on it; the title bar shows Edited
+until it is written, and edits made while it is being written still count
+as unsaved. If another Airsplice tool is saving the same file for more than
+5 seconds, the save stops with a notice and can be tried again.
 
 **One file for the whole show.** Every Airsplice tool reads and writes
 `.airsplice` files: the player's playlist under `player`, this project

@@ -301,8 +301,14 @@ pub struct Studio {
     remote_tx: async_channel::Sender<crate::remote::Event>,
     /// Sources sending now.
     receiving: std::collections::BTreeSet<String>,
+    /// Saves to the project file asked for and not yet started, in order.
+    save_queue: std::collections::VecDeque<files::SaveJob>,
+    /// Closed when the save writing now has finished; none when no save is
+    /// writing.
+    save_running: Option<async_channel::Receiver<()>>,
     _remote_events: Task<()>,
     _ticker: Task<()>,
+    _on_quit: gpui::Subscription,
 }
 
 /// How often the window wakes: about 60 times a second.
@@ -390,8 +396,20 @@ impl Studio {
             remote: None,
             remote_tx,
             receiving: Default::default(),
+            save_queue: Default::default(),
+            save_running: None,
             _remote_events: remote_events,
             _ticker: ticker,
+            // A save that has started gets the moment the app allows on
+            // quitting to finish; the working project is kept anyway.
+            _on_quit: cx.on_app_quit(|this, _| {
+                let running = this.save_running.clone();
+                async move {
+                    if let Some(running) = running {
+                        let _ = running.recv().await;
+                    }
+                }
+            }),
         };
         studio.template = studio.project.templates.first().map(|t| t.id.clone());
         studio.families = studio.renderer.families();
@@ -419,6 +437,7 @@ impl Studio {
     pub(super) fn changed(&mut self, cx: &mut Context<Self>) {
         self.history.changed(&self.project);
         self.doc.dirty = true;
+        self.doc.edits += 1;
         self.doc.keep(&self.project);
         self.design_stale = true;
         self.program_stale = true;
@@ -731,6 +750,7 @@ impl Studio {
         let now = self.now();
         self.playout.tick(&self.project, now);
         self.doc.dirty = true;
+        self.doc.edits += 1;
         self.doc.keep(&self.project);
         self.design_stale = true;
         self.program_stale = true;
