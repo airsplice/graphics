@@ -55,7 +55,9 @@
 //! # Changes
 //!
 //! Files are watched; [`Feeds::poll`] reads again only the files that
-//! changed. A file that cannot be read (missing, empty, half written,
+//! changed. The app keeps its feeds on a thread of their own ([`Live`]),
+//! so neither the window nor what is on air waits for a file to be read:
+//! both are given the contents as last read ([`Contents`]). A file that cannot be read (missing, empty, half written,
 //! invalid) keeps the feed's last good contents, and [`Feeds::problems`]
 //! says why until it reads cleanly again. An empty file counts as half
 //! written: editors often empty a file before writing it again.
@@ -64,10 +66,12 @@ use std::collections::BTreeMap;
 use std::io::Cursor;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use calamine::{Ods, Range, Reader, Xls, Xlsb, Xlsx};
+use calamine::{Ods, Range, Reader as Sheets, Xls, Xlsb, Xlsx};
 use notify::{EventKind, RecursiveMode, Watcher};
 use serde_json::Value;
 
@@ -96,7 +100,7 @@ struct Source {
     /// A spreadsheet's sheets, by name, as last read.
     sheets: Vec<String>,
     /// The last good contents.
-    content: Option<Content>,
+    content: Option<Arc<Content>>,
     problem: Option<String>,
     /// Modified time and length when last read.
     stamp: Option<(SystemTime, u64)>,
@@ -224,39 +228,28 @@ impl Feeds {
         self.read_dirty()
     }
 
+    /// The feeds' contents as they are now, for any thread to read. What a
+    /// file holds is shared with it, not copied.
+    pub fn contents(&self) -> Contents {
+        Contents {
+            entries: self.sources.iter().map(|s| Entry { name: s.name.clone(), sheets: s.sheets.clone(), content: s.content.clone(), problem: s.problem.clone() }).collect(),
+            ignored: self.ignored.clone(),
+        }
+    }
+
     /// Why a feed can't be read, by feed name (missing file, bad CSV, unknown sheet...).
     pub fn problems(&self) -> BTreeMap<String, String> {
-        let mut out: BTreeMap<String, String> =
-            self.sources.iter().filter_map(|s| Some((s.name.clone(), s.problem.clone()?))).collect();
-        for (name, problem) in &self.ignored {
-            out.entry(name.clone())
-                .and_modify(|p| {
-                    p.push_str(". ");
-                    p.push_str(problem);
-                })
-                .or_insert_with(|| problem.clone());
-        }
-        out
+        self.contents().problems()
     }
 
-    /// A feed's contents, for the UI to preview: rows of cells as text, rows
-    /// possibly of different lengths. None for a JSON feed, an unknown name,
-    /// or a feed never read cleanly.
     /// A spreadsheet feed's sheets, by name.
     pub fn sheets(&self, name: &str) -> Vec<String> {
-        self.source(name).map(|s| s.sheets.clone()).unwrap_or_default()
+        self.contents().sheets(name)
     }
 
+    /// A feed's contents, for the UI to preview: see [`Contents::table`].
     pub fn table(&self, name: &str) -> Option<Vec<Vec<String>>> {
-        match &self.source(name)?.content {
-            Some(Content::Table(rows)) => Some(rows.clone()),
-            _ => None,
-        }
-    }
-
-    fn source(&self, name: &str) -> Option<&Source> {
-        let name = name.trim();
-        self.sources.iter().find(|s| s.name == name)
+        self.contents().table(name)
     }
 
     /// Marks the feeds a watcher event may touch.
@@ -311,8 +304,8 @@ impl Source {
         self.sheets = sheets;
         match read {
             Ok(content) => {
-                let changed = self.content.as_ref() != Some(&content) || self.problem.is_some();
-                self.content = Some(content);
+                let changed = self.content.as_deref() != Some(&content) || self.problem.is_some();
+                self.content = Some(Arc::new(content));
                 self.problem = None;
                 changed
             }
@@ -330,7 +323,71 @@ impl Source {
 
 impl Data for Feeds {
     fn value(&self, feed: &str, reference: &str) -> Option<String> {
-        match self.source(feed)?.content.as_ref()? {
+        self.contents().value(feed, reference)
+    }
+
+    fn values(&self, feed: &str, reference: &str) -> Vec<String> {
+        self.contents().values(feed, reference)
+    }
+}
+
+/// One feed as last read.
+struct Entry {
+    name: String,
+    sheets: Vec<String>,
+    content: Option<Arc<Content>>,
+    problem: Option<String>,
+}
+
+/// The feeds' contents at one moment: what placeholders read, and what the
+/// window shows of the feeds. It does not change; a file read again makes
+/// new contents.
+#[derive(Default)]
+pub struct Contents {
+    entries: Vec<Entry>,
+    /// Feeds that are not read: no name, or a name already taken.
+    ignored: BTreeMap<String, String>,
+}
+
+impl Contents {
+    /// Why a feed can't be read, by feed name (missing file, bad CSV, unknown sheet...).
+    pub fn problems(&self) -> BTreeMap<String, String> {
+        let mut out: BTreeMap<String, String> = self.entries.iter().filter_map(|s| Some((s.name.clone(), s.problem.clone()?))).collect();
+        for (name, problem) in &self.ignored {
+            out.entry(name.clone())
+                .and_modify(|p| {
+                    p.push_str(". ");
+                    p.push_str(problem);
+                })
+                .or_insert_with(|| problem.clone());
+        }
+        out
+    }
+
+    /// A spreadsheet feed's sheets, by name.
+    pub fn sheets(&self, name: &str) -> Vec<String> {
+        self.entry(name).map(|s| s.sheets.clone()).unwrap_or_default()
+    }
+
+    /// A feed's contents, for the UI to preview: rows of cells as text, rows
+    /// possibly of different lengths. None for a JSON feed, an unknown name,
+    /// or a feed never read cleanly.
+    pub fn table(&self, name: &str) -> Option<Vec<Vec<String>>> {
+        match self.entry(name)?.content.as_deref() {
+            Some(Content::Table(rows)) => Some(rows.clone()),
+            _ => None,
+        }
+    }
+
+    fn entry(&self, name: &str) -> Option<&Entry> {
+        let name = name.trim();
+        self.entries.iter().find(|s| s.name == name)
+    }
+}
+
+impl Data for Contents {
+    fn value(&self, feed: &str, reference: &str) -> Option<String> {
+        match self.entry(feed)?.content.as_deref()? {
             Content::Table(rows) => table_value(rows, reference.trim()),
             Content::Json(json) => {
                 let reference = reference.trim();
@@ -343,11 +400,112 @@ impl Data for Feeds {
     }
 
     fn values(&self, feed: &str, reference: &str) -> Vec<String> {
-        let Some(content) = self.source(feed).and_then(|s| s.content.as_ref()) else { return Vec::new() };
+        let Some(content) = self.entry(feed).and_then(|s| s.content.as_deref()) else { return Vec::new() };
         match content {
             Content::Table(rows) => table_values(rows, reference.trim()),
             Content::Json(json) => json_values(json, reference.trim()),
         }
+    }
+}
+
+/// How often the feeds' thread looks for changed files.
+const LOOK: Duration = Duration::from_millis(20);
+
+/// The contents as last read, and how many times they have changed.
+#[derive(Default)]
+struct Latest {
+    contents: Mutex<Arc<Contents>>,
+    version: AtomicU64,
+}
+
+/// The contents of feeds kept by a [`Live`], for whoever reads them: the
+/// window, and what is on air. Cloning gives another reader of the same.
+/// The default reads no feeds.
+#[derive(Clone, Default)]
+pub struct Reader(Arc<Latest>);
+
+impl Reader {
+    /// The contents as last read.
+    pub fn contents(&self) -> Arc<Contents> {
+        self.0.contents.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Counts the changes to the contents: different from when last asked,
+    /// there is something new to show.
+    pub fn version(&self) -> u64 {
+        self.0.version.load(Ordering::Acquire)
+    }
+
+    fn put(&self, contents: Contents) {
+        *self.0.contents.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(contents);
+        self.0.version.fetch_add(1, Ordering::Release);
+    }
+}
+
+/// Feeds read and watched on a thread of their own (`graphics-feeds`), so
+/// a big file read again holds up neither the window nor what is on air.
+/// Dropping it stops the thread.
+pub struct Live {
+    reader: Reader,
+    /// Dropped to stop the thread.
+    _stop: Option<Sender<()>>,
+}
+
+impl Live {
+    /// Start reading `feeds`, as [`Feeds::new`] does, and keep reading
+    /// them as their files change. Every file has been read once when this
+    /// returns, so what is drawn next has its values.
+    pub fn new(feeds: &[Feed], base: Option<&Path>) -> Self {
+        let reader = Reader::default();
+        if feeds.is_empty() {
+            return Live { reader, _stop: None };
+        }
+        let (stop, stopped) = channel::<()>();
+        let (ready, first) = channel::<()>();
+        let (theirs, feeds, base) = (reader.clone(), feeds.to_vec(), base.map(Path::to_path_buf));
+        // The watcher is made on the thread that uses it.
+        let started = std::thread::Builder::new().name("graphics-feeds".into()).spawn(move || {
+            let mut feeds = Feeds::new(&feeds, base.as_deref());
+            theirs.put(feeds.contents());
+            let _ = ready.send(());
+            while let Err(RecvTimeoutError::Timeout) = stopped.recv_timeout(LOOK) {
+                if feeds.poll() {
+                    theirs.put(feeds.contents());
+                }
+            }
+        });
+        match started {
+            Ok(_) => {
+                let _ = first.recv();
+            }
+            Err(e) => log::warn!("Can't start reading the feeds: {e}"),
+        }
+        Live { reader, _stop: Some(stop) }
+    }
+
+    /// The feeds' contents, to hand to another thread.
+    pub fn reader(&self) -> Reader {
+        self.reader.clone()
+    }
+
+    /// The contents as last read.
+    pub fn contents(&self) -> Arc<Contents> {
+        self.reader.contents()
+    }
+
+    /// Counts the changes to the contents.
+    pub fn version(&self) -> u64 {
+        self.reader.version()
+    }
+}
+
+impl Data for Live {
+    fn value(&self, feed: &str, reference: &str) -> Option<String> {
+        self.contents().value(feed, reference)
+    }
+
+    fn values(&self, feed: &str, reference: &str) -> Vec<String> {
+        self.contents().values(feed, reference)
     }
 }
 
@@ -425,7 +583,7 @@ fn read_csv(bytes: &[u8]) -> Result<Vec<Vec<String>>, String> {
 /// A sheet's cells, and the workbook's sheet names.
 fn read_sheet<R, E>(workbook: Result<R, E>, sheet: &str) -> (Result<Vec<Vec<String>>, String>, Vec<String>)
 where
-    R: Reader<Cursor<Vec<u8>>, Error = E>,
+    R: Sheets<Cursor<Vec<u8>>, Error = E>,
     E: std::fmt::Display,
 {
     let mut workbook = match workbook {
@@ -884,6 +1042,27 @@ mod tests {
         dir.write("s.tmp", "6,2\n");
         std::fs::rename(dir.0.join("s.tmp"), dir.0.join("s.csv")).unwrap();
         assert!(poll_until(&mut feeds, |f| f.value("S", "A1").as_deref() == Some("6")), "the replacement was not seen");
+    }
+
+    #[test]
+    fn live_feeds_are_read_again_with_nobody_polling() {
+        let dir = TempDir::new("live");
+        dir.write("s.csv", "1,2\n");
+        let live = Live::new(&[feed("S", "s.csv", ""), feed("Gone", "gone.json", "")], Some(&dir.0));
+        // Read once before it is handed back.
+        let reader = live.reader();
+        let (first, version) = (reader.contents(), reader.version());
+        assert_eq!(first.value("S", "A1").as_deref(), Some("1"));
+        assert!(first.problems()["Gone"].contains("can't be found"));
+        dir.write("s.csv", "5,2\n");
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while reader.version() == version {
+            assert!(Instant::now() < deadline, "the change was not seen");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(live.value("S", "A1").as_deref(), Some("5"));
+        assert_eq!(first.value("S", "A1").as_deref(), Some("1"), "contents handed out do not change under their reader");
+        assert_eq!(Live::new(&[], None).contents().problems(), BTreeMap::new());
     }
 
     #[test]
