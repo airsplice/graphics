@@ -306,7 +306,10 @@ impl Inner {
             Command::OutLayer(l) => self.playout.take_out_layer(l, at),
             Command::OutAll => self.playout.take_out_all(at),
             Command::Set { entry: n, field, value } => {
-                if let Some(id) = entry(n).and_then(|ix| self.project.rundown.get(ix)).map(|i| i.id) {
+                // A field its template does not have is not set: it would be
+                // stored and saved as a key nothing shows.
+                let known = |i: &&Item| self.project.template(&i.template).is_some_and(|t| t.fields.iter().any(|f| f.name == field));
+                if let Some(id) = entry(n).and_then(|ix| self.project.rundown.get(ix)).filter(known).map(|i| i.id) {
                     // The newest value of a field is the only one kept, so
                     // a flood of sets takes no more room than the fields.
                     self.sets.retain(|s| s.item != id || s.field != field);
@@ -537,6 +540,16 @@ mod tests {
         assert!(scrolled.windows(2).all(|w| (w[1] - w[0] - 1.0 / 60.0).abs() < 1e-9), "a frame's worth further at every frame");
         let live = |secs: f64| crate::playout::format("LIVE H:mm:ss", secs, false);
         assert_eq!([&read[89], &read[149], &read[179]], [&live(1.0), &live(2.0), &live(3.0)], "the timer reads its time at each frame");
+    }
+
+    #[test]
+    fn a_set_of_a_field_the_template_does_not_have_is_dropped() {
+        let p = project(1.0);
+        let stage = stage(&p);
+        stage.command_at(Command::Set { entry: 2, field: "Nonsense".into(), value: "x".into() }, 1.0);
+        assert_eq!(stage.news().sets, []);
+        stage.command_at(Command::Set { entry: 2, field: "Name".into(), value: "y".into() }, 1.0);
+        assert_eq!(stage.news().sets.len(), 1);
     }
 
     #[test]

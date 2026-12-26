@@ -369,6 +369,35 @@ fn remotes_take_cue_and_fill_in_entries(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+fn a_remote_set_of_a_field_the_template_lacks_is_ignored_and_a_set_is_not_an_undo_step(cx: &mut gpui::TestAppContext) {
+    use crate::remote::{Command, Event};
+    let (view, cx) = studio(cx, no_outputs);
+    view.update(cx, |s, cx| {
+        s.new_template(crate::graphic::presets::Preset::LowerThird, cx);
+        let id = s.template.clone().unwrap();
+        s.add_item(&id, cx);
+    });
+    let set = |field: &str, value: &str| Event::Command(Command::Set { entry: 1, field: field.into(), value: value.into() });
+    view.update(cx, |s, cx| s.remote_event(set("Nonsense", "x"), cx));
+    assert!(view.read_with(cx, |s, _| !s.project.rundown[0].fields.contains_key("Nonsense")), "not stored");
+    // A user's change, then a remote's sets, then undo: the user's change
+    // goes, the remote's value stays, and the sets took no undo steps.
+    view.update(cx, |s, cx| {
+        s.rename_item(0, "Renamed", cx);
+        s.doc.dirty = false;
+    });
+    for i in 0..300 {
+        view.update(cx, |s, cx| s.remote_event(set("Name", &format!("v{i}")), cx));
+    }
+    assert!(view.read_with(cx, |s, _| s.doc.dirty && s.sent.as_deref() == Some(&s.project)), "kept and saved with the project");
+    view.update_in(cx, |s, window, cx| s.undo(&Undo, window, cx));
+    let (name, set_to) = view.read_with(cx, |s, _| (s.project.rundown[0].name.clone(), s.project.rundown[0].fields["Name"].clone()));
+    assert_eq!((name.as_str(), set_to.as_str()), ("Lower third", "v299"), "undo took back the rename, not the set");
+    view.update_in(cx, |s, window, cx| s.redo(&Redo, window, cx));
+    assert_eq!(view.read_with(cx, |s, _| (s.project.rundown[0].name.clone(), s.project.rundown[0].fields["Name"].clone())), ("Renamed".to_string(), "v299".to_string()));
+}
+
+#[gpui::test]
 fn fields_read_data_feeds_and_projects_save(cx: &mut gpui::TestAppContext) {
     let dir = std::env::temp_dir().join(format!("airsplice-graphics-ui-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -1285,6 +1314,9 @@ fn a_remotes_take_goes_to_air_and_is_drawn_with_the_window_never_ticking(cx: &mu
         s.new_template(crate::graphic::presets::Preset::Blank, cx);
         s.add_layer("shape", cx);
         s.set_motion(Way::In, crate::graphic::Motion::Fade, cx);
+        // A remote can only set a field the template has.
+        let t = s.template.clone().unwrap();
+        s.project.templates.iter_mut().find(|x| x.id == t).unwrap().fields.push(crate::graphic::FieldDef { name: "Name".into(), default: String::new(), other: Default::default() });
         let id = s.current_template().unwrap().id.clone();
         s.add_item(&id, cx);
         s.add_item(&id, cx);

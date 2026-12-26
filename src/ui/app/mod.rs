@@ -480,6 +480,13 @@ impl Studio {
     /// is drawn again), and redraw.
     pub(super) fn changed(&mut self, cx: &mut Context<Self>) {
         self.history.changed(&self.project);
+        self.touched(cx);
+    }
+
+    /// The project is not what was kept or saved: keep it, hand it to the
+    /// stage and redraw. (A change the user made also goes in history; see
+    /// `changed`.)
+    pub(super) fn touched(&mut self, cx: &mut Context<Self>) {
         self.doc.dirty = true;
         self.doc.edits += 1;
         self.project_stale = true;
@@ -560,18 +567,24 @@ impl Studio {
             self.preview_stale = true;
             cx.notify();
         }
+        // Put in the project, and kept and saved with it, but not as an
+        // undo step: a score feed would push the designer's own steps out.
+        // History is told too, so an undo does not take the value back.
         let mut set = false;
         for s in news.sets.iter().filter(|s| s.seq > self.sets_through) {
-            if let Some(item) = self.project.rundown.iter_mut().find(|i| i.id == s.item)
-                && item.fields.get(&s.field) != Some(&s.value)
+            let has = |p: &Project, i: &crate::graphic::Item| i.id == s.item && p.template(&i.template).is_some_and(|t| t.fields.iter().any(|f| f.name == s.field));
+            let project = &self.project;
+            if let Some(ix) = self.project.rundown.iter().position(|i| has(project, i))
+                && self.project.rundown[ix].fields.get(&s.field) != Some(&s.value)
             {
-                item.fields.insert(s.field.clone(), s.value.clone());
+                self.project.rundown[ix].fields.insert(s.field.clone(), s.value.clone());
+                self.history.amend_field(s.item, &s.field, &s.value);
                 set = true;
             }
         }
         self.sets_through = news.sets.iter().map(|s| s.seq).fold(self.sets_through, u64::max);
         if set {
-            self.changed(cx);
+            self.touched(cx);
         } else {
             self.publish();
         }

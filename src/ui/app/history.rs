@@ -53,6 +53,22 @@ impl History {
         Some(after)
     }
 
+    /// A field set from outside (a remote's `/set`) is not a change to
+    /// undo, but an undo must not lose it either: it is put in the state
+    /// kept, and in every state that can be undone or redone, wherever the
+    /// item still has the field. A state that already has the value is
+    /// left alone.
+    pub fn amend_field(&mut self, item: u32, field: &str, value: &str) {
+        for p in self.undo.iter_mut().chain(self.redo.iter_mut()).chain(std::iter::once(&mut self.last)) {
+            if let Some(i) = p.rundown.iter().position(|i| i.id == item)
+                && p.rundown[i].fields.get(field).map(String::as_str) != Some(value)
+                && p.template(&p.rundown[i].template).is_some_and(|t| t.fields.iter().any(|f| f.name == field))
+            {
+                p.rundown[i].fields.insert(field.to_string(), value.to_string());
+            }
+        }
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }
