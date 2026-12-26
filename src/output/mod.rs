@@ -570,7 +570,7 @@ mod tests {
             if n == 3 {
                 panic!("a layer it could not draw");
             }
-            (n < 3 || n > 6).then(|| Moment { scene: Scene::default(), width: 8, height: 8, at: 0.0 })
+            (!(3..=6).contains(&n)).then(|| Moment { scene: Scene::default(), width: 8, height: 8, at: 0.0 })
         });
         let deadline = Instant::now() + Duration::from_secs(5);
         while asked.load(Ordering::SeqCst) < 10 {
