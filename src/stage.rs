@@ -271,7 +271,7 @@ impl Inner {
     /// after the last, so nothing is taken twice by mistake).
     fn take(&mut self, ix: usize, at: f64) {
         let Some(item) = self.item(ix) else { return };
-        self.playout.take_item(&item, at);
+        self.playout.take_item(&item, self.project.template(&item.template), at);
         self.took = true;
         if self.auto_advance {
             self.cued = (ix + 1 < self.project.rundown.len()).then_some(ix + 1);
@@ -316,7 +316,7 @@ impl Inner {
             }
             Command::Update(n) => {
                 if let Some(item) = n.map_or(self.cued, entry).and_then(|ix| self.item(ix)) {
-                    self.playout.update_item(&item);
+                    self.playout.update_item(&item, self.project.template(&item.template));
                     self.took = true;
                 }
             }
@@ -549,7 +549,7 @@ mod tests {
         assert_eq!(texts(&frame.scene), ["Grace Hopper"]);
         assert!(bar(&frame.scene).is_some_and(|o| (o - 0.5).abs() < 1e-4), "half a second in: timed from when it arrived");
         let mut book = Playout::default();
-        book.take_item(&Item { fields: [("Name".to_string(), "Grace Hopper".to_string())].into(), ..p.rundown[1].clone() }, 5.0);
+        book.take_item(&Item { fields: [("Name".to_string(), "Grace Hopper".to_string())].into(), ..p.rundown[1].clone() }, p.template(&p.rundown[1].template), 5.0);
         assert_eq!(frame.scene, book.scene(&p, &NoData, 5.5, 0.0));
         stage.command_at(Command::Take(9), 5.6);
         assert_eq!(stage.on_air().0, book, "an entry that is not there does nothing");

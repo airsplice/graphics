@@ -7,9 +7,11 @@
 //! it is gone. An item with a hold time goes out by itself that long after
 //! it is fully in.
 //!
-//! A graphic on air keeps the field values it was taken with: editing the
-//! item changes what the next take shows, and Update puts the new values
-//! into the graphic on air, in place, without playing it in again.
+//! A graphic on air keeps what it was taken with, its template and its
+//! field values: editing the item or the template changes what the next
+//! take shows, and Update puts both as they are now into the graphic on
+//! air, in place, without playing it in again. So a drag half done in the
+//! designer, or an undo, never shows on program.
 //!
 //! Every function takes the time (`now`, in seconds) rather than reading a
 //! clock, so playout is exact and testable.
@@ -17,9 +19,10 @@
 mod clock;
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use crate::graphic::text::{Data, fill};
-use crate::graphic::{Frame, Item, LayerKind, Motion, OnTake, Project, TickerItems};
+use crate::graphic::{Frame, Item, LayerKind, Motion, OnTake, Project, Template, TickerItems};
 use crate::render::{Content, Drawn, Look, Scene};
 
 pub use clock::{format, read as read_clock};
@@ -34,6 +37,9 @@ pub struct OnAir {
     pub out: Option<f64>,
     /// The item's field values it was taken (or last updated) with.
     pub fields: BTreeMap<String, String>,
+    /// Its template as it was then; none if the project had none by that
+    /// name, which draws nothing.
+    pub template: Option<Arc<Template>>,
 }
 
 /// Where an item on air is.
@@ -55,44 +61,49 @@ impl Playout {
     /// Take rundown entry `ix` (from 0) to air.
     pub fn take(&mut self, project: &Project, ix: usize, now: f64) {
         let Some(item) = project.rundown.get(ix) else { return };
-        self.take_item(item, now);
+        self.take_item(item, project.template(&item.template), now);
     }
 
     /// Take `item` to air, as it is given: its layer, what it does to the
-    /// others, and its field values.
-    pub fn take_item(&mut self, item: &Item, now: f64) {
+    /// others, its field values, and `template` as it is now.
+    pub fn take_item(&mut self, item: &Item, template: Option<&Template>, now: f64) {
         match item.on_take {
             OnTake::Replace => self.take_out_layer(item.layer, now),
             OnTake::Clear => self.take_out_all(now),
         }
-        self.layers.entry(item.layer).or_default().push(OnAir { item: item.id, taken: now, out: None, fields: item.fields.clone() });
+        self.layers.entry(item.layer).or_default().push(OnAir { item: item.id, taken: now, out: None, fields: item.fields.clone(), template: template.cloned().map(Arc::new) });
     }
 
-    /// Put rundown entry `ix`'s field values into its graphic on air, in
-    /// place. Whether it was on air with other values.
+    /// Put rundown entry `ix`'s field values and its template into its
+    /// graphic on air, in place. Whether it was on air with others.
     pub fn update(&mut self, project: &Project, ix: usize) -> bool {
         let Some(item) = project.rundown.get(ix) else { return false };
-        self.update_item(item)
+        self.update_item(item, project.template(&item.template))
     }
 
-    /// Put `item`'s field values, as given, into its graphic on air, in
-    /// place. Whether it was on air with other values.
-    pub fn update_item(&mut self, item: &Item) -> bool {
+    /// Put `item`'s field values, as given, and `template` into its
+    /// graphic on air, in place. Whether it was on air with others.
+    pub fn update_item(&mut self, item: &Item, template: Option<&Template>) -> bool {
         let mut changed = false;
         for o in self.layers.values_mut().flatten().filter(|o| o.item == item.id && o.out.is_none()) {
             if o.fields != item.fields {
                 o.fields = item.fields.clone();
                 changed = true;
             }
+            if o.template.as_deref() != template {
+                o.template = template.cloned().map(Arc::new);
+                changed = true;
+            }
         }
         changed
     }
 
-    /// Whether item `id` is on air with values other than the item has
-    /// now: Update would change it.
+    /// Whether item `id` is on air with values or a template other than
+    /// it has now: Update would change it.
     pub fn outdated(&self, project: &Project, id: u32) -> bool {
         let Some(item) = project.item(id) else { return false };
-        self.layers.values().flatten().any(|o| o.item == id && o.out.is_none() && o.fields != item.fields)
+        let template = project.template(&item.template);
+        self.layers.values().flatten().any(|o| o.item == id && o.out.is_none() && (o.fields != item.fields || o.template.as_deref() != template))
     }
 
     /// Take out what was taken last, of what is on air.
@@ -133,7 +144,7 @@ impl Playout {
         let mut changed = false;
         for on in self.layers.values_mut() {
             for o in on.iter_mut().filter(|o| o.out.is_none()) {
-                let Some((item, t)) = project.item(o.item).and_then(|i| Some((i, project.template(&i.template)?))) else { continue };
+                let Some((item, t)) = project.item(o.item).and_then(|i| Some((i, o.template.as_deref()?))) else { continue };
                 // No out time, or 0 (from older files), stays on.
                 if let Some(hold) = item.hold.filter(|h| *h > 0.0)
                     && now >= o.taken + t.in_length() + hold
@@ -144,7 +155,7 @@ impl Playout {
             }
             let before = on.len();
             on.retain(|o| {
-                let length = project.item(o.item).and_then(|i| project.template(&i.template)).map_or(0.0, |t| t.out_length());
+                let length = o.template.as_ref().map_or(0.0, |t| t.out_length());
                 // Items deleted from the rundown go at once.
                 project.item(o.item).is_some() && o.out.is_none_or(|out| now < out + length)
             });
@@ -160,12 +171,12 @@ impl Playout {
     }
 
     /// Where item `id` is, if it is on air or going out.
-    pub fn phase(&self, project: &Project, id: u32, now: f64) -> Option<Phase> {
+    pub fn phase(&self, id: u32, now: f64) -> Option<Phase> {
         let o = self.layers.values().flatten().rfind(|o| o.item == id)?;
         if o.out.is_some() {
             return Some(Phase::Out);
         }
-        let in_length = project.item(id).and_then(|i| project.template(&i.template)).map_or(0.0, |t| t.in_length());
+        let in_length = o.template.as_ref().map_or(0.0, |t| t.in_length());
         Some(if now < o.taken + in_length { Phase::In } else { Phase::On })
     }
 
@@ -177,7 +188,7 @@ impl Playout {
     /// clock or a ticker on air.
     pub fn is_moving(&self, project: &Project, now: f64) -> bool {
         self.layers.values().flatten().any(|o| {
-            let Some(t) = project.item(o.item).and_then(|i| project.template(&i.template)) else { return false };
+            let Some(t) = project.item(o.item).and(o.template.as_deref()) else { return false };
             let animating = match o.out {
                 Some(out) => now < out + t.out_length(),
                 None => now < o.taken + t.in_length(),
@@ -193,8 +204,9 @@ impl Playout {
         let mut scene = Scene::default();
         for o in self.layers.values().flatten() {
             let Some(item) = project.item(o.item) else { continue };
+            let Some(t) = o.template.as_deref() else { continue };
             let item = Item { fields: o.fields.clone(), ..item.clone() };
-            scene.layers.extend(item_scene(project, &item, data, now, local, o.taken, o.out));
+            scene.layers.extend(item_scene(project, t, &item, data, now, local, o.taken, o.out));
         }
         scene
     }
@@ -214,7 +226,7 @@ impl Playout {
                 next.layers.clear();
             }
             let in_length = project.template(&item.template).map_or(0.0, |t| t.in_length());
-            next.layers.insert(item.layer, vec![OnAir { item: item.id, taken: now - in_length, out: None, fields: item.fields.clone() }]);
+            next.layers.insert(item.layer, vec![OnAir { item: item.id, taken: now - in_length, out: None, fields: item.fields.clone(), template: project.template(&item.template).cloned().map(Arc::new) }]);
         }
         next.scene(project, data, now, local)
     }
@@ -227,7 +239,7 @@ impl Playout {
         let defaults = project.item_for(tm);
         let item = item.cloned().unwrap_or(Item { template: tm.id.clone(), ..defaults });
         let out = tm.in_length() + 1.0;
-        Scene { layers: item_scene(project, &item, data, t.max(0.0), local, 0.0, (t >= out).then_some(out)) }
+        Scene { layers: item_scene(project, tm, &item, data, t.max(0.0), local, 0.0, (t >= out).then_some(out)) }
     }
 
     pub fn still(project: &Project, template: &str, item: Option<&Item>, data: &dyn Data, local: f64) -> Scene {
@@ -236,13 +248,13 @@ impl Playout {
         let item = item.cloned().unwrap_or(Item { template: t.id.clone(), ..defaults });
         // Fully in: as long after the take as it takes to come in.
         let now = t.in_length();
-        Scene { layers: item_scene(project, &item, data, now, local, 0.0, None) }
+        Scene { layers: item_scene(project, t, &item, data, now, local, 0.0, None) }
     }
 }
 
-/// An item's layers as they are at `now`.
-fn item_scene(project: &Project, item: &Item, data: &dyn Data, now: f64, local: f64, taken: f64, out: Option<f64>) -> Vec<Drawn> {
-    let Some(t) = project.template(&item.template) else { return Vec::new() };
+/// An item's layers as they are at `now`, drawn from template `t`.
+#[allow(clippy::too_many_arguments)]
+fn item_scene(project: &Project, t: &Template, item: &Item, data: &dyn Data, now: f64, local: f64, taken: f64, out: Option<f64>) -> Vec<Drawn> {
     // The template's defaults under the item's own values.
     let mut fields: BTreeMap<String, String> = t.fields.iter().map(|f| (f.name.clone(), f.default.clone())).collect();
     fields.extend(item.fields.iter().map(|(k, v)| (k.clone(), v.clone())));
@@ -378,11 +390,11 @@ mod tests {
         let s = po.scene(&p, &NoData, 10.5, 0.0);
         assert_eq!(s.layers.len(), 1);
         assert_eq!(s.layers[0].look.dx, -450.0, "halfway in from the left edge");
-        assert_eq!(po.phase(&p, 1, 10.5), Some(Phase::In));
+        assert_eq!(po.phase(1, 10.5), Some(Phase::In));
         let s = po.scene(&p, &NoData, 10.75, 0.0);
         assert_eq!(text(&s), ["Ada Lovelace"]);
         assert!((s.layers[1].look.opacity - 0.5).abs() < 1e-6);
-        assert_eq!(po.phase(&p, 1, 12.0), Some(Phase::On));
+        assert_eq!(po.phase(1, 12.0), Some(Phase::On));
         assert!(!po.is_moving(&p, 12.0));
         po.take_out_all(20.0);
         let s = po.scene(&p, &NoData, 20.25, 0.0);
@@ -414,9 +426,39 @@ mod tests {
         assert!(po.outdated(&p, 1) && !po.outdated(&p, 2));
         assert!(po.update(&p, 0));
         assert_eq!(text(&po.scene(&p, &NoData, 10.0, 0.0)), ["Ada"]);
-        assert_eq!(po.phase(&p, 1, 10.0), Some(Phase::On), "not played in again");
+        assert_eq!(po.phase(1, 10.0), Some(Phase::On), "not played in again");
         assert!(!po.outdated(&p, 1) && !po.update(&p, 0), "nothing more to update");
         assert!(!po.update(&p, 1), "an item not on air is not updated");
+    }
+
+    #[test]
+    fn a_template_edit_waits_for_update_or_the_next_take() {
+        let mut p = project();
+        let mut po = Playout::default();
+        po.take(&p, 0, 0.0);
+        let on = po.scene(&p, &NoData, 10.0, 0.0);
+        assert_eq!(on.layers.len(), 2);
+        // A drag in the designer, a layer hidden, and a longer way out.
+        let t = &mut p.templates[0];
+        t.layers[0].frame.x += 300.0;
+        t.layers[1].hidden = true;
+        let out_was = t.out_length();
+        t.layers[0].animate_out.duration += 5.0;
+        assert_eq!(po.scene(&p, &NoData, 10.0, 0.0), on, "program is as it was taken");
+        assert!(po.outdated(&p, 1), "Update would change it");
+        // It goes out the way it came: by the template it was taken with.
+        let mut out = po.clone();
+        out.take_out_all(20.0);
+        assert!(out.tick(&p, 20.0 + out_was + 0.01) && out.is_empty(), "gone after its own out time, not the edited one");
+        // Update puts the template as it is now in place.
+        assert!(po.update(&p, 0));
+        let now = po.scene(&p, &NoData, 10.0, 0.0);
+        assert_eq!((now.layers.len(), now.layers[0].frame.x), (1, on.layers[0].frame.x + 300.0));
+        assert_eq!(po.phase(1, 10.0), Some(Phase::On), "not played in again");
+        assert!(!po.outdated(&p, 1));
+        // A template deleted while its graphic is on air leaves it there.
+        p.templates.clear();
+        assert_eq!(po.scene(&p, &NoData, 10.0, 0.0), now);
     }
 
     #[test]
@@ -460,7 +502,7 @@ mod tests {
         assert!(!po.tick(&p, 2.9));
         // In for 1 s, held for 2: going out from 3 s.
         assert!(po.tick(&p, 3.1));
-        assert_eq!(po.phase(&p, 1, 3.1), Some(Phase::Out));
+        assert_eq!(po.phase(1, 3.1), Some(Phase::Out));
         po.tick(&p, 3.6);
         assert!(po.is_empty());
     }

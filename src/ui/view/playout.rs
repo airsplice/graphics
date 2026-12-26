@@ -31,7 +31,7 @@ impl Studio {
             .enumerate()
             .map(|(i, item)| {
                 let on = self.item == Some(i);
-                let phase = self.playout.phase(&self.project, item.id, now);
+                let phase = self.playout.phase(item.id, now);
                 let changed = self.can_update(i);
                 let cued = on;
                 let template = self.project.template(&item.template).map_or("Template missing".to_string(), |t| t.name.clone());

@@ -1117,12 +1117,12 @@ fn a_live_items_edits_wait_for_update_which_changes_it_in_place(cx: &mut gpui::T
     assert!(cx.debug_bounds("item 1 changed").is_some(), "the row says it has changed");
     let (button, field, take) = (cx.debug_bounds("update").expect("Update Live"), cx.debug_bounds("field-ItemField(0)").unwrap(), cx.debug_bounds("take").unwrap());
     assert!(button.origin.y > field.origin.y && button.right() <= field.right() + gpui::px(1.) && button.origin.x > take.right(), "under the fields, not with Take");
-    let taken = view.read_with(cx, |s, _| s.playout.phase(&s.project, s.project.rundown[0].id, 10.0));
+    let taken = view.read_with(cx, |s, _| s.playout.phase(s.project.rundown[0].id, 10.0));
     // Cmd-U while still typing.
     cx.simulate_keystrokes(&secondary("u"));
     cx.run_until_parked();
     assert!(shows(&view, cx, "Grace"), "Update puts it on air");
-    assert_eq!(view.read_with(cx, |s, _| s.playout.phase(&s.project, s.project.rundown[0].id, 10.0)), taken, "in place, not played in again");
+    assert_eq!(view.read_with(cx, |s, _| s.playout.phase(s.project.rundown[0].id, 10.0)), taken, "in place, not played in again");
     assert!(!view.read_with(cx, |s, _| s.can_update(0)), "nothing left to update");
     assert_eq!(view.read_with(cx, |s, _| s.project.rundown[0].fields["Name"].clone()), "Grace", "and the item keeps it");
 }

@@ -133,7 +133,7 @@ whichever shows them larger. Then:
 |---|---|
 | Enter, Space, or Take | takes the cued item to air, and cues the next one |
 | Down, or Skip | cues the next item without taking it |
-| Cmd-U, or Update Live (under the item's fields) | puts the cued item's changed fields into its graphic on air |
+| Cmd-U, or Update Live (under the item's fields) | puts the cued item's changed fields, and its template if that was edited, into its graphic on air |
 | Shift-Enter, or Out | takes out what was taken last |
 | Out beside a layer, or Take out from an item's menu | takes out that layer, or that item |
 | Cmd-Backspace, or All out | takes everything out |
@@ -142,6 +142,10 @@ whichever shows them larger. Then:
 With Advance after take off (at the foot of the rundown), the item taken
 stays cued. After the last item nothing is cued, so nothing goes to air
 twice by mistake.
+
+A graphic on air stays as it was taken. Editing its item or its template,
+in the designer included, changes what the next take shows; Update Live
+puts the changes into the graphic on air, in place.
 
 Each item goes on a playout layer (1 at the bottom). Taking an item
 replaces what is on its layer, so a new lower third takes over from the
