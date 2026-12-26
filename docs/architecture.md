@@ -11,7 +11,7 @@ below it.
 | Playout | `src/playout/` | what is on air, and the scene it makes at each moment; clocks |
 | Render | `src/render/` | drawing a scene off screen at the canvas size, with alpha |
 | Data | `src/data/` | data feeds: CSV, JSON and spreadsheet files, watched |
-| Remote | `src/remote/` | OSC, MIDI and MIDI Show Control listeners turning messages into commands |
+| Remote | `src/remote/` | OSC, MIDI and MIDI Show Control listeners turning messages into commands; the messages are read by airsplice-common's `crates/remote` (OSC, MSC) and `crates/midi` (the MIDI inputs) |
 | Project | `src/graphic/`, `src/project.rs` | the project (templates, layers, animations, the rundown, feeds), placeholders, starting templates, the sample sets and their themes, and the `.airsplice` file |
 
 Rules that hold the layers apart:
@@ -30,9 +30,11 @@ Rules that hold the layers apart:
 - `output` knows nothing of the UI or of playout: once a frame it asks its
   `Program` for a scene, draws it and sends the picture.
 - Only `src/ui/` uses GPUI.
-- The `.airsplice` format belongs to airsplice-player's `crates/file`;
+- The `.airsplice` format belongs to airsplice-common's `crates/file`;
   `project` only fills in the `graphics` section. OMT, Syphon and Spout are
-  airsplice-player's crates, as airsplice-display uses them.
+  airsplice-common's crates too, as the other tools use them, and so are
+  OSC, MSC and MIDI in: `remote` keeps only what each address, command
+  and note does.
 
 ## Threads
 
@@ -143,8 +145,10 @@ airsplice-player, airsplice-lighting and airsplice-display have, as they
 draw them; the rest in the same hand. gpui-component's controls ask for
 their icons by path (`icons/chevron-down.svg`), and get the same style
 from there: a control that starts using one not drawn yet shows nothing,
-so add it to `CONTROLS`. Unlike the other apps, this app's `theme.rs` and
-`widgets.rs` are its own.
+so add it to `CONTROLS`. The palette, the icons' frame and the plain
+drawing helpers are `airsplice-ui`'s, in the airsplice-common repository,
+shared with the other apps; `ui/theme.rs` adds `install`, which gives the
+palette to gpui-component's controls.
 
 ## Tests
 

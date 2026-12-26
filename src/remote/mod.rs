@@ -354,7 +354,7 @@ impl Midi {
                 l.hear(message);
             }
         });
-        let mut inputs = match midi::Inputs::new(on) {
+        let mut inputs = match midi::Inputs::new(midi::NAMES, midi::Messages::All, on) {
             Ok(inputs) => inputs,
             Err(e) => {
                 let _ = ready.send(Err(e));
@@ -417,6 +417,7 @@ fn bind_problem(port: u16, e: &io::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use airsplice_remote::osc::OscType;
 
     /// Ports for these tests: the listener tries the first half, the
     /// port-in-use test the second, so they never meet.
@@ -427,8 +428,8 @@ mod tests {
         UdpSocket::bind("127.0.0.1:0").unwrap().send_to(packet, ("127.0.0.1", port)).unwrap();
     }
 
-    fn osc(addr: &str, args: Vec<rosc::OscType>) -> Vec<u8> {
-        rosc::encoder::encode(&rosc::OscPacket::Message(rosc::OscMessage { addr: addr.into(), args })).unwrap()
+    fn osc(addr: &str, args: Vec<OscType>) -> Vec<u8> {
+        airsplice_remote::osc::message(addr, &args)
     }
 
     /// The next event, within a few seconds; polled with a growing wait.
@@ -475,7 +476,7 @@ mod tests {
         send(port, &osc("/airsplice/graphics/take/4", vec![]));
         assert_eq!(next(&rx), Event::Receiving(Source::Osc, true));
         assert_eq!(next(&rx), Event::Command(Command::Take(4)));
-        send(port, &osc("/airsplice/graphics/set/2/name", vec![rosc::OscType::String("Ada".into())]));
+        send(port, &osc("/airsplice/graphics/set/2/name", vec![OscType::String("Ada".into())]));
         let set = Command::Set { entry: 2, field: "name".into(), value: "Ada".into() };
         assert_eq!(next(&rx), Event::Command(set), "no second Receiving while sending");
         drop(remote);

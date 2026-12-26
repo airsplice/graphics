@@ -1,5 +1,6 @@
 //! The user interface, in airsplice-player's design language.
-//! `theme.rs`, `icons.rs` and `widgets.rs` are copies of airsplice-lighting's.
+//! The palette and the plain drawing helpers are airsplice-ui's, shared
+//! with the other apps; the controls are gpui-component's.
 
 pub mod app;
 pub mod icons;

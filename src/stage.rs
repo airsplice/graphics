@@ -635,6 +635,7 @@ mod tests {
     #[test]
     fn an_osc_message_is_on_air_with_no_window_to_carry_it_out() {
         use crate::remote::{Config, Remote};
+        use airsplice_remote::osc::OscType;
         let p = project(1.0);
         let clock = Clock::new();
         let stage = Stage::new(clock.clone());
@@ -645,12 +646,12 @@ mod tests {
         let (remote, port) = (46500..46550)
             .find_map(|port| Some((Remote::start(&Config { osc: Some(port), ..Default::default() }, stage.listener(tx.clone())), port)).filter(|(r, _)| r.problems().is_empty()))
             .expect("a free port");
-        let send = |addr: &str, args: Vec<rosc::OscType>| {
-            let packet = rosc::encoder::encode(&rosc::OscPacket::Message(rosc::OscMessage { addr: addr.into(), args })).unwrap();
+        let send = |addr: &str, args: Vec<OscType>| {
+            let packet = airsplice_remote::osc::message(addr, &args);
             std::net::UdpSocket::bind("127.0.0.1:0").unwrap().send_to(&packet, ("127.0.0.1", port)).unwrap();
         };
         let before = clock.now();
-        send("/airsplice/graphics/set/2/Name", vec![rosc::OscType::String("Grace Hopper".into())]);
+        send("/airsplice/graphics/set/2/Name", vec![OscType::String("Grace Hopper".into())]);
         send("/airsplice/graphics/take/2", Vec::new());
         let deadline = Instant::now() + Duration::from_secs(5);
         while stage.on_air().0.is_empty() {

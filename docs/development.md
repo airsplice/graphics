@@ -2,12 +2,13 @@
 
 ## Building
 
-airsplice-graphics needs the player repository checked out beside it,
-as `player`: the `.airsplice` file crate, the OMT, Syphon and Spout crates
-and a patched `xattr` live there.
+The `.airsplice` file crate, the OMT, Syphon and Spout crates and a
+patched `xattr` are in [airsplice-common](https://github.com/airsplice/common), which Cargo fetches by
+the tag in `Cargo.toml`. Nothing needs checking out beside this
+repository. That repository's README says how to change a crate there
+and this tool together.
 
 ```sh
-git clone git@github.com:airsplice/player.git
 git clone git@github.com:airsplice/graphics.git
 cd graphics
 cargo run --release
@@ -41,17 +42,16 @@ cargo clippy --all-targets -- -D warnings
 ```
 
 and on Linux, in airsplice-player's Docker image (`cargo xtask linux`
-there builds it), from the folder holding both repositories:
+there builds it), from the folder holding this repository:
 
 ```sh
-docker run --rm -v "$PWD/player:/work/player" \
-  -v "$PWD/graphics:/work/graphics" \
+docker run --rm -v "$PWD/graphics:/work/graphics" \
   -v airsplice-graphics-linux-target:/target -e CARGO_TARGET_DIR=/target \
   -e CARGO_PROFILE_DEV_DEBUG=0 -w /work/graphics \
   airsplice-player-linux sh -c "cargo clippy --all-targets -- -D warnings && cargo test"
 ```
 
-A change to airsplice-player's crates also needs that repository's gates.
+A change to airsplice-common's crates also needs that repository's gates.
 
 Each sample set in each theme, drawn as a contact sheet over a
 checkerboard, to look at (a set and a theme to draw only those):
