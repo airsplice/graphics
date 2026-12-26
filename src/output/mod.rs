@@ -174,6 +174,9 @@ struct Shared {
     problems: BTreeMap<Kind, String>,
     /// How long the last frame took to draw, in milliseconds.
     draw_ms: f64,
+    /// Why the last frame could not be made, while the one before it
+    /// failed too: a panic while building or drawing the scene.
+    fault: Option<String>,
 }
 
 /// The render thread and the outputs.
@@ -211,6 +214,13 @@ impl Engine {
         self.shared.lock().unwrap().problems.clone()
     }
 
+    /// Why the picture cannot be drawn, if the last frame panicked. The
+    /// thread keeps going and tries the next frame, so this clears by
+    /// itself when a frame draws again.
+    pub fn fault(&self) -> Option<String> {
+        self.shared.lock().unwrap().fault.clone()
+    }
+
     /// How long the last frame took to draw, in milliseconds.
     pub fn draw_ms(&self) -> f64 {
         self.shared.lock().unwrap().draw_ms
@@ -234,17 +244,27 @@ type Sent = (Arc<Picture>, bool, f64, Instant);
 struct Source {
     signal: Signal,
     tx: SyncSender<Sent>,
+    /// Why the output's thread ended, when it panicked.
+    died: Arc<Mutex<Option<String>>>,
     _thread: JoinHandle<()>,
 }
 
 type Sources = BTreeMap<(Kind, Signal), (String, Source)>;
 
-/// Hand `picture` to every source.
-fn send(sources: &Sources, picture: &Arc<Picture>, alpha: bool, at: Instant) {
+/// What a panic said.
+fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
+    payload.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| payload.downcast_ref::<String>().cloned()).unwrap_or_else(|| "panicked".to_string())
+}
+
+/// Hand `picture` to every source. A source whose thread has ended is
+/// dropped, and why is kept for the settings to show: left alone it would
+/// stay listed as on while sending nothing.
+fn send(sources: &mut Sources, shared: &Mutex<Shared>, picture: &Arc<Picture>, alpha: bool, at: Instant) {
     // Fill and key made once each, whichever outputs want them.
     let mut fill: Option<Arc<Picture>> = None;
     let mut key: Option<Arc<Picture>> = None;
-    for (_, s) in sources.values() {
+    let mut gone = Vec::new();
+    for (source_key, (_, s)) in sources.iter() {
         let p = match s.signal {
             Signal::Program => picture.clone(),
             Signal::Fill => fill.get_or_insert_with(|| Arc::new(picture.fill())).clone(),
@@ -253,7 +273,14 @@ fn send(sources: &Sources, picture: &Arc<Picture>, alpha: bool, at: Instant) {
         // Full: that output is behind, and drops this one itself.
         match s.tx.try_send((p, alpha && s.signal == Signal::Program, FPS, at)) {
             Ok(()) | Err(TrySendError::Full(_)) => {}
-            Err(TrySendError::Disconnected(_)) => {}
+            Err(TrySendError::Disconnected(_)) => gone.push(*source_key),
+        }
+    }
+    for key in gone {
+        if let Some((name, source)) = sources.remove(&key) {
+            let why = source.died.lock().unwrap().clone().unwrap_or_else(|| "its thread ended".to_string());
+            log::warn!("{} output {name} stopped: {why}", key.0.label());
+            shared.lock().unwrap().problems.entry(key.0).or_insert_with(|| format!("{name} stopped ({why})"));
         }
     }
 }
@@ -276,7 +303,7 @@ fn run(rx: Receiver<Settings>, shared: Arc<Mutex<Shared>>, opener: Opener, clock
                 configure(&settings, &mut sources, &shared, opener);
                 // An output just opened gets the picture as it is.
                 if let Some((p, alpha)) = &last {
-                    send(&sources, p, *alpha, clock.instant(clock.now()));
+                    send(&mut sources, &shared, p, *alpha, clock.instant(clock.now()));
                     sent = Instant::now();
                 }
                 continue;
@@ -288,17 +315,42 @@ fn run(rx: Receiver<Settings>, shared: Arc<Mutex<Shared>>, opener: Opener, clock
         // (a picture took longer than that to draw), the next is due now
         // and none is made up for.
         due = (due + interval).max(clock.now());
-        match program.frame() {
-            Some(Moment { scene, width, height, at }) => {
+        // A panic in the program or the renderer must not end the thread,
+        // or air freezes with nothing said. The renderer is made again, as
+        // it may have been left half way through its work.
+        let drawn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            program.frame().map(|Moment { scene, width, height, at }| {
                 let started = Instant::now();
                 let picture = Arc::new(renderer.render(&scene, width, height));
+                (picture, started, at)
+            })
+        }));
+        let drawn = match drawn {
+            Ok(drawn) => {
+                shared.lock().unwrap().fault = None;
+                drawn
+            }
+            Err(payload) => {
+                let why = panic_text(&*payload);
+                let mut s = shared.lock().unwrap();
+                if s.fault.as_deref() != Some(&why) {
+                    log::error!("drawing a frame panicked: {why}");
+                }
+                s.fault = Some(why);
+                drop(s);
+                renderer = Renderer::new();
+                continue;
+            }
+        };
+        match drawn {
+            Some((picture, started, at)) => {
                 let alpha = picture.has_alpha();
                 {
                     let mut s = shared.lock().unwrap();
                     s.latest = Some(picture.clone());
                     s.draw_ms = started.elapsed().as_secs_f64() * 1000.0;
                 }
-                send(&sources, &picture, alpha, clock.instant(at));
+                send(&mut sources, &shared, &picture, alpha, clock.instant(at));
                 last = Some((picture, alpha));
                 sent = Instant::now();
             }
@@ -306,7 +358,7 @@ fn run(rx: Receiver<Settings>, shared: Arc<Mutex<Shared>>, opener: Opener, clock
                 if sent.elapsed() >= RESEND
                     && let Some((p, alpha)) = &last
                 {
-                    send(&sources, p, *alpha, clock.instant(clock.now()));
+                    send(&mut sources, &shared, p, *alpha, clock.instant(clock.now()));
                     sent = Instant::now();
                 }
             }
@@ -342,15 +394,22 @@ fn sources_of(settings: &Settings) -> BTreeMap<(Kind, Signal), String> {
 
 fn start_source(signal: Signal, mut sink: Box<dyn Sink>) -> Source {
     let (tx, rx) = mpsc::sync_channel::<Sent>(2);
+    let died = Arc::new(Mutex::new(None));
+    let why = died.clone();
     let thread = std::thread::Builder::new()
         .name("graphics-output".into())
         .spawn(move || {
             while let Ok((p, alpha, fps, at)) = rx.recv() {
-                sink.picture(&p, alpha, fps, at);
+                // The thread ends on a panic and the render thread finds
+                // the queue closed; this is what it will say.
+                if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sink.picture(&p, alpha, fps, at))) {
+                    *why.lock().unwrap() = Some(panic_text(&*e));
+                    break;
+                }
             }
         })
         .expect("start an output thread");
-    Source { signal, tx, _thread: thread }
+    Source { signal, tx, died, _thread: thread }
 }
 
 #[cfg(test)]
@@ -459,6 +518,79 @@ mod tests {
         let times = TIMES.lock().unwrap().clone();
         assert_eq!(times[..3], [0.01, 0.02, 0.03].map(|at| clock.instant(at)));
         assert!(times[3] > clock.instant(1.0) && times[3] <= clock.instant(clock.now()), "sent again, at its own time");
+    }
+
+    struct Dying(usize);
+
+    impl Sink for Dying {
+        fn picture(&mut self, _: &Picture, _: bool, _: f64, _: Instant) {
+            if self.0 == 0 {
+                panic!("the receiver went away");
+            }
+            self.0 -= 1;
+        }
+    }
+
+    fn dying(_: Kind, _: &str) -> anyhow::Result<Box<dyn Sink>> {
+        Ok(Box::new(Dying(2)))
+    }
+
+    #[test]
+    fn an_output_that_dies_is_dropped_and_reported() {
+        // Always something new to send, so the output is reached.
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let theirs = asked.clone();
+        let engine = Engine::start(dying, Clock::new(), move || {
+            theirs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Some(Moment { scene: Scene::default(), width: 8, height: 8, at: 0.0 })
+        });
+        engine.configure(Settings { on: vec![Kind::Omt], split: false, name: "Dies".into() });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let problem = loop {
+            if let Some(p) = engine.problems().remove(&Kind::Omt) {
+                break p;
+            }
+            assert!(Instant::now() < deadline, "a dead output was never reported");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert!(problem.contains("Dies") && problem.contains("the receiver went away"), "{problem}");
+        // The drawing goes on.
+        let before = asked.load(std::sync::atomic::Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(asked.load(std::sync::atomic::Ordering::SeqCst) > before + 2 && engine.latest().is_some());
+    }
+
+    #[test]
+    fn a_panic_while_drawing_is_reported_and_the_thread_goes_on() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let asked = Arc::new(AtomicUsize::new(0));
+        let theirs = asked.clone();
+        let engine = Engine::start(recorder, Clock::new(), move || {
+            let n = theirs.fetch_add(1, Ordering::SeqCst);
+            if n == 3 {
+                panic!("a layer it could not draw");
+            }
+            (n < 3 || n > 6).then(|| Moment { scene: Scene::default(), width: 8, height: 8, at: 0.0 })
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while asked.load(Ordering::SeqCst) < 10 {
+            assert!(Instant::now() < deadline, "the thread stopped");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // A good frame since clears what was said; the panic was seen.
+        assert_eq!(engine.fault(), None);
+        assert!(engine.latest().is_some());
+    }
+
+    #[test]
+    fn a_panic_that_goes_on_is_shown() {
+        let engine = Engine::start(recorder, Clock::new(), || -> Option<Moment> { panic!("always") });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while engine.fault().is_none() {
+            assert!(Instant::now() < deadline, "no fault reported");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(engine.fault().as_deref(), Some("always"));
     }
 
     #[test]
