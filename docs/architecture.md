@@ -121,9 +121,13 @@ renderer measures them (`Renderer::text_frame`, `graphic::text_box`) and
 they take that box, pinned in the frame by their alignment. The renderer
 does the same on air, so a longer value grows the way the text is
 aligned, and a wipe crosses the text rather than the frame. The designer
-measures as it draws and keeps the sizes; selecting, handles, snapping,
-lining up and the inspector's position and size use the box, and moving
-or resizing a box moves or resizes the frame by as much (`boxes::place`).
+measures as it draws and keeps the sizes in the window (`Studio::measured`),
+never in the project, so the saved file does not depend on this computer's
+fonts; selecting, handles, snapping, lining up and the inspector's
+position and size use the box, and moving or resizing a box moves or
+resizes the frame by as much (`boxes::place`). Changing the alignment of
+text sized to itself first puts its frame on its box, so it stays where it
+is seen.
 Views are in `ui/view/`, one module per region: `title_bar`, `design`,
 `inspector`, `playout`, `data`, `settings` and `status_bar`. Panels
 scroll with a scroll bar and their edges drag (`splitter`); playout draws

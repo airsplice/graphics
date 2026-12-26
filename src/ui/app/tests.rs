@@ -689,6 +689,29 @@ fn text_sized_to_itself_is_placed_and_lined_up_by_its_text(cx: &mut gpui::TestAp
 }
 
 #[gpui::test]
+fn drawing_the_designer_does_not_write_measured_boxes_into_the_project(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = studio(cx, no_outputs);
+    view.update(cx, |s, cx| {
+        s.new_template(crate::graphic::presets::Preset::LowerThird, cx);
+        s.select_only(Some(2));
+        s.set_sizing(crate::graphic::Sizing::AutoWidth, cx);
+    });
+    let (saved, edits) = view.read_with(cx, |s, _| (s.project.clone(), s.doc.edits));
+    set_time(&view, cx, 0.1);
+    set_time(&view, cx, 0.2);
+    let (now, after) = view.read_with(cx, |s, _| (s.project.clone(), s.doc.edits));
+    assert_eq!((now, after), (saved.clone(), edits), "drawing changed the document");
+    // Selecting and hit-testing still follow the box the text measured.
+    let b = view.read_with(cx, |s, _| s.layer_box(2).unwrap());
+    assert!(b.w < 840.0 && b.w > 10.0, "measured: {b:?}");
+    // Changing the alignment is an edit, and leaves the text where it is.
+    view.update(cx, |s, cx| s.set_align(crate::graphic::Align::Right, cx));
+    set_time(&view, cx, 0.3);
+    let c = view.read_with(cx, |s, _| s.layer_box(2).unwrap());
+    assert!((c.x - b.x).abs() < 0.5 && (c.w - b.w).abs() < 0.5, "{b:?} then {c:?}");
+}
+
+#[gpui::test]
 fn shapes_of_every_form_are_drawn_out_and_outlined_with_gradients(cx: &mut gpui::TestAppContext) {
     use crate::graphic::{Form, Paint};
     let (view, cx) = studio(cx, no_outputs);

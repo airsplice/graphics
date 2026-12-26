@@ -420,7 +420,13 @@ impl Studio {
     /// boxes stay where they are.
     pub(in crate::ui) fn set_align(&mut self, align: Align, cx: &mut Context<Self>) {
         let sel = self.selected();
+        let boxes = self.text_boxes(&sel);
         self.edit_template(cx, |t| {
+            for (i, b) in &boxes {
+                if let Some(l) = t.layers.get_mut(*i) {
+                    l.frame = *b;
+                }
+            }
             for i in &sel {
                 if let Some(s) = t.layers.get_mut(*i).and_then(style_mut) {
                     s.align = align;
@@ -431,7 +437,13 @@ impl Studio {
 
     pub(in crate::ui) fn set_valign(&mut self, valign: VAlign, cx: &mut Context<Self>) {
         let sel = self.selected();
+        let boxes = self.text_boxes(&sel);
         self.edit_template(cx, |t| {
+            for (i, b) in &boxes {
+                if let Some(l) = t.layers.get_mut(*i) {
+                    l.frame = *b;
+                }
+            }
             for i in &sel {
                 if let Some(s) = t.layers.get_mut(*i).and_then(style_mut) {
                     s.valign = valign;

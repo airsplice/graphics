@@ -71,30 +71,17 @@ impl Studio {
             }
         }
         self.measured = out;
-        self.frames_follow_boxes();
     }
 
-    /// Text sized to itself keeps its frame on the box it shows, so what
-    /// pins it (its left, centre or right; top, middle or bottom) is where
-    /// it is seen: changing its alignment then leaves it in its box. The
-    /// box is pinned where the frame was, so nothing moves.
-    fn frames_follow_boxes(&mut self) {
-        // Not while a typed value or a drag is only shown.
-        if self.preview.is_some() || self.drag.is_some() {
-            return;
-        }
-        let Some(id) = self.template.clone() else { return };
-        let measured = self.measured.clone();
-        let Some(t) = self.project.templates.iter_mut().find(|t| t.id == id) else { return };
-        for (i, m) in measured {
-            let Some(l) = t.layers.get_mut(i) else { continue };
-            let Some(style) = sized_style(l) else { continue };
-            let b = text_box(l.frame, style, m);
-            let off = (b.x - l.frame.x).abs() + (b.y - l.frame.y).abs() + (b.w - l.frame.w).abs() + (b.h - l.frame.h).abs();
-            if off > 0.01 {
-                l.frame = b;
-            }
-        }
+    /// The boxes of the layers in `sel` that are sized to their text, as
+    /// drawn. Their frames are put on these before their alignment
+    /// changes, so what pins them (left, centre or right; top, middle or
+    /// bottom) is where they are seen and nothing moves. This is an edit,
+    /// done when the alignment is changed; drawing never writes the
+    /// frame, as the file would then depend on this computer's fonts.
+    pub(super) fn text_boxes(&self, sel: &[usize]) -> Vec<(usize, Frame)> {
+        let Some(t) = self.current_template() else { return Vec::new() };
+        sel.iter().filter_map(|i| t.layers.get(*i).filter(|l| sized_style(l).is_some_and(|s| !s.sizing.is_fixed())).map(|l| (*i, self.box_of(*i, l)))).collect()
     }
 
     /// Layer `ix`'s box, as last drawn, where it is now.
