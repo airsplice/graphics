@@ -63,6 +63,12 @@ The section's `version` changes only when one of its keys changes meaning
 or shape; adding an optional key does not change it. A project from a
 newer version is refused before anything else in it is read.
 
+A key this version does not know is kept as it was, and written back, on
+the section itself and on each template, layer, field definition, rundown
+item and feed (an older build opening a newer build's file does not strip
+what it cannot use). Inside a layer's `frame`, `style`, animations, paints
+and shape forms, an unknown key is not kept.
+
 ### Templates
 
 | Key | Meaning |

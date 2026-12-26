@@ -646,7 +646,7 @@ pub(in crate::ui) fn sync_fields(t: &mut Template) {
         }
     }
     let old = std::mem::take(&mut t.fields);
-    t.fields = names.into_iter().map(|name| old.iter().find(|f| f.name == name).cloned().unwrap_or(FieldDef { default: name.clone(), name })).collect();
+    t.fields = names.into_iter().map(|name| old.iter().find(|f| f.name == name).cloned().unwrap_or(FieldDef { default: name.clone(), name, other: Default::default() })).collect();
 }
 
 #[cfg(test)]

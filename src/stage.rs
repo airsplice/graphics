@@ -380,6 +380,7 @@ mod tests {
             animate_out: Animation { kind: Motion::Fade, duration: seconds_out, delay: 0.0, easing: Easing::Linear },
             hidden: false,
             locked: false,
+            other: Default::default(),
         };
         let name = Layer {
             name: "Name".into(),
@@ -390,10 +391,11 @@ mod tests {
             animate_out: Animation::default(),
             hidden: false,
             locked: false,
+            other: Default::default(),
         };
         let mut p = Project { width: 64, height: 36, ..Project::default() };
-        p.templates.push(Template { id: "t1".into(), name: "Strap".into(), layers: vec![bar(1.0, 0.5), name], fields: vec![FieldDef { name: "Name".into(), default: "Name".into() }] });
-        p.templates.push(Template { id: "bar".into(), name: "Bar".into(), layers: vec![bar(fade, fade)], fields: Vec::new() });
+        p.templates.push(Template { id: "t1".into(), name: "Strap".into(), layers: vec![bar(1.0, 0.5), name], fields: vec![FieldDef { name: "Name".into(), default: "Name".into(), other: Default::default() }], other: Default::default() });
+        p.templates.push(Template { id: "bar".into(), name: "Bar".into(), layers: vec![bar(fade, fade)], fields: Vec::new(), other: Default::default() });
         for (template, who) in [(0, "Ada"), (0, "Grace"), (1, "")] {
             let mut item = p.item_for(&p.templates[template]);
             if template == 0 {
@@ -611,7 +613,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("s.csv"), "1,2\n").unwrap();
-        let live = crate::data::Live::new(&[Feed { name: "S".into(), path: "s.csv".into(), sheet: String::new() }], Some(&dir));
+        let live = crate::data::Live::new(&[Feed { name: "S".into(), path: "s.csv".into(), sheet: String::new(), other: Default::default() }], Some(&dir));
         let mut p = project(1.0);
         p.rundown[0].fields.insert("Name".into(), "{S:A1}".into());
         let stage = stage(&p);

@@ -358,7 +358,7 @@ impl Studio {
                 n += 1;
                 name = format!("{stem} {n}");
             }
-            self.project.feeds.push(Feed { name, path: path.clone(), sheet: String::new() });
+            self.project.feeds.push(Feed { name, path: path.clone(), sheet: String::new(), other: Default::default() });
         }
         self.reload_feeds();
         self.changed(cx);

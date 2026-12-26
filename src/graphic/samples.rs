@@ -163,11 +163,11 @@ fn fade(duration: f64) -> Animation {
 }
 
 fn layer(name: &str, kind: LayerKind, frame: Frame, animate_in: Animation, animate_out: Animation) -> Layer {
-    Layer { name: name.into(), kind, frame, opacity: 1.0, animate_in, animate_out, hidden: false, locked: false }
+    Layer { name: name.into(), kind, frame, opacity: 1.0, animate_in, animate_out, hidden: false, locked: false, other: Default::default() }
 }
 
 fn field(name: &str, default: &str) -> FieldDef {
-    FieldDef { name: name.into(), default: default.into() }
+    FieldDef { name: name.into(), default: default.into(), other: Default::default() }
 }
 
 /// A template a sample set makes.
@@ -199,7 +199,7 @@ pub fn sample(set: Set, theme: &Theme, width: u32, height: u32) -> Project {
         .map(|m| {
             let mut layers = m.layers;
             super::presets::size_to_text(&mut layers);
-            Template { id: m.id.into(), name: m.name.into(), layers, fields: m.fields }
+            Template { id: m.id.into(), name: m.name.into(), layers, fields: m.fields, other: Default::default() }
         })
         .collect();
     let mut project = Project { width, height, templates, ..Project::default() };

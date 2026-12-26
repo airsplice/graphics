@@ -809,7 +809,7 @@ mod tests {
     }
 
     fn feed(name: &str, path: &str, sheet: &str) -> Feed {
-        Feed { name: name.into(), path: path.into(), sheet: sheet.into() }
+        Feed { name: name.into(), path: path.into(), sheet: sheet.into(), other: Default::default() }
     }
 
     /// Polls until `done`, for up to 3 s.

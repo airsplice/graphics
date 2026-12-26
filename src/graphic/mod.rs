@@ -22,6 +22,10 @@ pub mod samples;
 pub mod theme;
 pub mod text;
 
+/// Keys a newer version wrote that this one does not know, kept as they
+/// were so that saving does not strip them.
+pub type Other = BTreeMap<String, serde_json::Value>;
+
 /// Canvas sizes a project can be made at.
 pub const SIZES: [(u32, u32); 3] = [(1280, 720), (1920, 1080), (3840, 2160)];
 
@@ -34,11 +38,14 @@ pub struct Project {
     /// In play order.
     pub rundown: Vec<Item>,
     pub feeds: Vec<Feed>,
+    /// Keys this version does not know, kept.
+    #[serde(flatten)]
+    pub other: Other,
 }
 
 impl Default for Project {
     fn default() -> Self {
-        Project { width: 1920, height: 1080, templates: Vec::new(), rundown: Vec::new(), feeds: Vec::new() }
+        Project { width: 1920, height: 1080, templates: Vec::new(), rundown: Vec::new(), feeds: Vec::new(), other: Other::new() }
     }
 }
 
@@ -53,6 +60,9 @@ pub struct Template {
     /// What an item fills in, in the order the playout shows them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<FieldDef>,
+    /// Keys this version does not know, kept.
+    #[serde(flatten)]
+    pub other: Other,
 }
 
 /// A field a template's text can show.
@@ -61,6 +71,9 @@ pub struct FieldDef {
     pub name: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub default: String,
+    /// Keys this version does not know, kept.
+    #[serde(flatten)]
+    pub other: Other,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -81,6 +94,9 @@ pub struct Layer {
     /// Not picked or moved on the canvas.
     #[serde(default, skip_serializing_if = "is_false")]
     pub locked: bool,
+    /// Keys this version does not know, kept.
+    #[serde(flatten)]
+    pub other: Other,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -656,6 +672,9 @@ pub struct Item {
     /// What taking it does to what is already on air.
     #[serde(default, skip_serializing_if = "OnTake::is_replace")]
     pub on_take: OnTake,
+    /// Keys this version does not know, kept.
+    #[serde(flatten)]
+    pub other: Other,
 }
 
 fn first_layer() -> u32 {
@@ -689,6 +708,9 @@ pub struct Feed {
     /// For a spreadsheet: the sheet; empty for the first.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub sheet: String,
+    /// Keys this version does not know, kept.
+    #[serde(flatten)]
+    pub other: Other,
 }
 
 impl Project {
@@ -720,6 +742,7 @@ impl Project {
             layer: 1,
             hold: None,
             on_take: OnTake::Replace,
+            other: Other::new(),
         }
     }
 }
@@ -800,7 +823,7 @@ mod tests {
     #[test]
     fn on_take_is_written_only_when_an_item_clears() {
         let p = Project::default();
-        let t = Template { id: "t".into(), name: "T".into(), layers: Vec::new(), fields: Vec::new() };
+        let t = Template { id: "t".into(), name: "T".into(), layers: Vec::new(), fields: Vec::new(), other: Default::default() };
         let mut item = p.item_for(&t);
         let json = serde_json::to_string(&item).unwrap();
         assert!(!json.contains("on_take"), "replacing its layer, as files before it did: {json}");
@@ -827,6 +850,7 @@ mod tests {
                     animate_out: Animation { kind: Motion::Fade, duration: 0.3, delay: 0.0, easing: Easing::Linear },
                     hidden: false,
                     locked: false,
+                    other: Default::default(),
                 },
                 Layer {
                     name: "Name".into(),
@@ -837,9 +861,11 @@ mod tests {
                     animate_out: Animation::default(),
                     hidden: false,
                     locked: false,
+                    other: Default::default(),
                 },
             ],
-            fields: vec![FieldDef { name: "Name".into(), default: "Name".into() }],
+            fields: vec![FieldDef { name: "Name".into(), default: "Name".into(), other: Default::default() }],
+            other: Default::default(),
         });
         let item = p.item_for(&p.templates[0]);
         p.rundown.push(item);

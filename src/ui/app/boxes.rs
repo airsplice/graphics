@@ -127,6 +127,7 @@ mod tests {
             animate_out: Animation::default(),
             hidden: false,
             locked: false,
+            other: Default::default(),
         }
     }
 

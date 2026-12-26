@@ -342,6 +342,7 @@ mod tests {
             animate_out: Animation { kind: Motion::Fade, duration: 0.5, delay: 0.0, easing: Easing::Linear },
             hidden: false,
             locked: false,
+            other: Default::default(),
         };
         let name = Layer {
             name: "Name".into(),
@@ -352,9 +353,10 @@ mod tests {
             animate_out: Animation::default(),
             hidden: false,
             locked: false,
+            other: Default::default(),
         };
         let mut p = Project::default();
-        p.templates.push(Template { id: "t1".into(), name: "Lower third".into(), layers: vec![bar, name], fields: vec![FieldDef { name: "Name".into(), default: "Name".into() }] });
+        p.templates.push(Template { id: "t1".into(), name: "Lower third".into(), layers: vec![bar, name], fields: vec![FieldDef { name: "Name".into(), default: "Name".into(), other: Default::default() }], other: Default::default() });
         let mut a = p.item_for(&p.templates[0]);
         a.fields.insert("Name".into(), "Ada Lovelace".into());
         p.rundown.push(a);
