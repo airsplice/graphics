@@ -11,7 +11,7 @@ below it.
 | Playout | `src/playout/` | what is on air, and the scene it makes at each moment; clocks |
 | Render | `src/render/` | drawing a scene off screen at the canvas size, with alpha |
 | Data | `src/data/` | data feeds: CSV, JSON and spreadsheet files, watched |
-| Remote | `src/remote/` | OSC, MIDI and MIDI Show Control listeners turning messages into commands |
+| Remote | `src/remote/` | OSC, MIDI and MIDI Show Control listeners turning messages into commands; the messages are read by airsplice-common's `crates/remote` (OSC, MSC) and `crates/midi` (the MIDI inputs) |
 | Project | `src/graphic/`, `src/project.rs` | the project (templates, layers, animations, the rundown, feeds), placeholders, starting templates, the sample sets and their themes, and the `.airsplice` file |
 
 Rules that hold the layers apart:
@@ -32,7 +32,9 @@ Rules that hold the layers apart:
 - Only `src/ui/` uses GPUI.
 - The `.airsplice` format belongs to airsplice-common's `crates/file`;
   `project` only fills in the `graphics` section. OMT, Syphon and Spout are
-  airsplice-common's crates too, as the other tools use them.
+  airsplice-common's crates too, as the other tools use them, and so are
+  OSC, MSC and MIDI in: `remote` keeps only what each address, command
+  and note does.
 
 ## Threads
 

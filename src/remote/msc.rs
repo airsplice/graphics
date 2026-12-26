@@ -20,85 +20,33 @@
 //! format can be any, or only video ones (0x30, Video General, to 0x3F)
 //! and All-types (0x7F).
 
+use airsplice_remote::msc::{Cue, Message, decode};
+pub use airsplice_remote::msc::{ALL_CALL, Filter, MAX_DEVICE};
+
 use super::Command;
-
-/// The all-call device ID: every device answers it.
-pub const ALL_CALL: u8 = 0x7f;
-/// The highest individual device ID (0x6F); 0x70 to 0x7E are groups.
-pub const MAX_DEVICE: u8 = 111;
-
-/// Which messages to answer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Filter {
-    /// Our device ID, 0 to [`MAX_DEVICE`]. The all-call is always answered.
-    pub device: u8,
-    /// Every command format (lighting, sound, video...), or only video
-    /// ones and All-types.
-    pub any_format: bool,
-}
-
-impl Default for Filter {
-    fn default() -> Self {
-        Self { device: 1, any_format: true }
-    }
-}
-
-/// Whether a command format is a video one: 0x30 (Video General) to 0x3F,
-/// or All-types.
-fn video_format(format: u8) -> bool {
-    matches!(format, 0x30..=0x3f | 0x7f)
-}
-
-/// A cue number's place in the rundown: a whole number from 1.
-fn entry(cue: &[u8]) -> Option<usize> {
-    let text = std::str::from_utf8(cue).ok()?;
-    let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
-    if whole.is_empty() || !whole.bytes().all(|b| b.is_ascii_digit()) || !fraction.bytes().all(|b| b == b'0') {
-        return None;
-    }
-    whole.parse().ok().filter(|n| *n >= 1)
-}
 
 /// The command an MSC message means and what to show for it, such as
 /// "GO 3"; `None` when it is not MSC, not for us, or not a command used.
 pub fn command(message: &[u8], filter: Filter) -> Option<(Command, String)> {
-    let [0xf0, 0x7f, device, 0x02, format, command, rest @ ..] = message else { return None };
-    let data = rest.strip_suffix(&[0xf7])?;
-    if *device != filter.device && *device != ALL_CALL {
-        return None;
-    }
-    if !filter.any_format && !video_format(*format) {
-        return None;
-    }
-    // The cue number runs to a 0 (before a cue list) or the end: none,
-    // or a whole one; anything else is not for us.
-    let cue_at = |data: &[u8]| -> Option<Option<usize>> {
-        let cue = data.split(|b| *b == 0).next().unwrap_or(&[]);
-        if cue.is_empty() { Some(None) } else { entry(cue).map(Some) }
+    let message = decode(message, filter)?;
+    let name = message.name();
+    // A cue number: none, or a whole one; anything else is not for us.
+    let go = |cue: Cue| match cue {
+        Cue::Entry(n) => Some((Command::Take(n), format!("{name} {n}"))),
+        Cue::None => Some((Command::Next, name.to_string())),
+        Cue::Other => None,
     };
-    let go = |name: &str, data: &[u8]| {
-        Some(match cue_at(data)? {
-            Some(n) => (Command::Take(n), format!("{name} {n}")),
-            None => (Command::Next, name.to_string()),
-        })
-    };
-    let off = |name: &str| match cue_at(data) {
-        Some(None) => Some((Command::OutAll, name.to_string())),
+    let off = |cue: Cue| match cue {
+        Cue::None => Some((Command::OutAll, name.to_string())),
         _ => None,
     };
-    match command {
-        0x01 => go("GO", data),
-        // Five bytes of time, then the cue.
-        0x04 => go("TIMED GO", data.get(5..).unwrap_or(&[])),
-        0x05 => {
-            let n = cue_at(data)??;
-            Some((Command::Cue(n), format!("LOAD {n}")))
-        }
-        0x02 => off("STOP"),
-        0x0b => off("GO OFF"),
-        0x08 => Some((Command::OutAll, "ALL OFF".into())),
-        0x0a => Some((Command::OutAll, "RESET".into())),
-        _ => None,
+    match message {
+        Message::Go(cue) | Message::TimedGo(cue) => go(cue),
+        Message::Load(Cue::Entry(n)) => Some((Command::Cue(n), format!("{name} {n}"))),
+        Message::Load(_) => None,
+        Message::Stop(cue) | Message::GoOff(cue) => off(cue),
+        Message::AllOff | Message::Reset => Some((Command::OutAll, name.into())),
+        Message::Resume(_) => None,
     }
 }
 
@@ -111,10 +59,7 @@ pub(crate) mod tests {
 
     /// An MSC message to `device` in `format`.
     pub fn msc(device: u8, format: u8, command: u8, data: &[u8]) -> Vec<u8> {
-        let mut m = vec![0xf0, 0x7f, device, 0x02, format, command];
-        m.extend(data);
-        m.push(0xf7);
-        m
+        airsplice_remote::msc::sysex(device, format, command, data)
     }
 
     fn run(m: &[u8], filter: Filter) -> Option<(Command, String)> {

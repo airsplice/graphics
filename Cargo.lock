@@ -68,16 +68,16 @@ version = "0.2.0"
 dependencies = [
  "airsplice-file",
  "airsplice-memory",
+ "airsplice-midi",
  "airsplice-omt",
+ "airsplice-remote",
  "airsplice-spout",
  "airsplice-syphon",
  "airsplice-ui",
- "alsa",
  "anyhow",
  "async-channel 2.5.0",
  "calamine",
  "chrono",
- "core-foundation-sys",
  "coremidi",
  "cosmic-text 0.19.0",
  "csv",
@@ -92,7 +92,6 @@ dependencies = [
  "raw-window-handle",
  "rayon",
  "resvg",
- "rosc",
  "serde",
  "serde_json",
  "serde_norway",
@@ -100,13 +99,23 @@ dependencies = [
  "tiny-skia 0.12.0",
  "unicode-segmentation",
  "usvg",
- "windows-sys 0.61.2",
  "winresource",
 ]
 
 [[package]]
 name = "airsplice-memory"
 version = "0.1.0"
+
+[[package]]
+name = "airsplice-midi"
+version = "0.1.0"
+dependencies = [
+ "alsa",
+ "core-foundation-sys",
+ "coremidi",
+ "log",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "airsplice-omt"
@@ -117,6 +126,13 @@ dependencies = [
  "log",
  "mdns-sd",
  "rayon",
+]
+
+[[package]]
+name = "airsplice-remote"
+version = "0.1.0"
+dependencies = [
+ "rosc",
 ]
 
 [[package]]
