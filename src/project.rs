@@ -22,9 +22,9 @@ pub const SECTION_VERSION: u64 = 1;
 /// The project in the `.airsplice` file at `path`.
 pub fn load(path: &Path) -> Result<Project> {
     let name = file_name(path);
-    let doc = airsplice_file::Document::read(path).with_context(|| name.clone())?;
-    let mut section = match doc.other.get(SECTION) {
-        Some(Value::Mapping(map)) => map.clone(),
+    // Only this section is read: see `airsplice_file::read_section`.
+    let mut section = match airsplice_file::read_section(path, SECTION).with_context(|| name.clone())? {
+        Some(Value::Mapping(map)) => map,
         Some(Value::Null) => Mapping::new(),
         Some(_) => bail!("{name}: {SECTION}: expected a mapping"),
         None => bail!("{name} has no graphics in it"),
@@ -74,14 +74,14 @@ fn make_folder(path: &Path) -> Result<()> {
 }
 
 fn write_locked(project: &Project, path: &Path, name: &str, _lock: airsplice_file::Lock) -> Result<()> {
-    let mut doc = match airsplice_file::Document::read(path) {
-        Ok(doc) => doc,
-        Err(airsplice_file::Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => airsplice_file::Document::default(),
-        Err(e) => bail!("{name} is not readable as an airsplice file ({e}), so it was left alone"),
-    };
     let Value::Mapping(section) = to_plain(project)? else { bail!("{name}: the project is not a mapping") };
-    doc.other.insert(SECTION.into(), airsplice_file::with_section_version(SECTION_VERSION, section).into());
-    doc.write(path).with_context(|| name.to_string())
+    // The other sections are carried over as the text they are, unread:
+    // a lighting show beside this project can be very large.
+    let section = airsplice_file::with_section_version(SECTION_VERSION, section);
+    airsplice_file::write_section(path, SECTION, &section).map_err(|e| match e {
+        airsplice_file::Error::Io(_) | airsplice_file::Error::Busy => anyhow::Error::new(e).context(name.to_string()),
+        e => anyhow::anyhow!("{name} is not readable as an airsplice file ({e}), so it was left alone"),
+})
 }
 
 /// `path` with the extension, when it has none.
