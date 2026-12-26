@@ -22,7 +22,7 @@ pub struct ScreenView {
 /// Open the window full screen on `display` (`uuid`, for its mode).
 pub fn open(display: DisplayId, uuid: String, studio: Entity<Studio>, main: AnyWindowHandle, cx: &mut App) -> anyhow::Result<WindowHandle<ScreenView>> {
     let options = WindowOptions {
-        // macOS: a plain window on the display, then `cover_screen`.
+        // macOS: a plain window on the display, then `cover_when_open`.
         // Elsewhere the system's full screen.
         window_bounds: Some(if cfg!(target_os = "macos") {
             WindowBounds::Windowed(cx.find_display(display).map_or_else(|| Bounds::maximized(Some(display), cx), |d| d.bounds()))
@@ -41,56 +41,14 @@ pub fn open(display: DisplayId, uuid: String, studio: Entity<Studio>, main: AnyW
         ..Default::default()
     };
     cx.open_window(options, |window, cx| {
-        // Not in tests: GPUI's test windows have no native window.
-        #[cfg(all(target_os = "macos", not(test)))]
-        if let Some(view) = native_view(window) {
-            // Not now: AppKit answers a change of frame or style by calling
-            // back into GPUI at once, which cannot be let in while a window
-            // is being opened ("RefCell already borrowed"). After this
-            // turn, and only if the window is still there.
-            let handle = window.window_handle();
-            cx.spawn(async move |cx| {
-                if handle.update(cx, |_, _, _| ()).is_ok() {
-                    cover_screen(view);
-                }
-            })
-            .detach();
-        }
-        #[cfg(not(all(target_os = "macos", not(test))))]
+        // Not in tests: GPUI's test windows have no native window and
+        // panic when asked for one.
+        #[cfg(not(test))]
+        airsplice_ui::screen::cover_when_open(window, cx);
+        #[cfg(test)]
         let _ = window;
         cx.new(|cx| ScreenView { studio: studio.downgrade(), uuid, main, shown: Vec::new(), _observe: cx.observe(&studio, |_, _, cx| cx.notify()) })
     })
-}
-
-/// macOS: over the whole screen, menu bar included, as show software does
-/// (see airsplice-player's output windows for why it is made borderless).
-#[cfg(all(target_os = "macos", not(test)))]
-fn cover_screen(view: usize) {
-    use objc2::msg_send;
-    use objc2::runtime::AnyObject;
-    use objc2_core_foundation::CGRect;
-    // NSMainMenuWindowLevel + 1, and on every Space, staying put, out of
-    // Cmd-` cycling, beside full-screen apps.
-    const ABOVE_MENU_BAR: isize = 24 + 1;
-    const BEHAVIOUR: usize = (1 << 0) | (1 << 4) | (1 << 6) | (1 << 8);
-    // NSWindowStyleMaskBorderless (0) with NSWindowStyleMaskFullSizeContentView.
-    const BORDERLESS: usize = 1 << 15;
-    unsafe {
-        let view = view as *mut AnyObject;
-        let ns_window: *mut AnyObject = msg_send![view, window];
-        if ns_window.is_null() {
-            return;
-        }
-        let screen: *mut AnyObject = msg_send![ns_window, screen];
-        if screen.is_null() {
-            return;
-        }
-        let frame: CGRect = msg_send![screen, frame];
-        let _: () = msg_send![ns_window, setStyleMask: BORDERLESS];
-        let _: () = msg_send![ns_window, setLevel: ABOVE_MENU_BAR];
-        let _: () = msg_send![ns_window, setCollectionBehavior: BEHAVIOUR];
-        let _: () = msg_send![ns_window, setFrame: frame, display: true];
-    }
 }
 
 impl Render for ScreenView {
@@ -123,14 +81,4 @@ impl Render for ScreenView {
             .child(half(fill))
             .when(mode == Screen::FillAndKey, |el| el.child(half(key)))
     }
-}
-
-/// The window's native view, as a number so it can be kept for later. It
-/// is only good on the main thread, and while the window is open.
-#[cfg(all(target_os = "macos", not(test)))]
-fn native_view(window: &Window) -> Option<usize> {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    let handle = HasWindowHandle::window_handle(window).ok()?;
-    let RawWindowHandle::AppKit(h) = handle.as_raw() else { return None };
-    Some(h.ns_view.as_ptr() as usize)
 }

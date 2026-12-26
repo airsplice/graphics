@@ -143,8 +143,10 @@ airsplice-player, airsplice-lighting and airsplice-display have, as they
 draw them; the rest in the same hand. gpui-component's controls ask for
 their icons by path (`icons/chevron-down.svg`), and get the same style
 from there: a control that starts using one not drawn yet shows nothing,
-so add it to `CONTROLS`. Unlike the other apps, this app's `theme.rs` and
-`widgets.rs` are its own.
+so add it to `CONTROLS`. The palette, the icons' frame and the plain
+drawing helpers are `airsplice-ui`'s, in the airsplice-common repository,
+shared with the other apps; `ui/theme.rs` adds `install`, which gives the
+palette to gpui-component's controls.
 
 ## Tests
 

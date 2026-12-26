@@ -41,6 +41,10 @@ chrono = { version = "0.4.45", default-features = false, features = ["clock", "s
 # share, under a `graphics` section. The crate lives in airsplice-player,
 # checked out beside this repository.
 airsplice-file = { path = "../common/crates/file" }
+# The palette and small components the apps share, the macOS screen
+# covering, and the allocator setting.
+airsplice-ui = { path = "../common/crates/ui" }
+airsplice-memory = { path = "../common/crates/memory" }
 serde_norway = "0.9.42"
 # Outputs: OMT, shared with airsplice-player and airsplice-display.
 airsplice-omt = { path = "../common/crates/omt" }
@@ -62,10 +66,8 @@ winresource = "0.1"
 # Compile GPUI's Metal shaders at launch (no separate Metal Toolchain).
 gpui = { version = "0.2.2", features = ["runtime_shaders"] }
 airsplice-syphon = { path = "../common/crates/syphon" }
-# The output windows' native window, to place them over the menu bar.
+# The Dock icon when run with `cargo run`.
 objc2 = "0.6"
-objc2-core-foundation = "0.3.2"
-raw-window-handle = "0.6"
 # MIDI Show Control and MIDI in through CoreMIDI (0.8: 0.9 needs a newer
 # core-foundation than GPUI's).
 coremidi = "0.8"
