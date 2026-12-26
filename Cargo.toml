@@ -96,5 +96,5 @@ lto = "thin"
 
 [patch.crates-io]
 # xattr (via GPUI) no longer builds on Linux with current libc; this uses
-# airsplice-player's patched copy, as the other Airsplice tools do.
+# airsplice-common's patched copy, as the other Airsplice tools do.
 xattr = { path = "../common/vendor/xattr" }
