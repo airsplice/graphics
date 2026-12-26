@@ -29,7 +29,8 @@ Rules that hold the layers apart:
   animation applied (`Look`: moved, scaled, faded, clipped).
 - `output` knows nothing of the UI or of playout: once a frame it asks its
   `Program` for a scene, draws it and sends the picture.
-- Only `src/ui/` uses GPUI.
+- Only `src/ui/` in the library uses GPUI; `src/main.rs`, which starts the
+  app, uses it too.
 - The `.airsplice` format belongs to airsplice-common's `crates/file`;
   `project` only fills in the `graphics` section. OMT, Syphon and Spout are
   airsplice-common's crates too, as the other tools use them, and so are
@@ -42,14 +43,18 @@ What is on air keeps its own time: nothing that reaches the outputs waits
 for the window's thread. A slow redraw, a dialog or a long edit holds the
 window up and nothing else.
 
-| Thread | Runs |
-|---|---|
-| UI (GPUI's main thread) | the window, and a 16 ms ticker for the window's own pictures: it takes in what happened on the stage without it (what is on air, what remotes cued and set), hands the stage the project when it changes and the cued item, and draws the designer's canvas and playout's preview itself. Takes and outs from keys and buttons go to the stage at once, with the time they were pressed |
-| `graphics-render` | 60 times a second, by the app's clock (`output::FPS`): moves playout on to that moment (holds run out, graphics that have gone are let go), and while anything moves, when it has just stopped, or after a change, builds the scene and draws it; keeps the latest picture for the window and the displays, and hands it to each output; sends the last picture again once a second while nothing changes. A picture that takes longer than a frame to draw is followed at once by the next, at the time it is by then |
-| `graphics-output` | one per output source, behind a queue of two: a slow one drops its own frames |
-| remote listeners | `remote-osc`, and one MIDI thread for MSC and notes. Each carries its commands out on the stage itself, as they arrive, timed from then; only what a listener says of itself (receiving, MIDI inputs) is sent to the UI |
-| `graphics-feeds` | reads the feeds' files, and reads one again when `notify` says it changed (`data::Live`); the window and the stage read the contents as last read |
-| `graphics-keep` | writes the working project and the settings (`working.json`, `settings.json`): the newest handed over, and what waits before the app quits |
+| Thread | Runs | Ends |
+|---|---|---|
+| UI (GPUI's main thread) | the window, and a 16 ms ticker for the window's own pictures: it takes in what happened on the stage without it (what is on air, what remotes cued and set), hands the stage the project when it changes and the cued item, and draws the designer's canvas and playout's preview itself. Takes and outs from keys and buttons go to the stage at once, with the time they were pressed | with the app |
+| `graphics-render` | 60 times a second, by the app's clock (`output::FPS`): moves playout on to that moment (holds run out, graphics that have gone are let go), and while anything moves, when it has just stopped, or after a change, builds the scene and draws it; keeps the latest picture for the window and the displays, and hands it to each output; sends the last picture again once a second while nothing changes. A picture that takes longer than a frame to draw is followed at once by the next, at the time it is by then. A panic in a frame is caught and reported (`Engine::fault`) and the thread goes on | joined when the engine is dropped, which the UI thread waits for |
+| `graphics-output` | one per output source, behind a queue of two: a slow one drops its own frames. One that panics ends; the render thread finds its queue closed, drops it and reports why in `Engine::problems` | detached, never joined: it ends when its queue is dropped, or when the output gives the thread back, so an output stuck inside its send is left behind |
+| remote listeners | `remote-osc`, and one MIDI thread for MSC and notes. Each carries its commands out on the stage itself, as they arrive, timed from then; only what a listener says of itself (receiving, MIDI inputs) is sent to the UI, on a queue with no bound | `remote-osc` is joined when `Remote` is dropped, on the UI thread (it wakes every 50 ms to look); `remote-midi` is started once and never ends |
+| `graphics-feeds` | reads the feeds' files, and reads one again when `notify` says it changed (`data::Live`); the window and the stage read the contents as last read. The file watcher's events reach it on a queue with no bound | detached: it ends within a moment of the `Live` being dropped, and is not waited for |
+| `graphics-keep` | writes the working project and the settings (`working.json`, `settings.json`): the newest handed over, and what waits before the app quits | joined when the document is dropped, which writes what waits first |
+
+rayon's pool, which draws a layer's pixels in parallel, is used from the
+render thread and from the UI thread (the designer's canvas and
+previews); it is not one of this app's threads.
 
 Saving a project to its file is written on GPUI's background executor.
 
@@ -98,15 +103,16 @@ that item uses as it was then.
 
 `Studio` (`ui/app/mod.rs`) is the root entity. It owns the project, the
 stage, the render engine, the feeds and remote control, and these
-models, each with plain unit tests:
+models, most with plain unit tests (`forms` has none; the window tests
+cover it):
 
 | Model | Holds |
 |---|---|
-| `document` | the project's file, unsaved changes, the working project and this computer's settings |
+| `document` | the project's file, whether it has unsaved changes, and the writer of the working project and this computer's settings (`graphics-keep`); the project and the settings themselves are fields of `Studio` |
 | `field` | the fields that can be typed in, and text being edited on the canvas: its text, selection, keys, placeholders as tokens and its own undo |
 | `forms` | the panels' gpui-component inputs and dropdowns: one per field or choice shown, kept in step with the project |
 | `color` | the color picker's hue, saturation and value |
-| `history` | the project before each change, to undo, and what was undone, to redo |
+| `history` | the project before each change, to undo, and what was undone, to redo: shared `Arc<Project>` states, the same copy that is handed to the stage and kept as the working project |
 
 What acts across them is `impl Studio`, one module per area: `design`
 (templates and layers, arranging and lining up; a template's fields
