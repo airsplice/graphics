@@ -41,7 +41,9 @@ impl Studio {
     pub(super) fn load_project(&mut self, project: Project, file: Option<PathBuf>) {
         let now = self.now();
         self.act(now, |p| p.clear());
-        self.history = super::history::History::new(&project);
+        let first = Arc::new(project.clone());
+        self.history = super::history::History::new(&first);
+        self.fresh = Some(first);
         self.project = project;
         self.doc.file = file;
         self.doc.dirty = false;

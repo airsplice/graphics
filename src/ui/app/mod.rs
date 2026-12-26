@@ -223,6 +223,9 @@ pub struct Studio {
     project_stale: bool,
     /// The project as the stage was last handed it.
     sent: Option<Arc<Project>>,
+    /// The copy a change has just made for history, for `publish` to hand
+    /// over rather than make another.
+    fresh: Option<Arc<Project>>,
     /// The cued item as the stage last had it from here, or here from it.
     cue_sent: Option<usize>,
     /// The cued item with what is being typed in its fields, as the stage
@@ -373,7 +376,7 @@ impl Studio {
             }
         });
         let mut studio = Studio {
-            history: history::History::new(&project),
+            history: history::History::new(&Arc::new(project.clone())),
             project,
             doc,
             settings,
@@ -384,6 +387,7 @@ impl Studio {
             on_air_changed: false,
             project_stale: false,
             sent: None,
+            fresh: None,
             cue_sent: None,
             typed: None,
             typed_for: None,
@@ -459,7 +463,7 @@ impl Studio {
         studio.apply_settings(cx);
         // The stage is handed the project as it was kept. (Not kept again:
         // it has not changed.)
-        let project = Arc::new(studio.project.clone());
+        let project = studio.history.current().clone();
         studio.sent = Some(project.clone());
         let on_air = studio.stage.publish(Desk { project: Some(project), auto_advance: studio.settings.auto_advance, ..Desk::default() });
         studio.on_air(on_air);
@@ -479,7 +483,11 @@ impl Studio {
     /// The project changed: keep it, hand it to the stage (what is on air
     /// is drawn again), and redraw.
     pub(super) fn changed(&mut self, cx: &mut Context<Self>) {
-        self.history.changed(&self.project);
+        // The one copy an edit makes: kept in history, and then handed to
+        // the stage and kept as the working project.
+        let now = Arc::new(self.project.clone());
+        self.history.changed(&now);
+        self.fresh = Some(now);
         self.touched(cx);
     }
 
@@ -504,7 +512,8 @@ impl Studio {
         // The stage's project is never other than the window's: handed
         // over whenever it differs, whatever changed it.
         let keep = std::mem::take(&mut self.project_stale);
-        let project = (keep || self.sent.as_deref() != Some(&self.project)).then(|| Arc::new(self.project.clone()));
+        let fresh = self.fresh.take();
+        let project = (keep || self.sent.as_deref() != Some(&self.project)).then(|| fresh.unwrap_or_else(|| Arc::new(self.project.clone())));
         if let Some(p) = &project {
             if keep {
                 self.doc.keep(p.clone());
@@ -529,6 +538,13 @@ impl Studio {
         self.cue_sent = self.item;
         let on_air = self.stage.publish(Desk { project, cued, auto_advance: self.settings.auto_advance, typed: self.typed.clone(), through: self.sets_through });
         self.on_air(on_air);
+    }
+
+    /// The project as it is now, shared with history when nothing has
+    /// changed since its last state.
+    fn project_arc(&self) -> Arc<Project> {
+        let last = self.history.current();
+        if **last == self.project { last.clone() } else { Arc::new(self.project.clone()) }
     }
 
     /// What is on air, from the stage: the window's copy.
@@ -858,7 +874,8 @@ impl Studio {
             // Nothing typed to take back: let the field go, as it was.
             self.editing = None;
         }
-        let Some(before) = self.history.undo(&self.project) else { return };
+        let now = self.project_arc();
+        let Some(before) = self.history.undo(&now) else { return };
         self.restore(before, cx);
     }
 
@@ -870,15 +887,18 @@ impl Studio {
             }
             self.editing = None;
         }
-        let Some(after) = self.history.redo(&self.project) else { return };
+        let now = self.project_arc();
+        let Some(after) = self.history.redo(&now) else { return };
         self.restore(after, cx);
     }
 
     /// Put an earlier (or later) state of the project in place, keeping
     /// what is selected where it still exists.
-    fn restore(&mut self, project: Project, cx: &mut Context<Self>) {
+    fn restore(&mut self, project: Arc<Project>, cx: &mut Context<Self>) {
         let feeds_changed = project.feeds != self.project.feeds;
-        self.project = project;
+        self.project = (*project).clone();
+        // The state history holds is the one handed to the stage.
+        self.fresh = Some(project);
         if self.template.as_deref().is_none_or(|id| self.project.template(id).is_none()) {
             self.template = self.project.templates.first().map(|t| t.id.clone());
             self.select_only(None);

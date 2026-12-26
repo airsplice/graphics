@@ -742,6 +742,20 @@ fn opening_or_creating_a_project_with_something_on_air_asks_first(cx: &mut gpui:
 }
 
 #[gpui::test]
+fn an_edit_makes_one_copy_that_history_the_stage_and_the_kept_project_share(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = studio(cx, no_outputs);
+    view.update(cx, |s, cx| {
+        s.new_template(crate::graphic::presets::Preset::Blank, cx);
+        let id = s.template.clone().unwrap();
+        s.add_item(&id, cx);
+        s.rename_item(0, "Renamed", cx);
+    });
+    assert!(view.read_with(cx, |s, _| s.sent.as_ref().is_some_and(|p| Arc::ptr_eq(p, s.history.current()))), "the copy handed to the stage is the one history holds");
+    view.update_in(cx, |s, window, cx| s.undo(&Undo, window, cx));
+    assert!(view.read_with(cx, |s, _| s.project.rundown[0].name != "Renamed" && s.sent.as_ref().is_some_and(|p| Arc::ptr_eq(p, s.history.current()) && **p == s.project)));
+}
+
+#[gpui::test]
 fn shapes_of_every_form_are_drawn_out_and_outlined_with_gradients(cx: &mut gpui::TestAppContext) {
     use crate::graphic::{Form, Paint};
     let (view, cx) = studio(cx, no_outputs);
