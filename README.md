@@ -12,8 +12,8 @@ from show software, a lighting desk or a MIDI controller.
 cargo run --release
 ```
 
-Building needs airsplice-player checked out beside this repository: the
-file format and output crates are used from it by path.
+The file format and output crates come from
+[airsplice-common](https://github.com/airsplice/common), which Cargo fetches.
 
 ## How it works
 

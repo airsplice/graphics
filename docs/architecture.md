@@ -30,9 +30,9 @@ Rules that hold the layers apart:
 - `output` knows nothing of the UI or of playout: once a frame it asks its
   `Program` for a scene, draws it and sends the picture.
 - Only `src/ui/` uses GPUI.
-- The `.airsplice` format belongs to airsplice-player's `crates/file`;
+- The `.airsplice` format belongs to airsplice-common's `crates/file`;
   `project` only fills in the `graphics` section. OMT, Syphon and Spout are
-  airsplice-player's crates, as airsplice-display uses them.
+  airsplice-common's crates too, as the other tools use them.
 
 ## Threads
 
