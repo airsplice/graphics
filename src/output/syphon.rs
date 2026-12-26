@@ -12,7 +12,7 @@ impl Syphon {
 }
 
 impl Sink for Syphon {
-    fn picture(&mut self, p: &Picture, _: bool, _: f64) {
+    fn picture(&mut self, p: &Picture, _: bool, _: f64, _: std::time::Instant) {
         self.0.publish(p.width, p.height, &p.bgra);
     }
 }

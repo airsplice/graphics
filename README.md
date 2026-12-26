@@ -208,12 +208,23 @@ released; the 0 is ignored. MIDI Show Control answers its device ID (0 to
 video ones. airsplice-lighting can play graphics from its cues over OSC or
 MSC.
 
+A remote's take, out or update is timed from when its message arrived and
+is in the next picture, whatever the window is doing. What is on air keeps
+its own time altogether: animations, holds, tickers and clocks are moved
+on and drawn 60 times a second on a thread of their own, so a busy window
+never freezes a graphic or makes one go out late.
+
 ## Projects
 
 The project being worked on is kept between launches, in the
 configuration folder (`~/Library/Application Support/airsplice-graphics`
-on macOS), with this computer's settings. **Save** writes an `.airsplice`
-file with the project under `graphics`.
+on macOS), with this computer's settings, written in the background as
+it changes and before the app quits. **Save** writes an `.airsplice`
+file with the project under `graphics`. The file is written in the
+background, so the window never waits on it; the title bar shows Edited
+until it is written, and edits made while it is being written still count
+as unsaved. If another Airsplice tool is saving the same file for more than
+5 seconds, the save stops with a notice and can be tried again.
 
 **One file for the whole show.** Every Airsplice tool reads and writes
 `.airsplice` files: the player's playlist under `player`, this project

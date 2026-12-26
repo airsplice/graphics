@@ -1,8 +1,16 @@
 //! What is kept between launches: the project being worked on and the file
 //! it came from (the working project, so nothing is lost on quitting), and
 //! this computer's settings (outputs, windows, remote control).
+//!
+//! Both are written on a thread of their own (`graphics-keep`): the
+//! window hands over what to keep and goes on, since the working project
+//! is kept at every change, each step of a drag included, and a big one
+//! takes a while to write. Only the newest handed over is written; what
+//! waits is written before the app quits ([`Document::flush`]).
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
 
 use serde::{Deserialize, Serialize};
 
@@ -17,16 +25,116 @@ struct Working {
     dirty: bool,
 }
 
+/// The working project as it is written: `Working`, around a project
+/// shared with whoever else holds it.
+#[derive(Serialize)]
+struct Kept<'a> {
+    file: &'a Option<PathBuf>,
+    project: &'a Project,
+    dirty: bool,
+}
+
+/// What waits to be written, the newest of each.
+#[derive(Default)]
+struct Waiting {
+    working: Option<(Option<PathBuf>, Arc<Project>, bool)>,
+    settings: Option<Settings>,
+    /// The thread is writing what it took.
+    writing: bool,
+    /// Nothing more will come: the thread ends once nothing waits.
+    closed: bool,
+}
+
+/// The thread that writes what is kept.
+struct Keeper {
+    waiting: Arc<(Mutex<Waiting>, Condvar)>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Keeper {
+    fn start(dir: PathBuf) -> Keeper {
+        let waiting: Arc<(Mutex<Waiting>, Condvar)> = Arc::default();
+        let theirs = waiting.clone();
+        let thread = std::thread::Builder::new()
+            .name("graphics-keep".into())
+            .spawn(move || {
+                let (lock, changed) = &*theirs;
+                let mut w = lock.lock().unwrap_or_else(|e| e.into_inner());
+                loop {
+                    let (working, settings) = (w.working.take(), w.settings.take());
+                    if working.is_none() && settings.is_none() {
+                        if w.closed {
+                            break;
+                        }
+                        w = changed.wait(w).unwrap_or_else(|e| e.into_inner());
+                        continue;
+                    }
+                    w.writing = true;
+                    drop(w);
+                    if let Some((file, project, dirty)) = working {
+                        keep_json(&dir.join("working.json"), &Kept { file: &file, project: &project, dirty });
+                    }
+                    if let Some(settings) = settings {
+                        keep_json(&dir.join("settings.json"), &settings);
+                    }
+                    w = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    w.writing = false;
+                    changed.notify_all();
+                }
+            })
+            .map_err(|e| log::warn!("nothing is kept between launches: {e}"))
+            .ok();
+        Keeper { waiting, thread }
+    }
+
+    fn put(&self, put: impl FnOnce(&mut Waiting)) {
+        // No thread: nothing would ever take it.
+        if self.thread.is_some() {
+            let (lock, changed) = &*self.waiting;
+            put(&mut lock.lock().unwrap_or_else(|e| e.into_inner()));
+            changed.notify_all();
+        }
+    }
+
+    /// Wait until everything handed over is written.
+    fn flush(&self) {
+        if self.thread.is_none() {
+            return;
+        }
+        let (lock, changed) = &*self.waiting;
+        let mut w = lock.lock().unwrap_or_else(|e| e.into_inner());
+        while w.working.is_some() || w.settings.is_some() || w.writing {
+            w = changed.wait(w).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+}
+
+impl Drop for Keeper {
+    /// What waits is written first.
+    fn drop(&mut self) {
+        self.put(|w| w.closed = true);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
 pub struct Document {
-    /// Where the working project and settings are kept; none in tests that
-    /// keep nothing.
-    dir: Option<PathBuf>,
+    /// Writes the working project and settings where they are kept; none
+    /// in tests that keep nothing.
+    keeper: Option<Keeper>,
     /// The project file last opened or saved.
     pub file: Option<PathBuf>,
     /// Changed since last saved to its file.
     pub dirty: bool,
     /// A save or open dialog is showing: another is not opened over it.
     pub dialog_open: bool,
+    /// Counts changes to the project, so a save that finishes later can
+    /// tell whether more was changed after what it wrote.
+    pub edits: u64,
+    /// Counts projects put in place (new, opened), so a save that finishes
+    /// later can tell the document is no longer the one it wrote.
+    pub generation: u64,
 }
 
 /// How a full-screen window on a display shows the graphics.
@@ -195,19 +303,33 @@ impl Document {
     pub fn open(dir: Option<PathBuf>) -> (Document, Project, Settings) {
         let working: Working = read_json(dir.as_ref().map(|d| d.join("working.json")));
         let settings: Settings = read_json(dir.as_ref().map(|d| d.join("settings.json")));
-        (Document { dir, file: working.file, dirty: working.dirty, dialog_open: false }, working.project, settings)
+        (Document { keeper: dir.map(Keeper::start), file: working.file, dirty: working.dirty, dialog_open: false, edits: 0, generation: 0 }, working.project, settings)
     }
 
-    /// Keep `project` as the working project.
-    pub fn keep(&self, project: &Project) {
-        if let Some(dir) = &self.dir {
-            keep_json(&dir.join("working.json"), &Working { file: self.file.clone(), project: project.clone(), dirty: self.dirty });
+    /// Keep `project` as the working project, with the file it is from
+    /// and whether it has unsaved changes, as they are now. It is written
+    /// off this thread; a project handed over before and not yet written
+    /// is dropped for this one.
+    pub fn keep(&self, project: Arc<Project>) {
+        if let Some(k) = &self.keeper {
+            let (file, dirty) = (self.file.clone(), self.dirty);
+            k.put(|w| w.working = Some((file, project, dirty)));
         }
     }
 
+    /// Keep the settings, written off this thread as the project is.
     pub fn keep_settings(&self, settings: &Settings) {
-        if let Some(dir) = &self.dir {
-            keep_json(&dir.join("settings.json"), settings);
+        if let Some(k) = &self.keeper {
+            let settings = settings.clone();
+            k.put(|w| w.settings = Some(settings));
+        }
+    }
+
+    /// Wait until what was handed over to keep is written: before
+    /// quitting.
+    pub fn flush(&self) {
+        if let Some(k) = &self.keeper {
+            k.flush();
         }
     }
 
@@ -230,11 +352,19 @@ mod tests {
         doc.file = Some(dir.join("Election.airsplice"));
         doc.dirty = true;
         let p = Project { width: 1280, height: 720, ..Project::default() };
-        doc.keep(&p);
+        // Older ones still waiting are dropped for the newest.
+        for width in [640, 800, 1280] {
+            doc.keep(Arc::new(Project { width, ..p.clone() }));
+        }
         doc.keep_settings(&Settings { omt: true, screens: vec![("d1".into(), Screen::FillAndKey)], ..Settings::default() });
+        doc.flush();
         let (again, project, settings) = Document::open(Some(dir.clone()));
         assert_eq!((project.width, again.dirty, again.name()), (1280, true, "Election".to_string()));
         assert!(settings.omt && settings.screens[0].1 == Screen::FillAndKey);
+        // Dropping the document writes what still waits.
+        again.keep(Arc::new(Project { width: 1920, ..p }));
+        drop(again);
+        assert_eq!(Document::open(Some(dir.clone())).1.width, 1920);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

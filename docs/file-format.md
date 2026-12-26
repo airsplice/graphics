@@ -6,7 +6,9 @@ Airsplice tools share, described in airsplice-player's
 can hold the whole show: airsplice-player's playlist (`player`),
 airsplice-lighting's show (`lighting`) and airsplice-display's monitors
 (`display`) too. Each tool opens its own section and keeps the others, and
-any key it does not know, when it writes the file back.
+any key it does not know, when it writes the file back. A save takes the
+file's lock (`<file>.lock`) and gives up after 5 seconds, from a background
+task, so another tool holding it never freezes the window.
 
 ```yaml
 version: 1

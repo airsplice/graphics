@@ -20,7 +20,7 @@ fn column(mut n: usize) -> String {
 
 impl Studio {
     pub(super) fn render_data(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let problems = self.feeds.problems();
+        let problems = self.feeds.contents().problems();
         let mut cards = Vec::new();
         for (i, f) in self.project.feeds.clone().iter().enumerate() {
             let problem = problems.get(&f.name).cloned();
@@ -85,7 +85,7 @@ impl Studio {
 
     /// A table feed's first cells, with column letters and row numbers.
     fn feed_table(&self, name: &str) -> Option<AnyElement> {
-        let rows = self.feeds.table(name)?;
+        let rows = self.feeds.contents().table(name)?;
         let cols = rows.iter().map(Vec::len).max().unwrap_or(0).min(SHOWN.0);
         let cell = |text: String, head: bool| {
             one_line(div().w(px(110.)).flex_none().px(px(6.)).py(px(2.)).text_xs().text_color(if head { Theme::text_placeholder() } else { Theme::text() }).border_r_1().border_color(Theme::border_variant())).child(text)

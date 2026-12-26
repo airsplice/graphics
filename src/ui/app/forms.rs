@@ -356,7 +356,7 @@ impl Studio {
             Pick::FeedSheet(i) => {
                 let mut out = vec![Choice::new("First sheet", "")];
                 if let Some(f) = self.project.feeds.get(i) {
-                    out.extend(self.feeds.sheets(&f.name).into_iter().map(|n| Choice::new(n.clone(), n)));
+                    out.extend(self.feeds.contents().sheets(&f.name).into_iter().map(|n| Choice::new(n.clone(), n)));
                     // A sheet asked for that the file does not have, shown as it is.
                     if !f.sheet.is_empty() && !out.iter().any(|c| c.value.as_ref() == f.sheet) {
                         out.push(Choice::new(format!("{} (missing)", f.sheet), f.sheet.clone()));

@@ -44,7 +44,7 @@ pub enum Phase {
     Out,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Playout {
     /// By playout layer: what is there, oldest first (those going out, then
     /// the one on air).
@@ -55,6 +55,12 @@ impl Playout {
     /// Take rundown entry `ix` (from 0) to air.
     pub fn take(&mut self, project: &Project, ix: usize, now: f64) {
         let Some(item) = project.rundown.get(ix) else { return };
+        self.take_item(item, now);
+    }
+
+    /// Take `item` to air, as it is given: its layer, what it does to the
+    /// others, and its field values.
+    pub fn take_item(&mut self, item: &Item, now: f64) {
         match item.on_take {
             OnTake::Replace => self.take_out_layer(item.layer, now),
             OnTake::Clear => self.take_out_all(now),
@@ -66,6 +72,12 @@ impl Playout {
     /// place. Whether it was on air with other values.
     pub fn update(&mut self, project: &Project, ix: usize) -> bool {
         let Some(item) = project.rundown.get(ix) else { return false };
+        self.update_item(item)
+    }
+
+    /// Put `item`'s field values, as given, into its graphic on air, in
+    /// place. Whether it was on air with other values.
+    pub fn update_item(&mut self, item: &Item) -> bool {
         let mut changed = false;
         for o in self.layers.values_mut().flatten().filter(|o| o.item == item.id && o.out.is_none()) {
             if o.fields != item.fields {

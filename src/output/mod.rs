@@ -1,8 +1,10 @@
-//! Drawing and sending: a thread renders each new scene at the canvas size,
-//! keeps the latest picture for the window and the full-screen outputs,
-//! and hands it to each output switched on (OMT, Syphon, Spout), each on a
-//! thread of its own behind a short queue, so a slow one drops its own
-//! frames and holds nothing else up.
+//! Drawing and sending: a thread asks the program for its scene at every
+//! frame, by the app's clock, and draws it at the canvas size whenever it
+//! has changed; it keeps the latest picture for the window and the
+//! full-screen outputs, and hands it to each output switched on (OMT,
+//! Syphon, Spout), each on a thread of its own behind a short queue, so a
+//! slow one drops its own frames and holds nothing else up. Nothing here
+//! waits for the window: what is on air keeps its own time.
 //!
 //! An output sends the picture with its alpha, as one source; or, with
 //! fill and key split, as two: the color on black ("Name Fill") and the
@@ -14,18 +16,47 @@
 mod syphon;
 
 use std::collections::BTreeMap;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::render::{Picture, Renderer, Scene};
+use crate::time::Clock;
 
 /// The name outputs are shared as, without a project name of its own.
 pub const NAME: &str = "Airsplice Graphics";
 
 /// How often the last picture is sent again while nothing changes.
 const RESEND: Duration = Duration::from_secs(1);
+
+/// Pictures a second: how often the program is asked for its scene, and
+/// the rate outputs are told. A picture that takes longer than a frame to
+/// draw is followed at once by the next, at the time it is by then.
+pub const FPS: f64 = 60.0;
+
+/// The program at one moment: its scene at `at`, seconds on the app's
+/// clock, and the canvas it is drawn on.
+pub struct Moment {
+    pub scene: Scene,
+    pub width: u32,
+    pub height: u32,
+    pub at: f64,
+}
+
+/// What the render thread draws. It is asked once a frame, on the render
+/// thread, and answers with the scene as it is at that moment when the
+/// picture has to be drawn again: something moves, has just stopped, or
+/// was changed.
+pub trait Program: Send + 'static {
+    fn frame(&mut self) -> Option<Moment>;
+}
+
+impl<F: FnMut() -> Option<Moment> + Send + 'static> Program for F {
+    fn frame(&mut self) -> Option<Moment> {
+        self()
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Kind {
@@ -69,8 +100,10 @@ pub enum Signal {
 
 /// Something that takes pictures.
 pub trait Sink: Send {
-    /// `alpha`: whether the picture's alpha carries anything.
-    fn picture(&mut self, picture: &Picture, alpha: bool, fps: f64);
+    /// `alpha`: whether the picture's alpha carries anything; `at`: the
+    /// moment the picture is of (its scene's time; for a picture sent
+    /// again, when it was sent again).
+    fn picture(&mut self, picture: &Picture, alpha: bool, fps: f64, at: Instant);
 }
 
 /// What starts an output: `open` in the app; tests put in their own.
@@ -92,9 +125,9 @@ pub fn open(kind: Kind, name: &str) -> anyhow::Result<Box<dyn Sink>> {
 struct Omt(airsplice_omt::Sender);
 
 impl Sink for Omt {
-    fn picture(&mut self, p: &Picture, alpha: bool, fps: f64) {
+    fn picture(&mut self, p: &Picture, alpha: bool, fps: f64, at: Instant) {
         let image = airsplice_omt::Image { alpha, ..airsplice_omt::Image::opaque(p.width as usize, p.height as usize, &p.bgra) };
-        self.0.picture(image, fps, Instant::now());
+        self.0.picture(image, fps, at);
     }
 }
 
@@ -103,7 +136,7 @@ struct Spout(airsplice_spout::Spout);
 
 #[cfg(target_os = "windows")]
 impl Sink for Spout {
-    fn picture(&mut self, p: &Picture, _: bool, _: f64) {
+    fn picture(&mut self, p: &Picture, _: bool, _: f64, _: Instant) {
         if let Err(e) = self.0.send(p.width, p.height, &p.bgra) {
             log::warn!("Spout: {e}");
         }
@@ -134,11 +167,6 @@ pub fn sources(settings: &Settings) -> Vec<(Kind, Signal, String)> {
     out
 }
 
-enum Job {
-    Draw { scene: Scene, width: u32, height: u32, fps: f64 },
-    Settings(Settings),
-}
-
 #[derive(Default)]
 struct Shared {
     latest: Option<Arc<Picture>>,
@@ -150,32 +178,27 @@ struct Shared {
 
 /// The render thread and the outputs.
 pub struct Engine {
-    tx: Option<SyncSender<Job>>,
+    tx: Option<Sender<Settings>>,
     shared: Arc<Mutex<Shared>>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Engine {
-    pub fn start(opener: Opener) -> Self {
-        // Scenes queue up only a little: the thread takes the newest.
-        let (tx, rx) = mpsc::sync_channel(4);
+    /// Start drawing `program` and sending it, a frame at a time by
+    /// `clock`.
+    pub fn start(opener: Opener, clock: Clock, program: impl Program) -> Self {
+        // Settings wait in a queue with no end, so the window never waits
+        // to hand them over.
+        let (tx, rx) = mpsc::channel();
         let shared = Arc::new(Mutex::new(Shared::default()));
         let s = shared.clone();
-        let thread = std::thread::Builder::new().name("graphics-render".into()).spawn(move || run(rx, s, opener)).ok();
+        let thread = std::thread::Builder::new().name("graphics-render".into()).spawn(move || run(rx, s, opener, clock, program)).ok();
         Engine { tx: Some(tx), shared, thread }
-    }
-
-    /// Draw `scene` and send it.
-    pub fn draw(&self, scene: Scene, width: u32, height: u32, fps: f64) {
-        if let Some(tx) = &self.tx {
-            // Full: the thread is behind, and will take a newer one.
-            let _ = tx.try_send(Job::Draw { scene, width, height, fps });
-        }
     }
 
     pub fn configure(&self, settings: Settings) {
         if let Some(tx) = &self.tx {
-            let _ = tx.send(Job::Settings(settings));
+            let _ = tx.send(settings);
         }
     }
 
@@ -203,63 +226,70 @@ impl Drop for Engine {
     }
 }
 
+/// A picture on its way to an output: whether its alpha carries anything,
+/// the frame rate, and the moment it is of.
+type Sent = (Arc<Picture>, bool, f64, Instant);
+
 /// An output source on its own thread.
 struct Source {
     signal: Signal,
-    tx: SyncSender<(Arc<Picture>, bool, f64)>,
+    tx: SyncSender<Sent>,
     _thread: JoinHandle<()>,
 }
 
-fn run(rx: Receiver<Job>, shared: Arc<Mutex<Shared>>, opener: Opener) {
-    let mut renderer = Renderer::new();
-    let mut sources: BTreeMap<(Kind, Signal), (String, Source)> = BTreeMap::new();
-    let mut last: Option<(Arc<Picture>, bool, f64)> = None;
-    let send = |sources: &BTreeMap<(Kind, Signal), (String, Source)>, picture: &Arc<Picture>, alpha: bool, fps: f64| {
-        // Fill and key made once each, whichever outputs want them.
-        let mut fill: Option<Arc<Picture>> = None;
-        let mut key: Option<Arc<Picture>> = None;
-        for (_, s) in sources.values() {
-            let p = match s.signal {
-                Signal::Program => picture.clone(),
-                Signal::Fill => fill.get_or_insert_with(|| Arc::new(picture.fill())).clone(),
-                Signal::Key => key.get_or_insert_with(|| Arc::new(picture.key())).clone(),
-            };
-            match s.tx.try_send((p, alpha && s.signal == Signal::Program, fps)) {
-                Ok(()) | Err(TrySendError::Full(_)) => {}
-                Err(TrySendError::Disconnected(_)) => {}
-            }
+type Sources = BTreeMap<(Kind, Signal), (String, Source)>;
+
+/// Hand `picture` to every source.
+fn send(sources: &Sources, picture: &Arc<Picture>, alpha: bool, at: Instant) {
+    // Fill and key made once each, whichever outputs want them.
+    let mut fill: Option<Arc<Picture>> = None;
+    let mut key: Option<Arc<Picture>> = None;
+    for (_, s) in sources.values() {
+        let p = match s.signal {
+            Signal::Program => picture.clone(),
+            Signal::Fill => fill.get_or_insert_with(|| Arc::new(picture.fill())).clone(),
+            Signal::Key => key.get_or_insert_with(|| Arc::new(picture.key())).clone(),
+        };
+        // Full: that output is behind, and drops this one itself.
+        match s.tx.try_send((p, alpha && s.signal == Signal::Program, FPS, at)) {
+            Ok(()) | Err(TrySendError::Full(_)) => {}
+            Err(TrySendError::Disconnected(_)) => {}
         }
-    };
+    }
+}
+
+fn run(rx: Receiver<Settings>, shared: Arc<Mutex<Shared>>, opener: Opener, clock: Clock, mut program: impl Program) {
+    let mut renderer = Renderer::new();
+    let mut sources = Sources::new();
+    // The last picture drawn, and when a picture was last sent.
+    let mut last: Option<(Arc<Picture>, bool)> = None;
+    let mut sent = Instant::now();
+    let interval = 1.0 / FPS;
+    // When the next frame is due, on the clock.
+    let mut due = clock.now();
     loop {
-        let job = match rx.recv_timeout(RESEND) {
-            Ok(job) => job,
-            Err(RecvTimeoutError::Timeout) => {
-                if let Some((p, alpha, fps)) = &last {
-                    send(&sources, p, *alpha, *fps);
+        // Until the frame is due, only settings are waited for. (No longer
+        // than a frame, whatever the clock says: a test's clock stands.)
+        let wait = (due - clock.now()).clamp(0.0, interval);
+        match rx.recv_timeout(Duration::from_secs_f64(wait)) {
+            Ok(settings) => {
+                configure(&settings, &mut sources, &shared, opener);
+                // An output just opened gets the picture as it is.
+                if let Some((p, alpha)) = &last {
+                    send(&sources, p, *alpha, clock.instant(clock.now()));
+                    sent = Instant::now();
                 }
                 continue;
             }
+            Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
-        };
-        match job {
-            Job::Settings(settings) => {
-                configure(&settings, &mut sources, &shared, opener);
-                if let Some((p, alpha, fps)) = &last {
-                    send(&sources, p, *alpha, *fps);
-                }
-            }
-            Job::Draw { mut scene, mut width, mut height, mut fps } => {
-                // Only the newest scene waiting is drawn.
-                while let Ok(job) = rx.try_recv() {
-                    match job {
-                        Job::Draw { scene: s, width: w, height: h, fps: f } => {
-                            (scene, width, height, fps) = (s, w, h, f);
-                        }
-                        // Settings are never skipped: they apply before
-                        // the newest picture is sent.
-                        Job::Settings(settings) => configure(&settings, &mut sources, &shared, opener),
-                    }
-                }
+        }
+        // Frames are due an interval apart, so they do not drift; behind
+        // (a picture took longer than that to draw), the next is due now
+        // and none is made up for.
+        due = (due + interval).max(clock.now());
+        match program.frame() {
+            Some(Moment { scene, width, height, at }) => {
                 let started = Instant::now();
                 let picture = Arc::new(renderer.render(&scene, width, height));
                 let alpha = picture.has_alpha();
@@ -268,8 +298,17 @@ fn run(rx: Receiver<Job>, shared: Arc<Mutex<Shared>>, opener: Opener) {
                     s.latest = Some(picture.clone());
                     s.draw_ms = started.elapsed().as_secs_f64() * 1000.0;
                 }
-                send(&sources, &picture, alpha, fps);
-                last = Some((picture, alpha, fps));
+                send(&sources, &picture, alpha, clock.instant(at));
+                last = Some((picture, alpha));
+                sent = Instant::now();
+            }
+            None => {
+                if sent.elapsed() >= RESEND
+                    && let Some((p, alpha)) = &last
+                {
+                    send(&sources, p, *alpha, clock.instant(clock.now()));
+                    sent = Instant::now();
+                }
             }
         }
     }
@@ -277,7 +316,7 @@ fn run(rx: Receiver<Job>, shared: Arc<Mutex<Shared>>, opener: Opener) {
 
 /// Open the outputs `settings` asks for and close the others; why any
 /// would not open is kept for the settings to show.
-fn configure(settings: &Settings, sources: &mut BTreeMap<(Kind, Signal), (String, Source)>, shared: &Mutex<Shared>, opener: Opener) {
+fn configure(settings: &Settings, sources: &mut Sources, shared: &Mutex<Shared>, opener: Opener) {
     let want = sources_of(settings);
     sources.retain(|k, (name, _)| want.get(k) == Some(name));
     let mut problems = BTreeMap::new();
@@ -302,12 +341,12 @@ fn sources_of(settings: &Settings) -> BTreeMap<(Kind, Signal), String> {
 }
 
 fn start_source(signal: Signal, mut sink: Box<dyn Sink>) -> Source {
-    let (tx, rx) = mpsc::sync_channel::<(Arc<Picture>, bool, f64)>(2);
+    let (tx, rx) = mpsc::sync_channel::<Sent>(2);
     let thread = std::thread::Builder::new()
         .name("graphics-output".into())
         .spawn(move || {
-            while let Ok((p, alpha, fps)) = rx.recv() {
-                sink.picture(&p, alpha, fps);
+            while let Ok((p, alpha, fps, at)) = rx.recv() {
+                sink.picture(&p, alpha, fps, at);
             }
         })
         .expect("start an output thread");
@@ -329,7 +368,7 @@ mod tests {
     struct Recorder(String);
 
     impl Sink for Recorder {
-        fn picture(&mut self, p: &Picture, alpha: bool, _: f64) {
+        fn picture(&mut self, p: &Picture, alpha: bool, _: f64, _: Instant) {
             let i = ((p.height / 2 * p.width + p.width / 2) * 4) as usize;
             let signal = if self.0.ends_with("Fill") {
                 Signal::Fill
@@ -351,7 +390,7 @@ mod tests {
     struct Null;
 
     impl Sink for Null {
-        fn picture(&mut self, _: &Picture, _: bool, _: f64) {}
+        fn picture(&mut self, _: &Picture, _: bool, _: f64, _: Instant) {}
     }
 
     fn opening(_: Kind, name: &str) -> anyhow::Result<Box<dyn Sink>> {
@@ -360,17 +399,66 @@ mod tests {
     }
 
     #[test]
-    fn settings_queued_behind_pictures_are_applied_not_skipped() {
-        // Waiting before the thread runs: a picture, new settings, a newer
-        // picture. The older picture is skipped; the settings are not.
-        let (tx, rx) = mpsc::sync_channel(4);
-        let draw = || Job::Draw { scene: Scene::default(), width: 8, height: 8, fps: 30.0 };
-        tx.send(draw()).unwrap();
-        tx.send(Job::Settings(Settings { on: vec![Kind::Omt], split: false, name: "Queued".into() })).unwrap();
-        tx.send(draw()).unwrap();
+    fn settings_waiting_are_all_applied_in_order() {
+        // Waiting before the thread runs: two lots of settings. Neither
+        // is skipped for the other, and the thread ends once the engine
+        // has gone.
+        let (tx, rx) = mpsc::channel();
+        tx.send(Settings { on: vec![Kind::Omt], split: false, name: "Queued".into() }).unwrap();
+        tx.send(Settings { on: vec![Kind::Omt], split: false, name: "Queued again".into() }).unwrap();
         drop(tx);
-        run(rx, Arc::new(Mutex::new(Shared::default())), opening);
-        assert_eq!(*OPENED.lock().unwrap(), ["Queued"]);
+        run(rx, Arc::new(Mutex::new(Shared::default())), opening, Clock::new(), || None);
+        assert_eq!(*OPENED.lock().unwrap(), ["Queued", "Queued again"]);
+    }
+
+    /// The moments the pictures a timing output was given are of.
+    static TIMES: Mutex<Vec<Instant>> = Mutex::new(Vec::new());
+    static TIMED_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    struct Timed;
+
+    impl Sink for Timed {
+        fn picture(&mut self, _: &Picture, _: bool, fps: f64, at: Instant) {
+            assert_eq!(fps, FPS);
+            TIMES.lock().unwrap().push(at);
+        }
+    }
+
+    fn timed(_: Kind, _: &str) -> anyhow::Result<Box<dyn Sink>> {
+        TIMED_OPEN.store(true, std::sync::atomic::Ordering::SeqCst);
+        Ok(Box::new(Timed))
+    }
+
+    #[test]
+    fn the_program_is_asked_at_every_frame_and_pictures_carry_its_time() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let clock = Clock::new();
+        // Asked without anyone pushing; once the output is open it gives
+        // three frames, of times of its own choosing, then nothing.
+        let asked = Arc::new(AtomicUsize::new(0));
+        let (theirs, mut given) = (asked.clone(), 0);
+        let engine = Engine::start(timed, clock.clone(), move || {
+            theirs.fetch_add(1, Ordering::SeqCst);
+            (TIMED_OPEN.load(Ordering::SeqCst) && given < 3).then(|| {
+                given += 1;
+                Moment { scene: Scene::default(), width: 16, height: 16, at: given as f64 / 100.0 }
+            })
+        });
+        let started = Instant::now();
+        std::thread::sleep(Duration::from_millis(500));
+        let (frames, elapsed) = (asked.load(Ordering::SeqCst) as f64, started.elapsed().as_secs_f64());
+        assert!(frames >= 10.0 && frames <= elapsed * FPS + 3.0, "{frames} frames in {elapsed} s");
+        engine.configure(Settings { on: vec![Kind::Omt], split: false, name: "Timed".into() });
+        // The three, each stamped with its scene's time, and then the
+        // last of them again once a second, stamped with when.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while TIMES.lock().unwrap().len() < 4 {
+            assert!(Instant::now() < deadline, "{:?}", TIMES.lock().unwrap());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let times = TIMES.lock().unwrap().clone();
+        assert_eq!(times[..3], [0.01, 0.02, 0.03].map(|at| clock.instant(at)));
+        assert!(times[3] > clock.instant(1.0) && times[3] <= clock.instant(clock.now()), "sent again, at its own time");
     }
 
     #[test]
@@ -383,8 +471,6 @@ mod tests {
 
     #[test]
     fn pictures_reach_the_outputs_split_into_fill_and_key() {
-        let engine = Engine::start(recorder);
-        engine.configure(Settings { on: vec![Kind::Omt], split: true, name: "Test".into() });
         // Half see-through red over the middle of a small canvas.
         let scene = Scene {
             layers: vec![Drawn {
@@ -393,7 +479,11 @@ mod tests {
                 look: Look::default(),
             }],
         };
-        engine.draw(scene, 64, 36, 60.0);
+        // Drawn once, before or after the outputs open: they get it
+        // either way.
+        let mut scene = Some(scene);
+        let engine = Engine::start(recorder, Clock::new(), move || scene.take().map(|scene| Moment { scene, width: 64, height: 36, at: 0.0 }));
+        engine.configure(Settings { on: vec![Kind::Omt], split: true, name: "Test".into() });
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             let got = GOT.lock().unwrap().clone();
