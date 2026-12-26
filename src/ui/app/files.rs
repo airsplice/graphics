@@ -59,16 +59,26 @@ impl Studio {
 
     /// Replace the project, asking first unless there is nothing to lose.
     fn replace_project(&mut self, project: Project, file: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_empty() || !self.doc.dirty {
+        // Loading takes everything off air, which is a loss too, saved or not.
+        let on_air = !self.stage.on_air().0.is_empty();
+        let unsaved = !self.is_empty() && self.doc.dirty;
+        if !on_air && !unsaved {
             self.load_project(project, file);
             self.apply_settings(cx);
             cx.notify();
             return;
         }
-        let detail = match &self.doc.file {
-            Some(f) => format!("Changes not saved to {} are lost.", f.display()),
-            None => "This project has not been saved to a file.".into(),
+        let mut detail = match (&self.doc.file, unsaved) {
+            (_, false) => String::new(),
+            (Some(f), true) => format!("Changes not saved to {} are lost.", f.display()),
+            (None, true) => "This project has not been saved to a file.".into(),
         };
+        if on_air {
+            if !detail.is_empty() {
+                detail.push(' ');
+            }
+            detail.push_str("Everything on air goes off air.");
+        }
         let answer = window.prompt(PromptLevel::Warning, "Replace the current project?", Some(&detail), &["Replace", "Cancel"], cx);
         cx.spawn_in(window, async move |this, cx| {
             if answer.await == Ok(0) {

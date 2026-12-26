@@ -712,6 +712,36 @@ fn drawing_the_designer_does_not_write_measured_boxes_into_the_project(cx: &mut 
 }
 
 #[gpui::test]
+fn opening_or_creating_a_project_with_something_on_air_asks_first(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = studio(cx, no_outputs);
+    view.update(cx, |s, cx| {
+        s.new_template(crate::graphic::presets::Preset::Blank, cx);
+        let id = s.template.clone().unwrap();
+        s.add_item(&id, cx);
+        // Nothing unsaved: only the air is at stake.
+        s.doc.dirty = false;
+        s.take_item(0, cx);
+    });
+    assert!(view.read_with(cx, |s, _| !s.stage.on_air().0.is_empty() && !s.doc.dirty));
+    view.update_in(cx, |s, window, cx| s.new_project(&NewProject, window, cx));
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt(), "asked first");
+    assert!(view.read_with(cx, |s, _| !s.stage.on_air().0.is_empty() && !s.project.templates.is_empty()), "nothing happened yet");
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |s, _| !s.stage.on_air().0.is_empty() && !s.project.templates.is_empty()), "cancelled: still on air");
+    view.update_in(cx, |s, window, cx| s.new_project(&NewProject, window, cx));
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Replace");
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |s, _| s.stage.on_air().0.is_empty() && s.project.templates.is_empty()), "replaced, and off air");
+    // With nothing on air and nothing unsaved there is no question.
+    view.update_in(cx, |s, window, cx| s.new_project(&NewProject, window, cx));
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+}
+
+#[gpui::test]
 fn shapes_of_every_form_are_drawn_out_and_outlined_with_gradients(cx: &mut gpui::TestAppContext) {
     use crate::graphic::{Form, Paint};
     let (view, cx) = studio(cx, no_outputs);
