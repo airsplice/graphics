@@ -90,6 +90,8 @@ pub struct Feeds {
     watcher: Option<notify::RecommendedWatcher>,
     events: Receiver<notify::Result<notify::Event>>,
     last_stamps: Instant,
+    /// The project file's folder.
+    folder: Option<PathBuf>,
 }
 
 struct Source {
@@ -192,7 +194,7 @@ impl Feeds {
             }
         };
 
-        let mut feeds = Feeds { sources, ignored, watcher, events, last_stamps: Instant::now() };
+        let mut feeds = Feeds { sources, ignored, watcher, events, last_stamps: Instant::now(), folder: base.map(Path::to_path_buf) };
         feeds.read_dirty();
         feeds
     }
@@ -234,6 +236,7 @@ impl Feeds {
         Contents {
             entries: self.sources.iter().map(|s| Entry { name: s.name.clone(), sheets: s.sheets.clone(), content: s.content.clone(), problem: s.problem.clone() }).collect(),
             ignored: self.ignored.clone(),
+            folder: self.folder.clone(),
         }
     }
 
@@ -322,6 +325,11 @@ impl Source {
 }
 
 impl Data for Feeds {
+    fn folder(&self) -> Option<PathBuf> {
+        self.folder.clone()
+    }
+
+
     fn value(&self, feed: &str, reference: &str) -> Option<String> {
         self.contents().value(feed, reference)
     }
@@ -347,6 +355,8 @@ pub struct Contents {
     entries: Vec<Entry>,
     /// Feeds that are not read: no name, or a name already taken.
     ignored: BTreeMap<String, String>,
+    /// The project file's folder, which pictures' relative paths are from.
+    folder: Option<PathBuf>,
 }
 
 impl Contents {
@@ -386,6 +396,11 @@ impl Contents {
 }
 
 impl Data for Contents {
+    fn folder(&self) -> Option<PathBuf> {
+        self.folder.clone()
+    }
+
+
     fn value(&self, feed: &str, reference: &str) -> Option<String> {
         match self.entry(feed)?.content.as_deref()? {
             Content::Table(rows) => table_value(rows, reference.trim()),
@@ -458,6 +473,8 @@ impl Live {
     pub fn new(feeds: &[Feed], base: Option<&Path>) -> Self {
         let reader = Reader::default();
         if feeds.is_empty() {
+            // No feeds to read, but pictures still find their folder.
+            reader.put(Contents { folder: base.map(Path::to_path_buf), ..Contents::default() });
             return Live { reader, _stop: None };
         }
         let (stop, stopped) = channel::<()>();
@@ -500,6 +517,11 @@ impl Live {
 }
 
 impl Data for Live {
+    fn folder(&self) -> Option<PathBuf> {
+        self.contents().folder()
+    }
+
+
     fn value(&self, feed: &str, reference: &str) -> Option<String> {
         self.contents().value(feed, reference)
     }
@@ -1042,6 +1064,15 @@ mod tests {
         dir.write("s.tmp", "6,2\n");
         std::fs::rename(dir.0.join("s.tmp"), dir.0.join("s.csv")).unwrap();
         assert!(poll_until(&mut feeds, |f| f.value("S", "A1").as_deref() == Some("6")), "the replacement was not seen");
+    }
+
+    #[test]
+    fn the_contents_know_the_project_folder_with_feeds_or_without() {
+        let dir = TempDir::new("folder");
+        dir.write("s.csv", "1,2\n");
+        assert_eq!(Live::new(&[], Some(&dir.0)).folder().as_deref(), Some(dir.0.as_path()));
+        assert_eq!(Live::new(&[feed("S", "s.csv", "")], Some(&dir.0)).folder().as_deref(), Some(dir.0.as_path()));
+        assert_eq!(Live::new(&[], None).folder(), None);
     }
 
     #[test]

@@ -285,7 +285,7 @@ fn item_scene(project: &Project, t: &Template, item: &Item, data: &dyn Data, now
         let content = match &layer.kind {
             LayerKind::Text { text, style } => Content::Text { text: fill(text, &fields, data), style: style.clone() },
             LayerKind::Shape { form, fill, radius, stroke } => Content::Shape { form: *form, fill: *fill, radius: *radius, stroke: *stroke },
-            LayerKind::Image { path, fit } => Content::Image { path: path.clone(), fit: *fit },
+            LayerKind::Image { path, fit } => Content::Image { path: crate::graphic::resolve(data.folder().as_deref(), path), fit: *fit },
             LayerKind::Ticker { items, style, speed, separator } => {
                 let items = match items {
                     // Filled first: a field can hold several lines.
@@ -364,6 +364,34 @@ mod tests {
         b.fields.insert("Name".into(), "Grace Hopper".into());
         p.rundown.push(b);
         p
+    }
+
+    #[test]
+    fn a_pictures_relative_path_is_from_the_project_files_folder() {
+        struct Folder(Option<std::path::PathBuf>);
+        impl Data for Folder {
+            fn value(&self, _: &str, _: &str) -> Option<String> {
+                None
+            }
+            fn values(&self, _: &str, _: &str) -> Vec<String> {
+                Vec::new()
+            }
+            fn folder(&self) -> Option<std::path::PathBuf> {
+                self.0.clone()
+            }
+        }
+        let mut p = project();
+        for path in ["logos/a.png", "/elsewhere/b.png"] {
+            let layer = Layer { kind: LayerKind::Image { path: path.into(), fit: Fit::Contain }, ..p.templates[0].layers[0].clone() };
+            p.templates[0].layers.push(layer);
+        }
+        let mut on = Playout::default();
+        on.take(&p, 0, 0.0);
+        let pictures = |data: &dyn Data| -> Vec<std::path::PathBuf> {
+            on.scene(&p, data, 5.0, 0.0).layers.iter().filter_map(|d| if let Content::Image { path, .. } = &d.content { Some(path.clone()) } else { None }).collect()
+        };
+        assert_eq!(pictures(&Folder(Some("/shows/election".into()))), [std::path::PathBuf::from("/shows/election/logos/a.png"), "/elsewhere/b.png".into()], "the absolute one as it was");
+        assert_eq!(pictures(&NoData), [std::path::PathBuf::from("logos/a.png"), "/elsewhere/b.png".into()], "no file yet: as written");
     }
 
     fn text(scene: &Scene) -> Vec<String> {

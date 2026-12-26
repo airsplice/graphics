@@ -713,7 +713,43 @@ pub struct Feed {
     pub other: Other,
 }
 
+/// A picture's path as it is read: one written relative is from the
+/// project file's `folder`; an absolute one, or any when the project has no
+/// file yet, is as written.
+pub fn resolve(folder: Option<&std::path::Path>, path: &std::path::Path) -> PathBuf {
+    match folder {
+        Some(folder) if path.is_relative() => folder.join(path),
+        _ => path.to_path_buf(),
+    }
+}
+
+/// A picture's path as it is stored: relative to the project file's
+/// `folder`, written with `/` so the file moves between computers, when
+/// the picture is in that folder or under it; otherwise as it is.
+pub fn stored(folder: &std::path::Path, path: &std::path::Path) -> PathBuf {
+    match path.strip_prefix(folder) {
+        Ok(rest) if path.is_absolute() && !rest.as_os_str().is_empty() => rest.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/").into(),
+        _ => path.to_path_buf(),
+    }
+}
+
 impl Project {
+    /// This project with its pictures' paths as [`stored`] for a file in
+    /// `folder`, when any would change.
+    pub fn with_stored_paths(&self, folder: &std::path::Path) -> std::borrow::Cow<'_, Project> {
+        let changes = |l: &Layer| matches!(&l.kind, LayerKind::Image { path, .. } if stored(folder, path) != *path);
+        if !self.templates.iter().any(|t| t.layers.iter().any(changes)) {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        let mut p = self.clone();
+        for l in p.templates.iter_mut().flat_map(|t| t.layers.iter_mut()) {
+            if let LayerKind::Image { path, .. } = &mut l.kind {
+                *path = stored(folder, path);
+            }
+        }
+        std::borrow::Cow::Owned(p)
+    }
+
     pub fn template(&self, id: &str) -> Option<&Template> {
         self.templates.iter().find(|t| t.id == id)
     }
@@ -761,6 +797,20 @@ impl Template {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pictures_are_stored_relative_to_the_project_file_when_they_are_in_its_folder() {
+        use std::path::Path;
+        let folder = Path::new("/shows/election");
+        assert_eq!(stored(folder, Path::new("/shows/election/logo.png")), Path::new("logo.png"), "beside it");
+        assert_eq!(stored(folder, Path::new("/shows/election/art/bugs/logo.png")), Path::new("art/bugs/logo.png"), "under it, with / between");
+        assert_eq!(stored(folder, Path::new("/shows/other/logo.png")), Path::new("/shows/other/logo.png"), "elsewhere: as it was");
+        assert_eq!(stored(folder, Path::new("/shows/election-2/logo.png")), Path::new("/shows/election-2/logo.png"), "a folder that only starts the same");
+        assert_eq!(stored(folder, Path::new("art/logo.png")), Path::new("art/logo.png"), "already relative");
+        assert_eq!(resolve(Some(folder), Path::new("art/logo.png")), Path::new("/shows/election/art/logo.png"));
+        assert_eq!(resolve(Some(folder), Path::new("/x/logo.png")), Path::new("/x/logo.png"));
+        assert_eq!(resolve(None, Path::new("art/logo.png")), Path::new("art/logo.png"));
+    }
 
     #[test]
     fn colors_are_written_as_hex() {

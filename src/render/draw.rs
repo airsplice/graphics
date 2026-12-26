@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use rayon::prelude::*;
 use tiny_skia::{FillRule, FilterQuality, GradientStop, IntSize, LinearGradient, Mask, Paint, PathBuilder, Pattern, Pixmap, Point, Rect, Shader, SpreadMode, Transform};
@@ -15,6 +15,11 @@ use crate::graphic::{self, Color, Fit, Form, Frame, Sizing, TextStyle};
 
 /// Frames an unused picture is kept for.
 const KEEP_FRAMES: u64 = 600;
+
+/// How long a picture file's size and time are trusted before they are
+/// looked at again: a stat for every image layer at every frame would be
+/// file work on the thread that draws air.
+const RECHECK: Duration = Duration::from_secs(1);
 /// Coordinates beyond this are treated as nonsense and not drawn.
 const FAR: f32 = 1e7;
 
@@ -26,12 +31,16 @@ pub struct Renderer {
     /// For keeping an outline inside its shape.
     inside: Option<Mask>,
     frame: u64,
+    /// How often a picture file is looked at for a change.
+    recheck: Duration,
 }
 
 /// A decoded picture, with what its file was when read.
 struct Image {
-    modified: Option<SystemTime>,
-    len: u64,
+    /// The file's modified time and size, none when it was not there.
+    stamp: Option<(Option<SystemTime>, u64)>,
+    /// When the stamp was last looked at.
+    checked: Instant,
     /// None when the file would not decode.
     source: Option<Source>,
     used: u64,
@@ -60,7 +69,7 @@ fn fitted(w: f32, h: f32, f: Frame, fit: Fit) -> (f32, f32) {
 
 impl Renderer {
     pub fn new() -> Self {
-        Renderer { text: Text::new(), images: HashMap::new(), canvas: None, mask: None, inside: None, frame: 0 }
+        Renderer { text: Text::new(), images: HashMap::new(), canvas: None, mask: None, inside: None, frame: 0, recheck: RECHECK }
     }
 
     /// The font families text can be drawn in.
@@ -183,7 +192,7 @@ impl Renderer {
         match &layer.content {
             Content::Shape { form, fill, radius, stroke } => shape(canvas, &mut self.inside, if line.is_some() { raw } else { f }, *form, *fill, *radius, *stroke, &blit),
             Content::Image { path, fit } => {
-                if let Some(pixmap) = image(&mut self.images, self.frame, path, f, *fit) {
+                if let Some(pixmap) = image(&mut self.images, self.frame, self.recheck, path, f, *fit) {
                     picture(canvas, f, pixmap, *fit, &blit);
                 }
             }
@@ -370,16 +379,20 @@ fn shape(canvas: &mut Pixmap, inside: &mut Option<Mask>, f: Frame, form: Form, f
 /// The picture at `path`, read again when the file changes, to draw in
 /// `f`; none when it is missing or will not decode. An SVG is drawn at the
 /// size it is shown.
-fn image<'a>(images: &'a mut HashMap<PathBuf, Image>, frame: u64, path: &Path, f: Frame, fit: Fit) -> Option<&'a Pixmap> {
-    let Ok(meta) = std::fs::metadata(path) else {
-        images.remove(path);
-        return None;
-    };
-    let (modified, len) = (meta.modified().ok(), meta.len());
-    let fresh = images.get(path).is_some_and(|i| i.modified == modified && i.len == len);
-    if !fresh {
-        let source = if is_svg(path) { svg(path).map(|tree| Source::Svg { tree: Box::new(tree), drawn: None }) } else { decode(path).map(Source::Raster) };
-        images.insert(path.to_owned(), Image { modified, len, source, used: frame });
+fn image<'a>(images: &'a mut HashMap<PathBuf, Image>, frame: u64, recheck: Duration, path: &Path, f: Frame, fit: Fit) -> Option<&'a Pixmap> {
+    if images.get(path).is_none_or(|i| i.checked.elapsed() >= recheck) {
+        let stamp = std::fs::metadata(path).ok().map(|m| (m.modified().ok(), m.len()));
+        match images.get_mut(path) {
+            Some(i) if i.stamp == stamp => i.checked = Instant::now(),
+            _ => {
+                let source = match stamp {
+                    None => None,
+                    Some(_) if is_svg(path) => svg(path).map(|tree| Source::Svg { tree: Box::new(tree), drawn: None }),
+                    Some(_) => decode(path).map(Source::Raster),
+                };
+                images.insert(path.to_owned(), Image { stamp, checked: Instant::now(), source, used: frame });
+            }
+        }
     }
     let image = images.get_mut(path)?;
     image.used = frame;
@@ -557,7 +570,8 @@ mod tests {
     /// One renderer for every test: loading the system's fonts is slow.
     fn renderer() -> MutexGuard<'static, Renderer> {
         static R: OnceLock<Mutex<Renderer>> = OnceLock::new();
-        R.get_or_init(|| Mutex::new(Renderer::new())).lock().unwrap_or_else(|e| e.into_inner())
+        // Files are looked at every time here: tests edit them in place.
+        R.get_or_init(|| Mutex::new(Renderer { recheck: Duration::ZERO, ..Renderer::new() })).lock().unwrap_or_else(|e| e.into_inner())
     }
 
     const RED: Color = Color { r: 255, g: 0, b: 0, a: 255 };
@@ -821,6 +835,26 @@ mod tests {
         assert!(draw().bgra.iter().all(|&b| b == 0));
         std::fs::remove_file(&path).unwrap();
         assert!(draw().bgra.iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn a_picture_file_is_looked_at_once_in_a_while_and_not_at_every_frame() {
+        let path = png("stamped.png", 4, 4);
+        let scene = Scene { layers: vec![layer(frame(0.0, 0.0, 4.0, 4.0), Content::Image { path: path.clone(), fit: Fit::Stretch })] };
+        let mut r = Renderer::new();
+        assert_eq!(px(&r.render(&scene, 4, 4), 0, 0), [0, 0, 255, 255]);
+        // Changed on disk: not seen at the next frame, the file's stamp
+        // being trusted for a while, nor was the file touched to find out.
+        image::RgbaImage::from_pixel(2, 2, image::Rgba([0, 255, 0, 255])).save(&path).unwrap();
+        assert_eq!(px(&r.render(&scene, 4, 4), 0, 0), [0, 0, 255, 255]);
+        r.recheck = Duration::ZERO;
+        assert_eq!(px(&r.render(&scene, 4, 4), 0, 0), [0, 255, 0, 255], "seen once it is looked at again");
+        // A file that is not there is not looked for at every frame either.
+        std::fs::remove_file(&path).unwrap();
+        r.recheck = RECHECK;
+        assert_eq!(px(&r.render(&scene, 4, 4), 0, 0), [0, 255, 0, 255]);
+        r.recheck = Duration::ZERO;
+        assert!(r.render(&scene, 4, 4).bgra.iter().all(|&b| b == 0));
     }
 
     #[test]

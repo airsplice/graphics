@@ -87,7 +87,7 @@ animations, and one of:
 |---|---|
 | `text` | `text` (with placeholders) and a `style` |
 | `shape` | `fill` (a paint: `solid: color`, or `gradient: {from, to, angle}`, angle in degrees, 0 left to right, 90 top to bottom), and optionally `form`, `radius` (a rectangle's corners) and `stroke: {paint, width}` (inside the edge; files from before gradient outlines have `color` in place of `paint`, read as solid) |
-| `image` | `path` (a PNG, JPEG, WebP, GIF or SVG file) and `fit` (`contain`, `cover` or `stretch`) |
+| `image` | `path` (a PNG, JPEG, WebP, GIF or SVG file; a relative path is from the project file's folder, and a picture in that folder or under it is saved that way, written with `/`, so the folder can be moved to another computer; an absolute path is read as written) and `fit` (`contain`, `cover` or `stretch`) |
 | `ticker` | `items` (`lines: text`, one item a line, or `feed: Feed:ref`), a `style`, `speed` (pixels a second) and a `separator` |
 | `clock` | `clock` (`time_of_day: {format}`, `countdown: {seconds, format}` or `count_up: {format}`) and a `style` |
 
