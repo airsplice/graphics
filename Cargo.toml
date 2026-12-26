@@ -38,8 +38,8 @@ rayon = "1.10"
 # The time of day, for clocks (the system's time zone).
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 # Projects are saved in .airsplice files, the documents Airsplice tools
-# share, under a `graphics` section. The crate lives in airsplice-player,
-# checked out beside this repository.
+# share, under a `graphics` section. The crate is in airsplice-common,
+# fetched by tag.
 airsplice-file = { git = "https://github.com/airsplice/common", tag = "v0.1.0" }
 # The palette and small components the apps share, the macOS screen
 # covering, and the allocator setting.
