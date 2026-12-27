@@ -78,7 +78,8 @@ Play the Animation): in, a second on, out.
 
 Cmd-Z undoes the last change to the project (a field set, a layer moved,
 an item added), up to 200 of them, and Cmd-Shift-Z redoes. What is on air
-is not undone.
+is not undone, and nor is a field value a remote has set: it stays as the
+remote set it until you type over it.
 
 **Samples.** File > Samples (or From samples under +) opens ready-made sets
 to use as they are or change, each with a rundown that plays them in the

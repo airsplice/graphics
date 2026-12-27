@@ -77,8 +77,9 @@ held for a moment: nobody draws, reads a file or waits with it held.
   it in the project (`Stage::news`, `Desk::through`).
 
 What still needs the window after a remote's command: selecting the cued
-item in the rundown, putting set values in the project (and so in undo,
-the working project and a save), and keeping what is being typed. None of
+item in the rundown, putting set values in the project (and so in the working
+project and a save; they are not undo steps, and are kept beside the
+history so undo and redo leave them as set), and keeping what is being typed. None of
 it holds the picture up. One thing is as fresh as the window's last tick:
 what is being typed in the cued item's fields, which a remote's take of
 that item uses as it was then.
