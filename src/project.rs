@@ -74,7 +74,13 @@ fn make_folder(path: &Path) -> Result<()> {
 }
 
 fn write_locked(project: &Project, path: &Path, name: &str, _lock: airsplice_file::Lock) -> Result<()> {
-    let Value::Mapping(section) = to_plain(project)? else { bail!("{name}: the project is not a mapping") };
+    // Pictures in the file's folder or under it are written relative to it,
+    // so the folder can be moved or copied to another computer.
+    let project = match path.parent().filter(|f| !f.as_os_str().is_empty()) {
+        Some(folder) => project.with_stored_paths(folder),
+        None => std::borrow::Cow::Borrowed(project),
+    };
+    let Value::Mapping(section) = to_plain(&*project)? else { bail!("{name}: the project is not a mapping") };
     // The other sections are carried over as the text they are, unread:
     // a lighting show beside this project can be very large.
     let section = airsplice_file::with_section_version(SECTION_VERSION, section);
@@ -151,8 +157,10 @@ mod tests {
                 animate_out: Animation::default(),
                 hidden: false,
                 locked: false,
+                other: Default::default(),
             }],
-            fields: vec![FieldDef { name: "Title".into(), default: String::new() }],
+            fields: vec![FieldDef { name: "Title".into(), default: String::new(), other: Default::default() }],
+            other: Default::default(),
         });
         let item = p.item_for(&p.templates[0]);
         p.rundown.push(item);
@@ -166,6 +174,89 @@ mod tests {
         std::fs::write(&path, "version: 1\ngraphics:\n  version: 2\n").unwrap();
         assert!(format!("{:#}", load(&path).unwrap_err()).contains("written for version 2"));
         assert_eq!(with_extension(Path::new("/a/b")), Path::new("/a/b.airsplice"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn keys_this_version_does_not_know_survive_a_load_and_save_at_every_level() {
+        let dir = std::env::temp_dir().join(format!("airsplice-graphics-unknown-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("show.airsplice");
+        let yaml = "version: 1
+graphics:
+  version: 1
+  width: 1280
+  height: 720
+  grid: {size: 8, snap: true}
+  templates:
+  - id: t1
+    name: Strap
+    category: [news, sport]
+    layers:
+    - name: Name
+      text:
+        text: '{Name}'
+        style: {size: 54, weight: 700, color: '#FFFFFFFF', align: left, valign: middle}
+      frame: {x: 0, y: 0, w: 100, h: 50}
+      blend: multiply
+    fields:
+    - name: Name
+      default: Name
+      max_length: 20
+  rundown:
+  - id: 1
+    name: Ada
+    template: t1
+    fields: {Name: Ada}
+    layer: 1
+    colour_tag: 3
+  feeds:
+  - name: Scores
+    path: scores.csv
+    refresh: 5
+";
+        std::fs::write(&path, yaml).unwrap();
+        let p = load(&path).unwrap();
+        assert_eq!(p.other["grid"], serde_json::json!({"size": 8, "snap": true}));
+        assert_eq!(p.templates[0].other["category"], serde_json::json!(["news", "sport"]));
+        assert_eq!(p.templates[0].layers[0].other["blend"], "multiply");
+        assert_eq!(p.templates[0].fields[0].other["max_length"], 20);
+        assert_eq!(p.rundown[0].other["colour_tag"], 3);
+        assert_eq!(p.feeds[0].other["refresh"], 5);
+        save(&p, &path, Duration::from_secs(5)).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        for key in ["grid:", "category:", "blend: multiply", "max_length: 20", "colour_tag: 3", "refresh: 5"] {
+            assert!(text.contains(key), "{key} was dropped:\n{text}");
+        }
+        assert_eq!(load(&path).unwrap(), p);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn pictures_in_the_files_folder_are_saved_relative_and_others_as_they_were() {
+        let dir = std::env::temp_dir().join(format!("airsplice-graphics-pictures-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("show.airsplice");
+        let image = |p: std::path::PathBuf| Layer {
+            name: "Logo".into(),
+            kind: LayerKind::Image { path: p, fit: Fit::Contain },
+            frame: Frame { x: 0.0, y: 0.0, w: 10.0, h: 10.0 },
+            opacity: 1.0,
+            animate_in: Animation::default(),
+            animate_out: Animation::default(),
+            hidden: false,
+            locked: false,
+            other: Default::default(),
+        };
+        let mut p = Project::default();
+        p.templates.push(Template { id: "t1".into(), name: "T".into(), layers: vec![image(dir.join("art/logo.png")), image("/elsewhere/b.png".into()), image("old/relative.png".into())], fields: Vec::new(), other: Default::default() });
+        save(&p, &path, Duration::from_secs(5)).unwrap();
+        let paths: Vec<_> = load(&path).unwrap().templates[0].layers.iter().map(|l| if let LayerKind::Image { path, .. } = &l.kind { path.clone() } else { unreachable!() }).collect();
+        assert_eq!(paths, [std::path::PathBuf::from("art/logo.png"), "/elsewhere/b.png".into(), "old/relative.png".into()]);
+        // The project in the window is as it was.
+        assert!(matches!(&p.templates[0].layers[0].kind, LayerKind::Image { path, .. } if path.is_absolute()));
         let _ = std::fs::remove_dir_all(dir);
     }
 

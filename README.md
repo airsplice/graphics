@@ -78,7 +78,8 @@ Play the Animation): in, a second on, out.
 
 Cmd-Z undoes the last change to the project (a field set, a layer moved,
 an item added), up to 200 of them, and Cmd-Shift-Z redoes. What is on air
-is not undone.
+is not undone, and nor is a field value a remote has set: it stays as the
+remote set it until you type over it.
 
 **Samples.** File > Samples (or From samples under +) opens ready-made sets
 to use as they are or change, each with a rundown that plays them in the
@@ -133,7 +134,7 @@ whichever shows them larger. Then:
 |---|---|
 | Enter, Space, or Take | takes the cued item to air, and cues the next one |
 | Down, or Skip | cues the next item without taking it |
-| Cmd-U, or Update Live (under the item's fields) | puts the cued item's changed fields into its graphic on air |
+| Cmd-U, or Update Live (under the item's fields) | puts the cued item's changed fields, and its template if that was edited, into its graphic on air |
 | Shift-Enter, or Out | takes out what was taken last |
 | Out beside a layer, or Take out from an item's menu | takes out that layer, or that item |
 | Cmd-Backspace, or All out | takes everything out |
@@ -142,6 +143,10 @@ whichever shows them larger. Then:
 With Advance after take off (at the foot of the rundown), the item taken
 stays cued. After the last item nothing is cued, so nothing goes to air
 twice by mistake.
+
+A graphic on air stays as it was taken. Editing its item or its template,
+in the designer included, changes what the next take shows; Update Live
+puts the changes into the graphic on air, in place.
 
 Each item goes on a playout layer (1 at the bottom). Taking an item
 replaces what is on its layer, so a new lower third takes over from the
@@ -219,7 +224,11 @@ never freezes a graphic or makes one go out late.
 The project being worked on is kept between launches, in the
 configuration folder (`~/Library/Application Support/airsplice-graphics`
 on macOS), with this computer's settings, written in the background as
-it changes and before the app quits. **Save** writes an `.airsplice`
+it changes and before the app quits. If either file cannot be read, or was
+written by a newer version of the app, it is not opened and not written
+over: it is set aside beside where it was (`working.rejected.json`,
+`settings.rejected.json`), the app starts with an empty project or its
+usual settings, and the status bar says so. **Save** writes an `.airsplice`
 file with the project under `graphics`. The file is written in the
 background, so the window never waits on it; the title bar shows Edited
 until it is written, and edits made while it is being written still count

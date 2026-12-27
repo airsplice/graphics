@@ -34,6 +34,7 @@ mod rundown;
 mod settings;
 mod typing;
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -223,6 +224,9 @@ pub struct Studio {
     project_stale: bool,
     /// The project as the stage was last handed it.
     sent: Option<Arc<Project>>,
+    /// The copy a change has just made for history, for `publish` to hand
+    /// over rather than make another.
+    fresh: Option<Arc<Project>>,
     /// The cued item as the stage last had it from here, or here from it.
     cue_sent: Option<usize>,
     /// The cued item with what is being typed in its fields, as the stage
@@ -231,6 +235,11 @@ pub struct Studio {
     typed_for: Option<(Field, String, Option<usize>)>,
     /// The last of the remotes' sets put in the project.
     sets_through: u64,
+    /// The field values remotes have set, by item and field: live data,
+    /// kept apart from the states undo holds and laid over whichever of
+    /// them undo or redo puts back. A value the user has since changed is
+    /// theirs, and leaves.
+    fed: BTreeMap<(u32, String), String>,
     pub(super) engine: Engine,
     pub(super) feeds: Live,
     /// The feeds' contents shown, by their count of changes.
@@ -347,7 +356,7 @@ impl Studio {
     /// `store`: where the working project and settings are kept (none in
     /// tests); `opener`: what starts outputs.
     pub fn new(store: Option<PathBuf>, opener: Opener, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let (doc, project, settings) = Document::open(store);
+        let (doc, project, settings, set_aside) = Document::open(store);
         let focus = cx.focus_handle();
         window.focus(&focus);
         let ticker = cx.spawn_in(window, async move |this, cx| {
@@ -373,7 +382,7 @@ impl Studio {
             }
         });
         let mut studio = Studio {
-            history: history::History::new(&project),
+            history: history::History::new(&Arc::new(project.clone())),
             project,
             doc,
             settings,
@@ -384,10 +393,12 @@ impl Studio {
             on_air_changed: false,
             project_stale: false,
             sent: None,
+            fresh: None,
             cue_sent: None,
             typed: None,
             typed_for: None,
             sets_through: 0,
+            fed: BTreeMap::new(),
             feeds_seen: feeds.version(),
             feeds,
             renderer: Renderer::new(),
@@ -424,7 +435,9 @@ impl Studio {
             window_title: String::new(),
             samples: None,
             samples_closing: false,
-            notice: None,
+            // A kept file that was not used: the operator is told, since
+            // the project they left is not the one on screen.
+            notice: (!set_aside.is_empty()).then(|| (set_aside.join(". "), true)),
             program: None,
             program_key: None,
             design: None,
@@ -459,7 +472,7 @@ impl Studio {
         studio.apply_settings(cx);
         // The stage is handed the project as it was kept. (Not kept again:
         // it has not changed.)
-        let project = Arc::new(studio.project.clone());
+        let project = studio.history.current().clone();
         studio.sent = Some(project.clone());
         let on_air = studio.stage.publish(Desk { project: Some(project), auto_advance: studio.settings.auto_advance, ..Desk::default() });
         studio.on_air(on_air);
@@ -479,7 +492,20 @@ impl Studio {
     /// The project changed: keep it, hand it to the stage (what is on air
     /// is drawn again), and redraw.
     pub(super) fn changed(&mut self, cx: &mut Context<Self>) {
-        self.history.changed(&self.project);
+        // The one copy an edit makes: kept in history, and then handed to
+        // the stage and kept as the working project.
+        let now = Arc::new(self.project.clone());
+        // A fed value the user has changed is no longer the remote's.
+        self.fed.retain(|(item, field), value| now.rundown.iter().find(|i| i.id == *item).is_none_or(|i| i.fields.get(field) == Some(value)));
+        self.history.changed(&now);
+        self.fresh = Some(now);
+        self.touched(cx);
+    }
+
+    /// The project is not what was kept or saved: keep it, hand it to the
+    /// stage and redraw. (A change the user made also goes in history; see
+    /// `changed`.)
+    pub(super) fn touched(&mut self, cx: &mut Context<Self>) {
         self.doc.dirty = true;
         self.doc.edits += 1;
         self.project_stale = true;
@@ -497,7 +523,8 @@ impl Studio {
         // The stage's project is never other than the window's: handed
         // over whenever it differs, whatever changed it.
         let keep = std::mem::take(&mut self.project_stale);
-        let project = (keep || self.sent.as_deref() != Some(&self.project)).then(|| Arc::new(self.project.clone()));
+        let fresh = self.fresh.take();
+        let project = (keep || self.sent.as_deref() != Some(&self.project)).then(|| fresh.unwrap_or_else(|| Arc::new(self.project.clone())));
         if let Some(p) = &project {
             if keep {
                 self.doc.keep(p.clone());
@@ -522,6 +549,13 @@ impl Studio {
         self.cue_sent = self.item;
         let on_air = self.stage.publish(Desk { project, cued, auto_advance: self.settings.auto_advance, typed: self.typed.clone(), through: self.sets_through });
         self.on_air(on_air);
+    }
+
+    /// The project as it is now, shared with history when nothing has
+    /// changed since its last state.
+    fn project_arc(&self) -> Arc<Project> {
+        let last = self.history.current();
+        if **last == self.project { last.clone() } else { Arc::new(self.project.clone()) }
     }
 
     /// What is on air, from the stage: the window's copy.
@@ -560,18 +594,30 @@ impl Studio {
             self.preview_stale = true;
             cx.notify();
         }
+        // Put in the project, and kept and saved with it, but not as an
+        // undo step: a score feed would push the designer's own steps out.
+        // They are remembered apart (`fed`), so an undo or redo, which
+        // puts a whole older state back, does not take them back.
         let mut set = false;
         for s in news.sets.iter().filter(|s| s.seq > self.sets_through) {
-            if let Some(item) = self.project.rundown.iter_mut().find(|i| i.id == s.item)
-                && item.fields.get(&s.field) != Some(&s.value)
+            let has = |p: &Project, i: &crate::graphic::Item| i.id == s.item && p.template(&i.template).is_some_and(|t| t.fields.iter().any(|f| f.name == s.field));
+            let project = &self.project;
+            if let Some(ix) = self.project.rundown.iter().position(|i| has(project, i))
+                && self.project.rundown[ix].fields.get(&s.field) != Some(&s.value)
             {
-                item.fields.insert(s.field.clone(), s.value.clone());
+                self.project.rundown[ix].fields.insert(s.field.clone(), s.value.clone());
+                self.fed.insert((s.item, s.field.clone()), s.value.clone());
                 set = true;
             }
         }
         self.sets_through = news.sets.iter().map(|s| s.seq).fold(self.sets_through, u64::max);
         if set {
-            self.changed(cx);
+            // The copy the stage is handed is the one the next change is
+            // measured from.
+            let now = Arc::new(self.project.clone());
+            self.history.moved_to(&now);
+            self.fresh = Some(now);
+            self.touched(cx);
         } else {
             self.publish();
         }
@@ -845,7 +891,8 @@ impl Studio {
             // Nothing typed to take back: let the field go, as it was.
             self.editing = None;
         }
-        let Some(before) = self.history.undo(&self.project) else { return };
+        let now = self.project_arc();
+        let Some(before) = self.history.undo(&now) else { return };
         self.restore(before, cx);
     }
 
@@ -857,15 +904,33 @@ impl Studio {
             }
             self.editing = None;
         }
-        let Some(after) = self.history.redo(&self.project) else { return };
+        let now = self.project_arc();
+        let Some(after) = self.history.redo(&now) else { return };
         self.restore(after, cx);
     }
 
     /// Put an earlier (or later) state of the project in place, keeping
     /// what is selected where it still exists.
-    fn restore(&mut self, project: Project, cx: &mut Context<Self>) {
+    fn restore(&mut self, project: Arc<Project>, cx: &mut Context<Self>) {
         let feeds_changed = project.feeds != self.project.feeds;
-        self.project = project;
+        self.project = (*project).clone();
+        // What remotes have set since that state was kept stays as they
+        // set it.
+        let mut fed = false;
+        for ((item, field), value) in &self.fed {
+            let known = |p: &Project, i: &crate::graphic::Item| p.template(&i.template).is_some_and(|t| t.fields.iter().any(|f| f.name == *field));
+            let project = &self.project;
+            if let Some(ix) = project.rundown.iter().position(|i| i.id == *item && known(project, i))
+                && self.project.rundown[ix].fields.get(field) != Some(value)
+            {
+                self.project.rundown[ix].fields.insert(field.clone(), value.clone());
+                fed = true;
+            }
+        }
+        // The state history holds is the one handed to the stage.
+        let project = if fed { Arc::new(self.project.clone()) } else { project };
+        self.history.moved_to(&project);
+        self.fresh = Some(project);
         if self.template.as_deref().is_none_or(|id| self.project.template(id).is_none()) {
             self.template = self.project.templates.first().map(|t| t.id.clone());
             self.select_only(None);

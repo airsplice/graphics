@@ -11,6 +11,11 @@ use crate::graphic::LayerKind;
 use crate::output::{Kind, Sink};
 
 fn studio(cx: &mut gpui::TestAppContext, opener: Opener) -> (gpui::Entity<Studio>, &mut VisualTestContext) {
+    studio_keeping(cx, None, opener)
+}
+
+/// A window that keeps its working project and settings in `store`.
+fn studio_keeping(cx: &mut gpui::TestAppContext, store: Option<PathBuf>, opener: Opener) -> (gpui::Entity<Studio>, &mut VisualTestContext) {
     cx.update(|cx| {
         crate::ui::theme::install(cx);
         bind_keys(cx);
@@ -20,7 +25,7 @@ fn studio(cx: &mut gpui::TestAppContext, opener: Opener) -> (gpui::Entity<Studio
     let (_, cx) = cx.add_window_view(move |window, cx| {
         let studio = cx.new(|cx| {
             // Its clock stands where the test sets it.
-            Studio::new(None, opener, window, cx)
+            Studio::new(store, opener, window, cx)
         });
         *put.borrow_mut() = Some(studio.clone());
         gpui_component::Root::new(studio, window, cx)
@@ -369,6 +374,62 @@ fn remotes_take_cue_and_fill_in_entries(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+fn a_remote_set_of_a_field_the_template_lacks_is_ignored_and_a_set_is_not_an_undo_step(cx: &mut gpui::TestAppContext) {
+    use crate::remote::{Command, Event};
+    let (view, cx) = studio(cx, no_outputs);
+    view.update(cx, |s, cx| {
+        s.new_template(crate::graphic::presets::Preset::LowerThird, cx);
+        let id = s.template.clone().unwrap();
+        s.add_item(&id, cx);
+    });
+    let set = |field: &str, value: &str| Event::Command(Command::Set { entry: 1, field: field.into(), value: value.into() });
+    view.update(cx, |s, cx| s.remote_event(set("Nonsense", "x"), cx));
+    assert!(view.read_with(cx, |s, _| !s.project.rundown[0].fields.contains_key("Nonsense")), "not stored");
+    // A user's change, then a remote's sets, then undo: the user's change
+    // goes, the remote's value stays, and the sets took no undo steps.
+    view.update(cx, |s, cx| {
+        s.rename_item(0, "Renamed", cx);
+        s.doc.dirty = false;
+    });
+    for i in 0..300 {
+        view.update(cx, |s, cx| s.remote_event(set("Name", &format!("v{i}")), cx));
+    }
+    assert!(view.read_with(cx, |s, _| s.doc.dirty && s.sent.as_deref() == Some(&s.project)), "kept and saved with the project");
+    view.update_in(cx, |s, window, cx| s.undo(&Undo, window, cx));
+    let (name, set_to) = view.read_with(cx, |s, _| (s.project.rundown[0].name.clone(), s.project.rundown[0].fields["Name"].clone()));
+    assert_eq!((name.as_str(), set_to.as_str()), ("Lower third", "v299"), "undo took back the rename, not the set");
+    view.update_in(cx, |s, window, cx| s.redo(&Redo, window, cx));
+    assert_eq!(view.read_with(cx, |s, _| (s.project.rundown[0].name.clone(), s.project.rundown[0].fields["Name"].clone())), ("Renamed".to_string(), "v299".to_string()));
+}
+
+#[gpui::test]
+fn a_value_typed_over_a_remotes_is_the_users_and_undo_and_redo_treat_it_so(cx: &mut gpui::TestAppContext) {
+    use crate::remote::{Command, Event};
+    let (view, cx) = studio(cx, no_outputs);
+    view.update(cx, |s, cx| {
+        s.new_template(crate::graphic::presets::Preset::LowerThird, cx);
+        let id = s.template.clone().unwrap();
+        s.add_item(&id, cx);
+        s.item = Some(0);
+    });
+    let name = |cx: &mut VisualTestContext| view.read_with(cx, |s, _| s.project.rundown[0].fields["Name"].clone());
+    let set = |value: &str| Event::Command(Command::Set { entry: 1, field: "Name".into(), value: value.into() });
+    view.update(cx, |s, cx| s.remote_event(set("fed"), cx));
+    let at = view.read_with(cx, |s, _| s.project.template(&s.project.rundown[0].template).unwrap().fields.iter().position(|f| f.name == "Name").unwrap());
+    view.update(cx, |s, cx| s.apply_field(Field::ItemField(at), "typed", cx).unwrap());
+    assert_eq!(name(cx), "typed");
+    view.update_in(cx, |s, window, cx| s.undo(&Undo, window, cx));
+    assert_eq!(name(cx), "fed", "undo takes the typing back to what the remote had set");
+    view.update_in(cx, |s, window, cx| s.redo(&Redo, window, cx));
+    assert_eq!(name(cx), "typed", "and redo brings the typing back: the remote's value does not cover it");
+    // A set after the typing is the remote's again, and outlasts an undo.
+    view.update(cx, |s, cx| s.remote_event(set("fed again"), cx));
+    view.update_in(cx, |s, window, cx| s.undo(&Undo, window, cx));
+    assert_eq!(name(cx), "fed again");
+    assert!(view.read_with(cx, |s, _| s.sent.as_ref().is_some_and(|p| Arc::ptr_eq(p, s.history.current()) && **p == s.project)), "the copy handed to the stage is the one history holds");
+}
+
+#[gpui::test]
 fn fields_read_data_feeds_and_projects_save(cx: &mut gpui::TestAppContext) {
     let dir = std::env::temp_dir().join(format!("airsplice-graphics-ui-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -657,6 +718,73 @@ fn text_sized_to_itself_is_placed_and_lined_up_by_its_text(cx: &mut gpui::TestAp
     cx.simulate_keystrokes("escape");
     let sizing = view.read_with(cx, |s, _| super::boxes::sized_style(s.current_layer().unwrap()).unwrap().sizing);
     assert_eq!(sizing, crate::graphic::Sizing::AutoWidth);
+}
+
+#[gpui::test]
+fn drawing_the_designer_does_not_write_measured_boxes_into_the_project(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = studio(cx, no_outputs);
+    view.update(cx, |s, cx| {
+        s.new_template(crate::graphic::presets::Preset::LowerThird, cx);
+        s.select_only(Some(2));
+        s.set_sizing(crate::graphic::Sizing::AutoWidth, cx);
+    });
+    let (saved, edits) = view.read_with(cx, |s, _| (s.project.clone(), s.doc.edits));
+    set_time(&view, cx, 0.1);
+    set_time(&view, cx, 0.2);
+    let (now, after) = view.read_with(cx, |s, _| (s.project.clone(), s.doc.edits));
+    assert_eq!((now, after), (saved.clone(), edits), "drawing changed the document");
+    // Selecting and hit-testing still follow the box the text measured.
+    let b = view.read_with(cx, |s, _| s.layer_box(2).unwrap());
+    assert!(b.w < 840.0 && b.w > 10.0, "measured: {b:?}");
+    // Changing the alignment is an edit, and leaves the text where it is.
+    view.update(cx, |s, cx| s.set_align(crate::graphic::Align::Right, cx));
+    set_time(&view, cx, 0.3);
+    let c = view.read_with(cx, |s, _| s.layer_box(2).unwrap());
+    assert!((c.x - b.x).abs() < 0.5 && (c.w - b.w).abs() < 0.5, "{b:?} then {c:?}");
+}
+
+#[gpui::test]
+fn opening_or_creating_a_project_with_something_on_air_asks_first(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = studio(cx, no_outputs);
+    view.update(cx, |s, cx| {
+        s.new_template(crate::graphic::presets::Preset::Blank, cx);
+        let id = s.template.clone().unwrap();
+        s.add_item(&id, cx);
+        // Nothing unsaved: only the air is at stake.
+        s.doc.dirty = false;
+        s.take_item(0, cx);
+    });
+    assert!(view.read_with(cx, |s, _| !s.stage.on_air().0.is_empty() && !s.doc.dirty));
+    view.update_in(cx, |s, window, cx| s.new_project(&NewProject, window, cx));
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt(), "asked first");
+    assert!(view.read_with(cx, |s, _| !s.stage.on_air().0.is_empty() && !s.project.templates.is_empty()), "nothing happened yet");
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |s, _| !s.stage.on_air().0.is_empty() && !s.project.templates.is_empty()), "cancelled: still on air");
+    view.update_in(cx, |s, window, cx| s.new_project(&NewProject, window, cx));
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Replace");
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |s, _| s.stage.on_air().0.is_empty() && s.project.templates.is_empty()), "replaced, and off air");
+    // With nothing on air and nothing unsaved there is no question.
+    view.update_in(cx, |s, window, cx| s.new_project(&NewProject, window, cx));
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+}
+
+#[gpui::test]
+fn an_edit_makes_one_copy_that_history_the_stage_and_the_kept_project_share(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = studio(cx, no_outputs);
+    view.update(cx, |s, cx| {
+        s.new_template(crate::graphic::presets::Preset::Blank, cx);
+        let id = s.template.clone().unwrap();
+        s.add_item(&id, cx);
+        s.rename_item(0, "Renamed", cx);
+    });
+    assert!(view.read_with(cx, |s, _| s.sent.as_ref().is_some_and(|p| Arc::ptr_eq(p, s.history.current()))), "the copy handed to the stage is the one history holds");
+    view.update_in(cx, |s, window, cx| s.undo(&Undo, window, cx));
+    assert!(view.read_with(cx, |s, _| s.project.rundown[0].name != "Renamed" && s.sent.as_ref().is_some_and(|p| Arc::ptr_eq(p, s.history.current()) && **p == s.project)));
 }
 
 #[gpui::test]
@@ -1117,12 +1245,12 @@ fn a_live_items_edits_wait_for_update_which_changes_it_in_place(cx: &mut gpui::T
     assert!(cx.debug_bounds("item 1 changed").is_some(), "the row says it has changed");
     let (button, field, take) = (cx.debug_bounds("update").expect("Update Live"), cx.debug_bounds("field-ItemField(0)").unwrap(), cx.debug_bounds("take").unwrap());
     assert!(button.origin.y > field.origin.y && button.right() <= field.right() + gpui::px(1.) && button.origin.x > take.right(), "under the fields, not with Take");
-    let taken = view.read_with(cx, |s, _| s.playout.phase(&s.project, s.project.rundown[0].id, 10.0));
+    let taken = view.read_with(cx, |s, _| s.playout.phase(s.project.rundown[0].id, 10.0));
     // Cmd-U while still typing.
     cx.simulate_keystrokes(&secondary("u"));
     cx.run_until_parked();
     assert!(shows(&view, cx, "Grace"), "Update puts it on air");
-    assert_eq!(view.read_with(cx, |s, _| s.playout.phase(&s.project, s.project.rundown[0].id, 10.0)), taken, "in place, not played in again");
+    assert_eq!(view.read_with(cx, |s, _| s.playout.phase(s.project.rundown[0].id, 10.0)), taken, "in place, not played in again");
     assert!(!view.read_with(cx, |s, _| s.can_update(0)), "nothing left to update");
     assert_eq!(view.read_with(cx, |s, _| s.project.rundown[0].fields["Name"].clone()), "Grace", "and the item keeps it");
 }
@@ -1285,6 +1413,9 @@ fn a_remotes_take_goes_to_air_and_is_drawn_with_the_window_never_ticking(cx: &mu
         s.new_template(crate::graphic::presets::Preset::Blank, cx);
         s.add_layer("shape", cx);
         s.set_motion(Way::In, crate::graphic::Motion::Fade, cx);
+        // A remote can only set a field the template has.
+        let t = s.template.clone().unwrap();
+        s.project.templates.iter_mut().find(|x| x.id == t).unwrap().fields.push(crate::graphic::FieldDef { name: "Name".into(), default: String::new(), other: Default::default() });
         let id = s.current_template().unwrap().id.clone();
         s.add_item(&id, cx);
         s.add_item(&id, cx);
@@ -1324,4 +1455,22 @@ fn a_remotes_take_goes_to_air_and_is_drawn_with_the_window_never_ticking(cx: &mu
     let (on_air, cued, name, dirty) = view.read_with(cx, |s, _| (s.playout.on_air(), s.item, s.project.rundown[0].fields.get("Name").cloned(), s.doc.dirty));
     assert_eq!((on_air.len(), cued, name.as_deref(), dirty), (1, Some(1), Some("Ada"), true));
     assert!(view.read_with(cx, |s, _| s.program.as_ref().is_some_and(|(p, _)| p.bgra == finished.bgra)), "and its program monitor shows the picture");
+}
+
+#[gpui::test]
+fn kept_files_that_were_set_aside_are_said_in_the_status_bar(cx: &mut gpui::TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("airsplice-graphics-set-aside-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("working.json"), r#"{"project": {"width": 12"#).unwrap();
+    std::fs::write(dir.join("settings.json"), r#"{"version": 2}"#).unwrap();
+    let (view, cx) = studio_keeping(cx, Some(dir.clone()), no_outputs);
+    let (text, problem) = view.read_with(cx, |s, _| s.notice.clone()).expect("a notice");
+    assert!(problem);
+    assert!(text.starts_with("The project kept from last time was not opened (") && text.contains("; it is set aside as working.rejected.json. This computer's settings file was not opened (") && text.ends_with("; it is set aside as settings.rejected.json"), "{text}");
+    // The window starts from an empty project, and the file it could not
+    // read is beside where it was.
+    assert!(view.read_with(cx, |s, _| s.project == crate::graphic::Project::default() && s.doc.file.is_none()));
+    assert!(dir.join("working.rejected.json").exists() && dir.join("settings.rejected.json").exists());
+    let _ = std::fs::remove_dir_all(dir);
 }

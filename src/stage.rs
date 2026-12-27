@@ -271,7 +271,7 @@ impl Inner {
     /// after the last, so nothing is taken twice by mistake).
     fn take(&mut self, ix: usize, at: f64) {
         let Some(item) = self.item(ix) else { return };
-        self.playout.take_item(&item, at);
+        self.playout.take_item(&item, self.project.template(&item.template), at);
         self.took = true;
         if self.auto_advance {
             self.cued = (ix + 1 < self.project.rundown.len()).then_some(ix + 1);
@@ -306,7 +306,10 @@ impl Inner {
             Command::OutLayer(l) => self.playout.take_out_layer(l, at),
             Command::OutAll => self.playout.take_out_all(at),
             Command::Set { entry: n, field, value } => {
-                if let Some(id) = entry(n).and_then(|ix| self.project.rundown.get(ix)).map(|i| i.id) {
+                // A field its template does not have is not set: it would be
+                // stored and saved as a key nothing shows.
+                let known = |i: &&Item| self.project.template(&i.template).is_some_and(|t| t.fields.iter().any(|f| f.name == field));
+                if let Some(id) = entry(n).and_then(|ix| self.project.rundown.get(ix)).filter(known).map(|i| i.id) {
                     // The newest value of a field is the only one kept, so
                     // a flood of sets takes no more room than the fields.
                     self.sets.retain(|s| s.item != id || s.field != field);
@@ -316,7 +319,7 @@ impl Inner {
             }
             Command::Update(n) => {
                 if let Some(item) = n.map_or(self.cued, entry).and_then(|ix| self.item(ix)) {
-                    self.playout.update_item(&item);
+                    self.playout.update_item(&item, self.project.template(&item.template));
                     self.took = true;
                 }
             }
@@ -380,6 +383,7 @@ mod tests {
             animate_out: Animation { kind: Motion::Fade, duration: seconds_out, delay: 0.0, easing: Easing::Linear },
             hidden: false,
             locked: false,
+            other: Default::default(),
         };
         let name = Layer {
             name: "Name".into(),
@@ -390,10 +394,11 @@ mod tests {
             animate_out: Animation::default(),
             hidden: false,
             locked: false,
+            other: Default::default(),
         };
         let mut p = Project { width: 64, height: 36, ..Project::default() };
-        p.templates.push(Template { id: "t1".into(), name: "Strap".into(), layers: vec![bar(1.0, 0.5), name], fields: vec![FieldDef { name: "Name".into(), default: "Name".into() }] });
-        p.templates.push(Template { id: "bar".into(), name: "Bar".into(), layers: vec![bar(fade, fade)], fields: Vec::new() });
+        p.templates.push(Template { id: "t1".into(), name: "Strap".into(), layers: vec![bar(1.0, 0.5), name], fields: vec![FieldDef { name: "Name".into(), default: "Name".into(), other: Default::default() }], other: Default::default() });
+        p.templates.push(Template { id: "bar".into(), name: "Bar".into(), layers: vec![bar(fade, fade)], fields: Vec::new(), other: Default::default() });
         for (template, who) in [(0, "Ada"), (0, "Grace"), (1, "")] {
             let mut item = p.item_for(&p.templates[template]);
             if template == 0 {
@@ -538,6 +543,16 @@ mod tests {
     }
 
     #[test]
+    fn a_set_of_a_field_the_template_does_not_have_is_dropped() {
+        let p = project(1.0);
+        let stage = stage(&p);
+        stage.command_at(Command::Set { entry: 2, field: "Nonsense".into(), value: "x".into() }, 1.0);
+        assert_eq!(stage.news().sets, []);
+        stage.command_at(Command::Set { entry: 2, field: "Name".into(), value: "y".into() }, 1.0);
+        assert_eq!(stage.news().sets.len(), 1);
+    }
+
+    #[test]
     fn remotes_take_set_cue_and_take_out_with_the_window_never_ticking() {
         let p = project(1.0);
         let stage = stage(&p);
@@ -549,7 +564,7 @@ mod tests {
         assert_eq!(texts(&frame.scene), ["Grace Hopper"]);
         assert!(bar(&frame.scene).is_some_and(|o| (o - 0.5).abs() < 1e-4), "half a second in: timed from when it arrived");
         let mut book = Playout::default();
-        book.take_item(&Item { fields: [("Name".to_string(), "Grace Hopper".to_string())].into(), ..p.rundown[1].clone() }, 5.0);
+        book.take_item(&Item { fields: [("Name".to_string(), "Grace Hopper".to_string())].into(), ..p.rundown[1].clone() }, p.template(&p.rundown[1].template), 5.0);
         assert_eq!(frame.scene, book.scene(&p, &NoData, 5.5, 0.0));
         stage.command_at(Command::Take(9), 5.6);
         assert_eq!(stage.on_air().0, book, "an entry that is not there does nothing");
@@ -611,7 +626,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("s.csv"), "1,2\n").unwrap();
-        let live = crate::data::Live::new(&[Feed { name: "S".into(), path: "s.csv".into(), sheet: String::new() }], Some(&dir));
+        let live = crate::data::Live::new(&[Feed { name: "S".into(), path: "s.csv".into(), sheet: String::new(), other: Default::default() }], Some(&dir));
         let mut p = project(1.0);
         p.rundown[0].fields.insert("Name".into(), "{S:A1}".into());
         let stage = stage(&p);

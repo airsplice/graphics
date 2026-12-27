@@ -420,7 +420,13 @@ impl Studio {
     /// boxes stay where they are.
     pub(in crate::ui) fn set_align(&mut self, align: Align, cx: &mut Context<Self>) {
         let sel = self.selected();
+        let boxes = self.text_boxes(&sel);
         self.edit_template(cx, |t| {
+            for (i, b) in &boxes {
+                if let Some(l) = t.layers.get_mut(*i) {
+                    l.frame = *b;
+                }
+            }
             for i in &sel {
                 if let Some(s) = t.layers.get_mut(*i).and_then(style_mut) {
                     s.align = align;
@@ -431,7 +437,13 @@ impl Studio {
 
     pub(in crate::ui) fn set_valign(&mut self, valign: VAlign, cx: &mut Context<Self>) {
         let sel = self.selected();
+        let boxes = self.text_boxes(&sel);
         self.edit_template(cx, |t| {
+            for (i, b) in &boxes {
+                if let Some(l) = t.layers.get_mut(*i) {
+                    l.frame = *b;
+                }
+            }
             for i in &sel {
                 if let Some(s) = t.layers.get_mut(*i).and_then(style_mut) {
                     s.valign = valign;
@@ -573,6 +585,12 @@ impl Studio {
                 && let Some(path) = paths.into_iter().next()
             {
                 let _ = this.update(cx, |this, cx| {
+                    // Relative to the project file when it is beside or
+                    // under it, so the project's folder can be moved.
+                    let path = match this.doc.file.as_deref().and_then(std::path::Path::parent) {
+                        Some(folder) => crate::graphic::stored(folder, &path),
+                        None => path,
+                    };
                     this.edit_layer(cx, |l| {
                         if let LayerKind::Image { path: p, .. } = &mut l.kind {
                             *p = path;
@@ -646,7 +664,7 @@ pub(in crate::ui) fn sync_fields(t: &mut Template) {
         }
     }
     let old = std::mem::take(&mut t.fields);
-    t.fields = names.into_iter().map(|name| old.iter().find(|f| f.name == name).cloned().unwrap_or(FieldDef { default: name.clone(), name })).collect();
+    t.fields = names.into_iter().map(|name| old.iter().find(|f| f.name == name).cloned().unwrap_or(FieldDef { default: name.clone(), name, other: Default::default() })).collect();
 }
 
 #[cfg(test)]

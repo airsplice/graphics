@@ -9,6 +9,7 @@ impl Studio {
         let outputs: Vec<&str> = crate::output::Kind::available().into_iter().filter(|k| self.output_on(*k)).map(|k| k.label()).collect();
         let problems = self.engine.problems();
         let output = match problems.iter().next() {
+            _ if self.engine.fault().is_some() => (format!("Not drawing: {}", self.engine.fault().unwrap_or_default()), true),
             Some((k, e)) => (format!("{}: {e}", k.label()), true),
             None if outputs.is_empty() => ("No outputs".to_string(), false),
             None => (format!("{} as {}{}", outputs.join(", "), self.output_name(), if self.settings.split { ", fill and key" } else { "" }), false),

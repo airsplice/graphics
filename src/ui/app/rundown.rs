@@ -65,8 +65,9 @@ impl Studio {
         // With what remotes set a moment ago.
         self.take_in(cx);
         let Some(item) = self.project.rundown.get(ix).cloned() else { return };
+        let template = self.project.template(&item.template).cloned();
         let now = self.now();
-        self.act(now, |p| p.take_item(&item, now));
+        self.act(now, |p| p.take_item(&item, template.as_ref(), now));
         if self.settings.auto_advance {
             self.item = (ix + 1 < self.project.rundown.len()).then_some(ix + 1);
             self.design_stale = true;
@@ -90,9 +91,10 @@ impl Studio {
         self.keep_typed(cx);
         self.take_in(cx);
         let Some(item) = self.project.rundown.get(ix).cloned() else { return };
+        let template = self.project.template(&item.template).cloned();
         let now = self.now();
         let mut changed = false;
-        self.act(now, |p| changed = p.update_item(&item));
+        self.act(now, |p| changed = p.update_item(&item, template.as_ref()));
         if changed {
             self.preview_stale = true;
         }

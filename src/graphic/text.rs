@@ -11,6 +11,11 @@ pub trait Data {
     fn value(&self, feed: &str, reference: &str) -> Option<String>;
     /// Many: a column (`A`, `Title`) or an array (`/items`, `/items/*/title`).
     fn values(&self, feed: &str, reference: &str) -> Vec<String>;
+    /// The folder of the project file, which pictures' relative paths are
+    /// from; none when the project has no file yet.
+    fn folder(&self) -> Option<std::path::PathBuf> {
+        None
+    }
 }
 
 /// No data feeds.
