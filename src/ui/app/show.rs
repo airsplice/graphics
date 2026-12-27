@@ -606,4 +606,100 @@ mod tests {
         assert_eq!(reader.value("Scores", "A2").as_deref(), Some("Away"), "read again as the project lists them now");
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// An edit as the window makes one: the canvas resized.
+    fn resize(show: &mut Show, w: u32, h: u32) {
+        (show.project_mut().width, show.project_mut().height) = (w, h);
+        show.changed();
+        show.touched();
+    }
+
+    fn save_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("airsplice-show-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// What the saves said when they ended, in order.
+    fn heard(show: &gpui::Entity<Show>, cx: &mut gpui::TestAppContext) -> Arc<std::sync::Mutex<Vec<(PathBuf, bool, bool)>>> {
+        let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let theirs = heard.clone();
+        cx.update(|cx| {
+            cx.subscribe(show, move |_, saved: &Saved, _| theirs.lock().unwrap().push((saved.path.clone(), saved.result.is_ok(), saved.moved))).detach();
+        });
+        heard
+    }
+
+    #[gpui::test]
+    fn a_save_is_written_in_the_background_and_leaves_the_project_saved(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+        let dir = save_dir("save-clears");
+        let file = dir.join("Show.airsplice");
+        let show = cx.new(|_| show());
+        let heard = heard(&show, cx);
+        show.update(cx, |s, cx| {
+            resize(s, 1280, 720);
+            assert!(s.doc.dirty);
+            s.save_to(&dir.join("Show"), cx);
+            // Nothing is written until the background task runs.
+            assert!(s.saving() && s.doc.dirty && s.doc.file.is_none() && !file.exists());
+        });
+        cx.run_until_parked();
+        assert!(file.exists());
+        show.read_with(cx, |s, _| assert!(!s.saving() && !s.doc.dirty && s.doc.file == Some(file.clone())));
+        assert_eq!(*heard.lock().unwrap(), [(file, true, true)]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn an_edit_while_a_save_is_pending_stays_dirty_and_the_save_has_what_was_snapshotted(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+        let dir = save_dir("save-edit");
+        let file = dir.join("Show.airsplice");
+        let show = cx.new(|_| show());
+        show.update(cx, |s, cx| {
+            resize(s, 1280, 720);
+            s.save_to(&file, cx);
+            resize(s, 640, 360);
+        });
+        cx.run_until_parked();
+        show.read_with(cx, |s, _| assert!(s.doc.dirty && s.doc.file == Some(file.clone()), "edited after what was written"));
+        assert_eq!(crate::project::load(&file).unwrap().width, 1280, "the project as it was when saved");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn saves_asked_for_in_quick_succession_are_all_written_in_order(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+        let dir = save_dir("save-queue");
+        let (a, b) = (dir.join("A.airsplice"), dir.join("B.airsplice"));
+        let show = cx.new(|_| show());
+        let heard = heard(&show, cx);
+        show.update(cx, |s, cx| {
+            resize(s, 1280, 720);
+            s.save_to(&a, cx);
+            resize(s, 640, 360);
+            s.save_to(&b, cx);
+            s.save_to(&a, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(crate::project::load(&b).unwrap().width, 640);
+        assert_eq!(crate::project::load(&a).unwrap().width, 640, "the later save to A won");
+        show.read_with(cx, |s, _| assert!(!s.saving() && !s.doc.dirty && s.doc.file == Some(a.clone())));
+        assert_eq!(*heard.lock().unwrap(), [(a.clone(), true, true), (b, true, true), (a, true, true)]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn settings_are_changed_without_copying_until_then(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+        let show = cx.new(|_| show());
+        let before = show.read_with(cx, |s, _| s.settings.clone());
+        show.update(cx, |s, _| s.settings_mut().osc_port = 9000);
+        show.read_with(cx, |s, _| {
+            assert_eq!((before.osc_port, s.settings.osc_port), (Settings::default().osc_port, 9000));
+            assert!(!Arc::ptr_eq(&before, &s.settings));
+        });
+    }
 }

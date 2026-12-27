@@ -495,27 +495,6 @@ fn save_dir(name: &str) -> PathBuf {
 }
 
 #[gpui::test]
-fn a_save_is_written_in_the_background_and_leaves_the_project_saved(cx: &mut gpui::TestAppContext) {
-    let dir = save_dir("save-clears");
-    let (view, cx) = studio(cx, no_outputs);
-    let file = dir.join("Show.airsplice");
-    view.update(cx, |s, cx| {
-        s.set_canvas((1280, 720), cx);
-        assert!(s.doc(cx).dirty);
-        s.save_to(&dir.join("Show"), cx);
-        // Nothing is written until the background task runs.
-        assert!(s.saving(cx) && s.doc(cx).dirty && s.doc(cx).file.is_none() && !file.exists());
-    });
-    cx.run_until_parked();
-    assert!(file.exists());
-    view.read_with(cx, |s, cx| {
-        assert!(!s.saving(cx) && !s.doc(cx).dirty);
-        assert_eq!(s.doc(cx).file, Some(file.clone()));
-    });
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[gpui::test]
 fn save_as_in_another_folder_keeps_finding_the_pictures_and_feeds(cx: &mut gpui::TestAppContext) {
     let dir = save_dir("save-as-pictures");
     std::fs::create_dir_all(dir.join("a/art")).unwrap();
@@ -556,48 +535,6 @@ fn save_as_in_another_folder_keeps_finding_the_pictures_and_feeds(cx: &mut gpui:
     view.update_in(cx, |s, window, cx| s.undo(&Undo, window, cx));
     view.update_in(cx, |s, window, cx| s.redo(&Redo, window, cx));
     assert_eq!(picture(&view, cx), dir.join("a/art/logo.png"));
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[gpui::test]
-fn an_edit_while_a_save_is_pending_stays_dirty_and_the_save_has_what_was_snapshotted(cx: &mut gpui::TestAppContext) {
-    let dir = save_dir("save-edit");
-    let (view, cx) = studio(cx, no_outputs);
-    let file = dir.join("Show.airsplice");
-    view.update(cx, |s, cx| {
-        s.set_canvas((1280, 720), cx);
-        s.save_to(&file, cx);
-        s.set_canvas((640, 360), cx);
-    });
-    cx.run_until_parked();
-    view.read_with(cx, |s, cx| {
-        assert!(s.doc(cx).dirty, "edited after what was written");
-        assert_eq!(s.doc(cx).file, Some(file.clone()));
-        assert_eq!(s.notice, Some((format!("Saved {}", file.display()), false)));
-    });
-    assert_eq!(crate::project::load(&file).unwrap().width, 1280, "the project as it was when saved");
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[gpui::test]
-fn saves_asked_for_in_quick_succession_are_all_written_in_order(cx: &mut gpui::TestAppContext) {
-    let dir = save_dir("save-queue");
-    let (view, cx) = studio(cx, no_outputs);
-    let (a, b) = (dir.join("A.airsplice"), dir.join("B.airsplice"));
-    view.update(cx, |s, cx| {
-        s.set_canvas((1280, 720), cx);
-        s.save_to(&a, cx);
-        s.set_canvas((640, 360), cx);
-        s.save_to(&b, cx);
-        s.save_to(&a, cx);
-    });
-    cx.run_until_parked();
-    assert_eq!(crate::project::load(&b).unwrap().width, 640);
-    assert_eq!(crate::project::load(&a).unwrap().width, 640, "the later save to A won");
-    view.read_with(cx, |s, cx| {
-        assert!(!s.saving(cx) && !s.doc(cx).dirty);
-        assert_eq!(s.doc(cx).file, Some(a.clone()));
-    });
     let _ = std::fs::remove_dir_all(dir);
 }
 
