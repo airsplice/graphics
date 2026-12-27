@@ -333,6 +333,12 @@ pub struct Studio {
     /// The full-screen windows, by display id.
     #[cfg_attr(test, allow(dead_code))]
     pub(super) screens: Vec<(String, gpui::AnyWindowHandle)>,
+    /// Displays whose full-screen window would not open, by display id,
+    /// until it is tried again.
+    pub(super) screen_problems: BTreeMap<String, output::Retry>,
+    /// What the status bar last said of the outputs, to draw it again when
+    /// that changes.
+    problems_shown: Option<String>,
     /// Remote control running, as configured.
     pub(super) remote: Option<(crate::remote::Config, crate::remote::Remote)>,
     remote_tx: async_channel::Sender<crate::remote::Event>,
@@ -446,6 +452,8 @@ impl Studio {
             drag: None,
             canvas_bounds: Default::default(),
             screens: Vec::new(),
+            screen_problems: BTreeMap::new(),
+            problems_shown: None,
             remote: None,
             remote_tx,
             receiving: Default::default(),
@@ -698,6 +706,12 @@ impl Studio {
             redraw = true;
         }
         self.sync_screens(window, cx);
+        // An output that failed says when it is tried again, counting down.
+        let problems = Some(self.output_status()).filter(|(_, problem)| *problem).map(|(text, _)| text);
+        if problems != self.problems_shown {
+            self.problems_shown = problems;
+            redraw = true;
+        }
         if redraw {
             cx.notify();
         }

@@ -13,7 +13,10 @@
 //! as a pair: a frame dropped is dropped from both. While nothing changes
 //! the last picture is sent again once a second, so a receiver that
 //! connects later gets it.
-
+//!
+//! An output that will not open, or stops, is said in `Engine::problems`
+//! and opened again after a wait that doubles each time it fails, from a
+//! second up to half a minute.
 
 #[cfg(target_os = "macos")]
 mod syphon;
@@ -32,6 +35,48 @@ pub const NAME: &str = "Airsplice Graphics";
 
 /// How often the last picture is sent again while nothing changes.
 const RESEND: Duration = Duration::from_secs(1);
+
+/// How long an output that failed waits before it is opened again, the
+/// first time; the wait doubles each time it fails again, up to
+/// `RETRY_MOST`. (Short in tests, which watch it happen.)
+const RETRY_FIRST: Duration = if cfg!(test) { Duration::from_millis(40) } else { Duration::from_secs(1) };
+const RETRY_MOST: Duration = Duration::from_secs(30);
+
+/// An output that failed, waiting to be opened again.
+#[derive(Clone, Debug)]
+pub struct Retry {
+    /// What went wrong, as the operator is told.
+    pub why: String,
+    /// The wait before this try.
+    wait: Duration,
+    /// When it is opened again.
+    at: Instant,
+}
+
+impl Retry {
+    /// The first failure, at `now`.
+    pub fn first(why: String, now: Instant) -> Self {
+        Retry { why, wait: RETRY_FIRST, at: now + RETRY_FIRST }
+    }
+
+    /// It failed again, at `now`: the wait doubles.
+    pub fn again(&mut self, why: String, now: Instant) {
+        self.wait = (self.wait * 2).min(RETRY_MOST);
+        self.why = why;
+        self.at = now + self.wait;
+    }
+
+    pub fn due(&self, now: Instant) -> bool {
+        now >= self.at
+    }
+
+    /// What the operator is told at `now`: what went wrong, and when it is
+    /// tried again.
+    pub fn text(&self, now: Instant) -> String {
+        let left = self.at.saturating_duration_since(now).as_secs_f64().ceil() as u64;
+        if left == 0 { format!("{}; trying again now", self.why) } else { format!("{}; trying again in {left} s", self.why) }
+    }
+}
 
 /// Pictures a second: how often the program is asked for its scene, and
 /// the rate outputs are told. A picture that takes longer than a frame to
@@ -173,8 +218,9 @@ pub fn sources(settings: &Settings) -> Vec<(Kind, Signal, String)> {
 #[derive(Default)]
 struct Shared {
     latest: Option<Arc<Picture>>,
-    /// Why an output switched on is not running, by kind.
-    problems: BTreeMap<Kind, String>,
+    /// Why an output switched on is not running, by kind, and when it is
+    /// opened again.
+    problems: BTreeMap<Kind, Retry>,
     /// How long the last frame took to draw, in milliseconds.
     draw_ms: f64,
     /// Why the last frame could not be made, while the one before it
@@ -213,8 +259,11 @@ impl Engine {
         self.shared.lock().unwrap().latest.clone()
     }
 
+    /// Why each output switched on and not running is not, and when it
+    /// is tried again.
     pub fn problems(&self) -> BTreeMap<Kind, String> {
-        self.shared.lock().unwrap().problems.clone()
+        let now = Instant::now();
+        self.shared.lock().unwrap().problems.iter().map(|(k, r)| (*k, r.text(now))).collect()
     }
 
     /// Why the picture cannot be drawn, if the last frame panicked. The
@@ -264,7 +313,7 @@ fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
 }
 
 /// Hand `picture` to every output. One whose thread has ended is dropped,
-/// and why is kept for the settings to show: left alone it would stay
+/// said in the problems, and opened again later: left alone it would stay
 /// listed as on while sending nothing.
 fn send(sources: &mut Sources, shared: &Mutex<Shared>, picture: &Arc<Picture>, alpha: bool, at: Instant) {
     // Fill and key made once each, whichever outputs want them.
@@ -292,7 +341,7 @@ fn send(sources: &mut Sources, shared: &Mutex<Shared>, picture: &Arc<Picture>, a
             let why = source.died.lock().unwrap().clone().unwrap_or_else(|| "its thread ended".to_string());
             let name = source.signals.first().map(|(_, n)| n.clone()).unwrap_or_default();
             log::warn!("{} output {name} stopped: {why}", kind.label());
-            shared.lock().unwrap().problems.entry(kind).or_insert_with(|| format!("{name} stopped ({why})"));
+            shared.lock().unwrap().problems.entry(kind).or_insert_with(|| Retry::first(format!("{name} stopped ({why})"), Instant::now()));
         }
     }
 }
@@ -300,6 +349,8 @@ fn send(sources: &mut Sources, shared: &Mutex<Shared>, picture: &Arc<Picture>, a
 fn run(rx: Receiver<Settings>, shared: Arc<Mutex<Shared>>, opener: Opener, clock: Clock, mut program: impl Program) {
     let mut renderer = Renderer::new();
     let mut sources = Sources::new();
+    // The outputs the settings ask for, to open again one that failed.
+    let mut want = BTreeMap::new();
     // The last picture drawn, and when a picture was last sent.
     let mut last: Option<(Arc<Picture>, bool)> = None;
     let mut sent = Instant::now();
@@ -313,6 +364,7 @@ fn run(rx: Receiver<Settings>, shared: Arc<Mutex<Shared>>, opener: Opener, clock
         match rx.recv_timeout(Duration::from_secs_f64(wait)) {
             Ok(settings) => {
                 configure(&settings, &mut sources, &shared, opener);
+                want = sources_of(&settings);
                 // An output just opened gets the picture as it is.
                 if let Some((p, alpha)) = &last {
                     send(&mut sources, &shared, p, *alpha, clock.instant(clock.now()));
@@ -322,6 +374,13 @@ fn run(rx: Receiver<Settings>, shared: Arc<Mutex<Shared>>, opener: Opener, clock
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
+        }
+        // Outputs that failed are opened again when their wait is over, and
+        // get the picture as it is.
+        if reopen(&want, &mut sources, &shared, opener)
+            && let Some((p, alpha)) = &last
+        {
+            send(&mut sources, &shared, p, *alpha, clock.instant(clock.now()));
         }
         // Frames are due an interval apart, so they do not drift; behind
         // (a picture took longer than that to draw), the next is due now
@@ -379,11 +438,13 @@ fn run(rx: Receiver<Settings>, shared: Arc<Mutex<Shared>>, opener: Opener, clock
 }
 
 /// Open the outputs `settings` asks for and close the others; why any
-/// would not open is kept for the settings to show.
+/// would not open is kept for the settings to show, and it is opened again
+/// later.
 fn configure(settings: &Settings, sources: &mut Sources, shared: &Mutex<Shared>, opener: Opener) {
     let want = sources_of(settings);
     sources.retain(|k, s| want.get(k) == Some(&s.signals));
     let mut problems = BTreeMap::new();
+    let now = Instant::now();
     for (kind, signals) in want {
         if sources.contains_key(&kind) {
             continue;
@@ -393,11 +454,38 @@ fn configure(settings: &Settings, sources: &mut Sources, shared: &Mutex<Shared>,
                 sources.insert(kind, source);
             }
             Err(e) => {
-                problems.insert(kind, e);
+                problems.insert(kind, Retry::first(e, now));
             }
         }
     }
     shared.lock().unwrap().problems = problems;
+}
+
+/// Open again the outputs in `want` that failed and whose wait is over.
+/// Whether any opened.
+fn reopen(want: &BTreeMap<Kind, Vec<(Signal, String)>>, sources: &mut Sources, shared: &Mutex<Shared>, opener: Opener) -> bool {
+    let now = Instant::now();
+    let due: Vec<Kind> = shared.lock().unwrap().problems.iter().filter(|(k, r)| r.due(now) && want.contains_key(k) && !sources.contains_key(k)).map(|(k, _)| *k).collect();
+    let mut opened = false;
+    for kind in due {
+        // Opened without the lock held: the window reads the problems.
+        let result = open_source(kind, &want[&kind], opener);
+        let mut s = shared.lock().unwrap();
+        match result {
+            Ok(source) => {
+                log::info!("{} output opened again", kind.label());
+                sources.insert(kind, source);
+                s.problems.remove(&kind);
+                opened = true;
+            }
+            Err(e) => {
+                if let Some(r) = s.problems.get_mut(&kind) {
+                    r.again(e, Instant::now());
+                }
+            }
+        }
+    }
+    opened
 }
 
 /// The outputs `settings` makes, by kind: each one's sources.
@@ -588,6 +676,69 @@ mod tests {
         let before = asked.load(std::sync::atomic::Ordering::SeqCst);
         std::thread::sleep(Duration::from_millis(100));
         assert!(asked.load(std::sync::atomic::Ordering::SeqCst) > before + 2 && engine.latest().is_some());
+    }
+
+    static REOPENS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    /// The first time it opens it dies at its first picture; after that it
+    /// works.
+    fn dies_once(_: Kind, _: &str) -> anyhow::Result<Box<dyn Sink>> {
+        let n = REOPENS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(if n == 0 { Box::new(Dying(0)) } else { Box::new(Null) })
+    }
+
+    #[test]
+    fn an_output_that_dies_is_opened_again_and_said_meanwhile() {
+        let engine = Engine::start(dies_once, Clock::new(), move || Some(Moment { scene: Scene::default(), width: 8, height: 8, at: 0.0 }));
+        engine.configure(Settings { on: vec![Kind::Omt], split: false, name: "Comes back".into() });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut said = None;
+        // Said while it waits, then gone once it is open again.
+        while REOPENS.load(std::sync::atomic::Ordering::SeqCst) < 2 || !engine.problems().is_empty() {
+            if let Some(p) = engine.problems().remove(&Kind::Omt) {
+                said = Some(p);
+            }
+            assert!(Instant::now() < deadline, "never opened again: {said:?}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let said = said.expect("the dead output was said");
+        assert!(said.contains("Comes back") && said.contains("trying again"), "{said}");
+    }
+
+    static REFUSALS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    /// Will not open the first three times.
+    fn refuses(_: Kind, _: &str) -> anyhow::Result<Box<dyn Sink>> {
+        let n = REFUSALS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if n < 3 {
+            anyhow::bail!("port in use");
+        }
+        Ok(Box::new(Null))
+    }
+
+    #[test]
+    fn an_output_that_will_not_open_is_tried_again_until_it_does() {
+        let engine = Engine::start(refuses, Clock::new(), || None);
+        engine.configure(Settings { on: vec![Kind::Omt], split: false, name: "Busy".into() });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while REFUSALS.load(std::sync::atomic::Ordering::SeqCst) < 4 || !engine.problems().is_empty() {
+            assert!(Instant::now() < deadline, "tried {} times: {:?}", REFUSALS.load(std::sync::atomic::Ordering::SeqCst), engine.problems());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn the_wait_before_trying_again_doubles_up_to_a_limit() {
+        let t = Instant::now();
+        let mut r = Retry::first("gone".into(), t);
+        assert!(!r.due(t) && r.due(t + RETRY_FIRST));
+        r.again("gone".into(), t);
+        assert!(!r.due(t + RETRY_FIRST) && r.due(t + RETRY_FIRST * 2));
+        for _ in 0..20 {
+            r.again("gone".into(), t);
+        }
+        assert!(r.due(t + RETRY_MOST) && !r.due(t + RETRY_MOST - Duration::from_millis(1)));
+        assert_eq!(r.text(t), "gone; trying again in 30 s");
     }
 
     /// The moments each half of a pair was given, by its name.

@@ -150,22 +150,43 @@ impl Studio {
             let wanted: Vec<(String, DisplayId)> = self.settings.screens.iter().filter_map(|(u, _)| Some((u.clone(), display_for(u, cx)?))).collect();
             let here = window.display(cx).map(|d| d.id());
             let main = window.window_handle();
+            let now = std::time::Instant::now();
             self.screens.retain(|(uuid, handle)| {
                 let keep = wanted.iter().any(|(u, _)| u == uuid);
                 if !keep {
                     let _ = handle.update(cx, |_, window, _| window.remove_window());
+                    return false;
                 }
-                keep
+                // A window the system closed is opened again below.
+                handle.update(cx, |_, _, _| ()).is_ok()
             });
+            self.screen_problems.retain(|uuid, _| wanted.iter().any(|(u, _)| u == uuid));
             for (uuid, display) in wanted {
                 // Not over the controls.
                 if Some(display) == here || self.screens.iter().any(|(u, _)| *u == uuid) {
                     continue;
                 }
+                // One that would not open waits before it is tried again,
+                // longer each time, as the outputs do.
+                if self.screen_problems.get(&uuid).is_some_and(|r| !r.due(now)) {
+                    continue;
+                }
                 let studio = cx.entity();
                 match crate::ui::screen::open(display, uuid.clone(), studio, main, cx) {
-                    Ok(handle) => self.screens.push((uuid, handle.into())),
-                    Err(e) => self.set_notice(format!("No window on that display: {e:#}"), true),
+                    Ok(handle) => {
+                        self.screen_problems.remove(&uuid);
+                        self.screens.push((uuid, handle.into()));
+                    }
+                    Err(e) => {
+                        let why = format!("no window on that display ({e:#})");
+                        log::warn!("display {uuid}: {why}");
+                        match self.screen_problems.get_mut(&uuid) {
+                            Some(r) => r.again(why, now),
+                            None => {
+                                self.screen_problems.insert(uuid, crate::output::Retry::first(why, now));
+                            }
+                        }
+                    }
                 }
             }
         }

@@ -350,6 +350,28 @@ fn an_item_is_filled_in_taken_to_air_and_out(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+fn an_output_that_will_not_open_says_when_it_is_tried_again(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = studio(cx, no_outputs);
+    view.update(cx, |s, cx| {
+        s.settings.omt = true;
+        s.apply_settings(cx);
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        view.update_in(cx, |s, window, cx| s.tick(window, cx));
+        let (text, problem) = view.read_with(cx, |s, _| s.output_status());
+        if problem && text.contains("trying again") {
+            assert!(text.starts_with("OMT: no outputs in this test"), "{text}");
+            // The tick keeps the status bar's countdown as it is now.
+            assert!(view.read_with(cx, |s, _| s.problems_shown.is_some()));
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "never said: {text}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[gpui::test]
 fn remotes_take_cue_and_fill_in_entries(cx: &mut gpui::TestAppContext) {
     use crate::remote::{Command, Event};
     let (view, cx) = studio(cx, no_outputs);
