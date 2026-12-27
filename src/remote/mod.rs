@@ -244,8 +244,19 @@ impl Remote {
     }
 }
 
-impl Drop for Remote {
-    fn drop(&mut self) {
+impl Remote {
+    /// Stop the listeners and wait for them to let go of their ports, so
+    /// listeners that replace them can open the same ones. Each wakes
+    /// within `POLL`: call it off the window's thread.
+    pub fn stop(mut self) {
+        self.halt();
+        for thread in self.threads.drain(..) {
+            let _ = thread.join();
+        }
+    }
+
+    /// Tell the listeners to stop, and give up the turn on MIDI.
+    fn halt(&mut self) {
         // Stopped first, so MIDI opening now takes no turn.
         self.stop.store(true, Ordering::Relaxed);
         let turn = self.midi.lock().unwrap_or_else(|e| e.into_inner()).take();
@@ -255,11 +266,14 @@ impl Drop for Remote {
         {
             midi.stop(turn);
         }
-        // Each wakes within `POLL`; waiting means the ports are free for
-        // the listeners that replace these.
-        for thread in self.threads.drain(..) {
-            let _ = thread.join();
-        }
+    }
+}
+
+impl Drop for Remote {
+    /// Tells the listeners to stop and does not wait: each ends within
+    /// `POLL` on its own. To reuse their ports at once, `stop` waits.
+    fn drop(&mut self) {
+        self.halt();
     }
 }
 
@@ -534,6 +548,22 @@ mod tests {
         let (tx, _rx) = async_channel::unbounded();
         let remote = Remote::start(&Config { osc: Some(port), osc_address: Some("192.0.2.1".parse().unwrap()), ..Default::default() }, tx);
         assert_eq!(remote.problems(), [(Source::Osc, format!("Port {port}: that address is not this computer's"))]);
+    }
+
+    #[test]
+    fn dropping_does_not_wait_and_stopping_frees_the_port() {
+        // Dropped: back at once, though the listener is inside its wait.
+        let (remote, _rx, _) = listening();
+        std::thread::sleep(Duration::from_millis(5));
+        let started = Instant::now();
+        drop(remote);
+        assert!(started.elapsed() < POLL / 2, "drop waited {:?}", started.elapsed());
+        // Stopped: the port is free as soon as it returns.
+        let (remote, _rx, port) = listening();
+        remote.stop();
+        let (tx, _rx) = async_channel::unbounded();
+        let again = Remote::start(&Config { osc: Some(port), ..Default::default() }, tx);
+        assert!(again.problems().is_empty(), "{:?}", again.problems());
     }
 
     #[test]

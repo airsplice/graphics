@@ -398,15 +398,24 @@ fn the_osc_address_is_a_setting_and_every_address_unless_set(cx: &mut gpui::Test
         s.settings.osc_port = 0;
         s.toggle_osc(cx);
     });
-    assert_eq!(config(&view, cx).and_then(|c| c.osc_address), None, "every address, as before");
+    // Started on the background executor, not by the window.
+    assert!(config(&view, cx).is_none());
+    cx.run_until_parked();
+    assert_eq!(config(&view, cx).map(|c| (c.osc, c.osc_address)), Some((Some(0), None)), "every address, as before");
     view.update(cx, |s, cx| {
         assert!(s.apply_field(Field::OscAddress, "not an address", cx).is_err());
         s.apply_field(Field::OscAddress, " 127.0.0.1 ", cx).unwrap();
     });
+    cx.run_until_parked();
     assert_eq!(config(&view, cx).and_then(|c| c.osc_address), Some(std::net::Ipv4Addr::LOCALHOST.into()));
     assert_eq!(view.read_with(cx, |s, _| s.settings.osc_address.clone()), "127.0.0.1");
     view.update(cx, |s, cx| s.apply_field(Field::OscAddress, "", cx).unwrap());
-    assert_eq!(config(&view, cx).and_then(|c| c.osc_address), None);
+    cx.run_until_parked();
+    assert_eq!(config(&view, cx).map(|c| (c.osc, c.osc_address)), Some((Some(0), None)));
+    // Off: stopped, and nothing listening.
+    view.update(cx, |s, cx| s.toggle_osc(cx));
+    cx.run_until_parked();
+    assert!(config(&view, cx).is_none());
 }
 
 #[gpui::test]
@@ -561,7 +570,7 @@ fn a_save_is_written_in_the_background_and_leaves_the_project_saved(cx: &mut gpu
 }
 
 #[gpui::test]
-fn save_as_in_another_folder_keeps_finding_the_pictures(cx: &mut gpui::TestAppContext) {
+fn save_as_in_another_folder_keeps_finding_the_pictures_and_feeds(cx: &mut gpui::TestAppContext) {
     let dir = save_dir("save-as-pictures");
     std::fs::create_dir_all(dir.join("a/art")).unwrap();
     let (view, cx) = studio(cx, no_outputs);
@@ -576,13 +585,16 @@ fn save_as_in_another_folder_keeps_finding_the_pictures(cx: &mut gpui::TestAppCo
     view.update(cx, |s, cx| {
         s.new_template(crate::graphic::presets::Preset::LowerThird, cx);
         s.show.project.templates[0].layers.insert(0, crate::graphic::Layer { name: "Logo".into(), kind: LayerKind::Image { path: "art/logo.png".into(), fit: Default::default() }, frame: crate::graphic::Frame { x: 0.0, y: 0.0, w: 10.0, h: 10.0 }, opacity: 1.0, animate_in: Default::default(), animate_out: Default::default(), hidden: false, locked: false, other: Default::default() });
+        s.show.project.feeds.push(crate::graphic::Feed { name: "Scores".into(), path: "data/scores.csv".into(), sheet: String::new(), other: Default::default() });
         s.changed(cx);
         s.doc.file = Some(first.clone());
     });
+    let feed = |view: &gpui::Entity<Studio>, cx: &mut VisualTestContext| view.read_with(cx, |s, _| s.show.project.feeds[0].path.clone());
     // Saved in the folder above: the path goes through `a`.
     view.update(cx, |s, cx| s.save_to(&up, cx));
     cx.run_until_parked();
     assert_eq!(picture(&view, cx), PathBuf::from("a/art/logo.png"));
+    assert_eq!(feed(&view, cx), PathBuf::from("a/data/scores.csv"), "a feed's path follows as a picture's does");
     assert_eq!(crate::graphic::resolve(Some(&dir), &picture(&view, cx)), dir.join("a/art/logo.png"));
     // Saved beside it: outside the new folder, so written whole.
     view.update(cx, |s, cx| s.save_to(&away, cx));
@@ -591,6 +603,8 @@ fn save_as_in_another_folder_keeps_finding_the_pictures(cx: &mut gpui::TestAppCo
     let LayerKind::Image { path, .. } = &saved.templates[0].layers[0].kind else { unreachable!() };
     assert_eq!(*path, dir.join("a/art/logo.png"), "the file finds the picture");
     assert_eq!(picture(&view, cx), dir.join("a/art/logo.png"), "and so does the window");
+    assert_eq!(saved.feeds[0].path, dir.join("a/data/scores.csv"));
+    assert_eq!(feed(&view, cx), dir.join("a/data/scores.csv"));
     assert!(view.read_with(cx, |s, _| !s.doc.dirty), "not an edit");
     // A state undo puts back finds it too.
     view.update_in(cx, |s, window, cx| s.undo(&Undo, window, cx));

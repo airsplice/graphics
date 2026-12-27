@@ -138,5 +138,5 @@ An animation has a `kind` (`cut`, `fade`, `slide_left`, `slide_right`,
 | Key | Meaning |
 |---|---|
 | `name` | what placeholders call it: `{Scores:B2}` |
-| `path` | a CSV, JSON, XLSX or ODS file; relative paths are from the project file's folder |
+| `path` | a CSV, JSON, XLSX or ODS file; relative paths are from the project file's folder, and saved to another folder a relative path is written for the new folder, as a picture's is |
 | `sheet` | a spreadsheet's sheet; absent for the first |

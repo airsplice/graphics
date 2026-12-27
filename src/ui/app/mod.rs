@@ -353,6 +353,9 @@ pub struct Studio {
     problems_shown: Option<String>,
     /// Remote control running, as configured.
     pub(super) remote: Option<(crate::remote::Config, crate::remote::Remote)>,
+    /// The remote control asked for last, and the change to it under way.
+    remote_wanted: Option<crate::remote::Config>,
+    remote_job: Option<Task<()>>,
     remote_tx: async_channel::Sender<crate::remote::Event>,
     /// Sources sending now.
     receiving: std::collections::BTreeSet<String>,
@@ -458,6 +461,8 @@ impl Studio {
             screen_problems: BTreeMap::new(),
             problems_shown: None,
             remote: None,
+            remote_wanted: None,
+            remote_job: None,
             remote_tx,
             receiving: Default::default(),
             save_queue: Default::default(),

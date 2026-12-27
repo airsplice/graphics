@@ -36,7 +36,7 @@ impl Studio {
             })
             .collect();
         self.show.engine.configure(OutputSettings { on, split: s.split, name: self.output_name() });
-        self.apply_remote();
+        self.apply_remote(cx);
         self.doc.keep_settings(&self.settings);
         self.show.stage.redraw();
         cx.notify();
@@ -195,8 +195,11 @@ impl Studio {
 }
 
 impl Studio {
-    /// Start, change or stop remote control as the settings say.
-    pub(super) fn apply_remote(&mut self) {
+    /// Start, change or stop remote control as the settings say. The old
+    /// listeners are stopped and the new ones started on the background
+    /// executor (stopping waits for them to let go of their ports), one
+    /// change after another in the order made.
+    pub(super) fn apply_remote(&mut self, cx: &mut Context<Self>) {
         let s = &self.settings;
         let config = crate::remote::Config {
             osc: s.osc.then_some(s.osc_port),
@@ -206,18 +209,40 @@ impl Studio {
             msc: s.midi.then_some(crate::remote::msc::Filter { device: s.msc_device, any_format: s.msc_any_format }),
             midi: s.midi,
         };
-        if self.remote.as_ref().is_some_and(|(c, _)| *c == config) {
+        if self.remote_wanted.as_ref() == Some(&config) {
             return;
         }
-        // The old listeners let go of their ports before new ones open.
-        self.remote = None;
-        self.receiving.clear();
-        if config != crate::remote::Config::default() {
-            // Commands go to the stage from the listener's own thread, timed
-            // from then; the window takes in what they did at its next tick.
-            let remote = crate::remote::Remote::start(&config, self.show.stage.listener(self.remote_tx.clone()));
-            self.remote = Some((config, remote));
-        }
+        self.remote_wanted = Some(config.clone());
+        // Commands go to the stage from the listener's own thread, timed
+        // from then; the window takes in what they did at its next tick.
+        let events = self.show.stage.listener(self.remote_tx.clone());
+        let before = self.remote_job.take();
+        let executor = cx.background_executor().clone();
+        self.remote_job = Some(cx.spawn(async move |this, cx| {
+            if let Some(before) = before {
+                before.await;
+            }
+            let Ok(old) = this.update(cx, |this, cx| {
+                this.receiving.clear();
+                cx.notify();
+                this.remote.take()
+            }) else {
+                return;
+            };
+            let started = executor
+                .spawn(async move {
+                    // The old listeners let go of their ports before new ones open.
+                    if let Some((_, old)) = old {
+                        old.stop();
+                    }
+                    (config != crate::remote::Config::default()).then(|| (config.clone(), crate::remote::Remote::start(&config, events)))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.remote = started;
+                cx.notify();
+            });
+        }));
     }
 
     /// What a remote says of itself, for the status bar. (Its commands do
