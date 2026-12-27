@@ -356,7 +356,7 @@ impl Studio {
     /// `store`: where the working project and settings are kept (none in
     /// tests); `opener`: what starts outputs.
     pub fn new(store: Option<PathBuf>, opener: Opener, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let (doc, project, settings) = Document::open(store);
+        let (doc, project, settings, set_aside) = Document::open(store);
         let focus = cx.focus_handle();
         window.focus(&focus);
         let ticker = cx.spawn_in(window, async move |this, cx| {
@@ -435,7 +435,9 @@ impl Studio {
             window_title: String::new(),
             samples: None,
             samples_closing: false,
-            notice: None,
+            // A kept file that was not used: the operator is told, since
+            // the project they left is not the one on screen.
+            notice: (!set_aside.is_empty()).then(|| (set_aside.join(". "), true)),
             program: None,
             program_key: None,
             design: None,

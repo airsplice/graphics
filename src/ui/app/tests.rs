@@ -11,6 +11,11 @@ use crate::graphic::LayerKind;
 use crate::output::{Kind, Sink};
 
 fn studio(cx: &mut gpui::TestAppContext, opener: Opener) -> (gpui::Entity<Studio>, &mut VisualTestContext) {
+    studio_keeping(cx, None, opener)
+}
+
+/// A window that keeps its working project and settings in `store`.
+fn studio_keeping(cx: &mut gpui::TestAppContext, store: Option<PathBuf>, opener: Opener) -> (gpui::Entity<Studio>, &mut VisualTestContext) {
     cx.update(|cx| {
         crate::ui::theme::install(cx);
         bind_keys(cx);
@@ -20,7 +25,7 @@ fn studio(cx: &mut gpui::TestAppContext, opener: Opener) -> (gpui::Entity<Studio
     let (_, cx) = cx.add_window_view(move |window, cx| {
         let studio = cx.new(|cx| {
             // Its clock stands where the test sets it.
-            Studio::new(None, opener, window, cx)
+            Studio::new(store, opener, window, cx)
         });
         *put.borrow_mut() = Some(studio.clone());
         gpui_component::Root::new(studio, window, cx)
@@ -1450,4 +1455,22 @@ fn a_remotes_take_goes_to_air_and_is_drawn_with_the_window_never_ticking(cx: &mu
     let (on_air, cued, name, dirty) = view.read_with(cx, |s, _| (s.playout.on_air(), s.item, s.project.rundown[0].fields.get("Name").cloned(), s.doc.dirty));
     assert_eq!((on_air.len(), cued, name.as_deref(), dirty), (1, Some(1), Some("Ada"), true));
     assert!(view.read_with(cx, |s, _| s.program.as_ref().is_some_and(|(p, _)| p.bgra == finished.bgra)), "and its program monitor shows the picture");
+}
+
+#[gpui::test]
+fn kept_files_that_were_set_aside_are_said_in_the_status_bar(cx: &mut gpui::TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("airsplice-graphics-set-aside-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("working.json"), r#"{"project": {"width": 12"#).unwrap();
+    std::fs::write(dir.join("settings.json"), r#"{"version": 2}"#).unwrap();
+    let (view, cx) = studio_keeping(cx, Some(dir.clone()), no_outputs);
+    let (text, problem) = view.read_with(cx, |s, _| s.notice.clone()).expect("a notice");
+    assert!(problem);
+    assert!(text.starts_with("The project kept from last time was not opened (") && text.contains("; it is set aside as working.rejected.json. This computer's settings was not opened (") && text.ends_with("; it is set aside as settings.rejected.json"), "{text}");
+    // The window starts from an empty project, and the file it could not
+    // read is beside where it was.
+    assert!(view.read_with(cx, |s, _| s.project == crate::graphic::Project::default() && s.doc.file.is_none()));
+    assert!(dir.join("working.rejected.json").exists() && dir.join("settings.rejected.json").exists());
+    let _ = std::fs::remove_dir_all(dir);
 }
