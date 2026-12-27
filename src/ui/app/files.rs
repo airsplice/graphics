@@ -29,15 +29,6 @@ pub struct Samples {
 /// What the samples chooser shows: set, theme and canvas.
 type Chosen = (Set, usize, u32, u32);
 
-/// A save asked for: the project as it was then, where to, and which
-/// state of the document it came from.
-pub(super) struct SaveJob {
-    project: Project,
-    path: PathBuf,
-    edits: u64,
-    generation: u64,
-}
-
 impl Samples {
     /// Whether the previews asked for are shown (for tests).
     #[cfg(test)]
@@ -53,33 +44,28 @@ impl Studio {
 
     /// Put `project` in place, with nothing on air.
     pub(super) fn load_project(&mut self, project: Project, file: Option<PathBuf>, cx: &mut Context<Self>) {
-        self.with_show(cx, |s| s.load(project));
-        self.doc.file = file;
-        self.doc.dirty = false;
-        self.doc.edits += 1;
-        self.doc.generation += 1;
+        self.with_show(cx, |s| s.load(project, file));
         self.template = self.project.templates.first().map(|t| t.id.clone());
         self.layer = None;
         self.item = None;
         self.editing = None;
-        self.reload_feeds(cx);
-        self.with_show(cx, |s| s.project_stale = true);
         self.publish(cx);
         self.design_stale = true;
+        self.preview_stale = true;
     }
 
     /// Replace the project, asking first unless there is nothing to lose.
     fn replace_project(&mut self, project: Project, file: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         // Loading takes everything off air, which is a loss too, saved or not.
         let on_air = !self.stage.on_air().0.is_empty();
-        let unsaved = !self.is_empty() && self.doc.dirty;
+        let unsaved = !self.is_empty() && self.doc(cx).dirty;
         if !on_air && !unsaved {
             self.load_project(project, file, cx);
             self.apply_settings(cx);
             cx.notify();
             return;
         }
-        let mut detail = match (&self.doc.file, unsaved) {
+        let mut detail = match (&self.doc(cx).file, unsaved) {
             (_, false) => String::new(),
             (Some(f), true) => format!("Changes not saved to {} are lost.", f.display()),
             (None, true) => "This project has not been saved to a file.".into(),
@@ -225,15 +211,15 @@ impl Studio {
     }
 
     pub(in crate::ui) fn open_project(&mut self, _: &OpenProject, window: &mut Window, cx: &mut Context<Self>) {
-        if self.doc.dialog_open {
+        if self.dialog_open {
             return;
         }
-        self.doc.dialog_open = true;
+        self.dialog_open = true;
         let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Open".into()) });
         cx.spawn_in(window, async move |this, cx| {
             let chosen = rx.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.doc.dialog_open = false;
+                this.dialog_open = false;
                 let Ok(Ok(Some(paths))) = chosen else { return };
                 let Some(path) = paths.into_iter().next() else { return };
                 this.open_path(&path, window, cx);
@@ -266,20 +252,20 @@ impl Studio {
 
     pub(in crate::ui) fn save_project(&mut self, _: &SaveProject, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_editing(cx);
-        match self.doc.file.clone() {
+        match self.doc(cx).file.clone() {
             Some(file) => self.save_to(&file, cx),
             None => self.save_project_as(&SaveProjectAs, window, cx),
         }
     }
 
     pub(in crate::ui) fn save_project_as(&mut self, _: &SaveProjectAs, window: &mut Window, cx: &mut Context<Self>) {
-        if self.doc.dialog_open {
+        if self.dialog_open {
             return;
         }
         self.commit_editing(cx);
-        self.doc.dialog_open = true;
-        let folder = self.doc.file.as_deref().and_then(Path::parent).map(Path::to_path_buf).filter(|f| f.is_dir()).or_else(dirs::document_dir).or_else(dirs::home_dir).unwrap_or_default();
-        let name = format!("{}.{}", self.doc.name(), project::EXTENSION);
+        self.dialog_open = true;
+        let folder = self.doc(cx).file.as_deref().and_then(Path::parent).map(Path::to_path_buf).filter(|f| f.is_dir()).or_else(dirs::document_dir).or_else(dirs::home_dir).unwrap_or_default();
+        let name = format!("{}.{}", self.doc(cx).name(), project::EXTENSION);
         let rx = cx.prompt_for_new_path(&folder, Some(&name));
         cx.spawn_in(window, async move |this, cx| {
             let chosen: Result<Option<PathBuf>, String> = match rx.await {
@@ -288,7 +274,7 @@ impl Studio {
                 Err(_) => Err("the save dialog closed".into()),
             };
             let _ = this.update(cx, |this, cx| {
-                this.doc.dialog_open = false;
+                this.dialog_open = false;
                 match chosen {
                     Ok(Some(path)) => this.save_to(&path, cx),
                     Ok(None) => cx.notify(),
@@ -302,110 +288,39 @@ impl Studio {
         .detach();
     }
 
-    /// Write the project to `path` (with the extension added) without
-    /// holding up the window: what is saved is the project as it is now,
-    /// written by a background task, and the document is marked saved
-    /// (and moved to `path`) when that finishes, unless it was edited
-    /// meanwhile. Saves run one after another, in the order asked for.
-    /// Saved to another folder, a picture's relative path is written for
-    /// the new one, and becomes that once the save is done.
+    /// Save the project to `path`, in the background (`Show::save_to`);
+    /// `saved` hears how it went.
     pub(in crate::ui) fn save_to(&mut self, path: &Path, cx: &mut Context<Self>) {
-        let path = project::with_extension(path);
-        let from = self.doc.file.as_deref().and_then(Path::parent);
-        let project = match path.parent() {
-            Some(to) => self.project.moved(from, to).into_owned(),
-            None => (*self.project).clone(),
-        };
-        self.save_queue.push_back(SaveJob { project, path, edits: self.doc.edits, generation: self.doc.generation });
-        self.start_save(cx);
+        self.show.update(cx, |s, cx| s.save_to(path, cx));
     }
 
     /// Whether a save is writing or waiting its turn (for tests).
     #[cfg(test)]
-    pub(in crate::ui) fn saving(&self) -> bool {
-        self.save_running.is_some() || !self.save_queue.is_empty()
+    pub(in crate::ui) fn saving(&self, cx: &App) -> bool {
+        self.show.read(cx).saving()
     }
 
-    /// Start the next queued save, unless one is writing.
-    fn start_save(&mut self, cx: &mut Context<Self>) {
-        if self.save_running.is_some() {
-            return;
+    /// A save finished: say so, and if the file moved, outputs take its
+    /// name. The show has already marked it saved and moved its paths.
+    pub(super) fn saved(&mut self, saved: &super::show::Saved, cx: &mut Context<Self>) {
+        match &saved.result {
+            Ok(()) => self.set_notice(format!("Saved {}", saved.path.display()), false),
+            Err(e) => self.set_notice(format!("Not saved: {e}"), true),
         }
-        let Some(SaveJob { project, path, edits, generation }) = self.save_queue.pop_front() else { return };
-        let (done, running) = async_channel::bounded::<()>(1);
-        self.save_running = Some(running);
-        let executor = cx.background_executor().clone();
-        let target = path.clone();
-        let written = executor.clone().spawn(async move {
-            // Closed when the write is over, however it ends.
-            let _done = done;
-            let timer = executor.clone();
-            project::save_within(&project, &target, project::LOCK_WAIT, move |d| timer.timer(d)).await
-        });
-        cx.spawn(async move |this, cx| {
-            let result = written.await;
-            let _ = this.update(cx, |this, cx| {
-                this.save_running = None;
-                this.saved(path, edits, generation, result, cx);
-                this.start_save(cx);
-            });
-        })
-        .detach();
-    }
-
-    /// A save finished, as it was asked for at `edits` of `generation`.
-    fn saved(&mut self, path: PathBuf, edits: u64, generation: u64, result: anyhow::Result<()>, cx: &mut Context<Self>) {
-        match result {
-            Ok(()) => {
-                self.set_notice(format!("Saved {}", path.display()), false);
-                // Another project put in place meanwhile is not the one
-                // that was saved: it keeps its own file and mark.
-                if generation == self.doc.generation {
-                    let moved = self.doc.file.as_deref() != Some(path.as_path());
-                    if moved && let Some(to) = path.parent() {
-                        self.moved_to_folder(to, cx);
-                    }
-                    self.doc.file = Some(path);
-                    // Edits made while it was written are not in the file.
-                    self.doc.dirty = self.doc.edits != edits;
-                    // Relative feed paths follow the file; outputs its name.
-                    if moved {
-                        self.reload_feeds(cx);
-                        self.apply_settings(cx);
-                    }
-                }
-            }
-            Err(e) => self.set_notice(format!("Not saved: {e:#}"), true),
+        self.sync(cx);
+        if saved.moved {
+            self.design_stale = true;
+            self.preview_stale = true;
+            self.apply_settings(cx);
         }
-        // Kept again, with its file and whether it is saved as they are now.
-        self.with_show(cx, |s| s.project_stale = true);
         self.publish(cx);
         cx.notify();
     }
 
-    /// The project file is now in `to`: pictures' relative paths, in the
-    /// project and in every state undo and redo can put back, are made
-    /// for it, so they find the same pictures. Not an edit: the project
-    /// shows as it did.
-    fn moved_to_folder(&mut self, to: &Path, cx: &mut Context<Self>) {
-        let from = self.doc.file.as_deref().and_then(Path::parent).map(Path::to_path_buf);
-        self.with_show(cx, |s| {
-            let from = from.as_deref();
-            if let std::borrow::Cow::Owned(p) = s.project.moved(from, to) {
-                *s.project_mut() = p;
-            }
-            s.history.map(|p| match p.moved(from, to) {
-                std::borrow::Cow::Owned(p) => Some(Arc::new(p)),
-                std::borrow::Cow::Borrowed(_) => None,
-            });
-        });
-    }
-
-    /// Read the feeds again, as the project lists them.
+    /// Read the feeds again, as the project lists them (off this thread;
+    /// drawn when they are in).
     pub(in crate::ui) fn reload_feeds(&mut self, cx: &mut Context<Self>) {
-        let folder = self.doc.file.as_deref().and_then(Path::parent).map(Path::to_path_buf);
-        self.with_show(cx, |s| s.reload_feeds(folder.as_deref()));
-        // The new contents come in later, and the tick draws them then.
+        self.with_show(cx, |s| s.reload_feeds());
         self.design_stale = true;
         self.preview_stale = true;
     }

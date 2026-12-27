@@ -139,8 +139,6 @@ pub struct Document {
     pub file: Option<PathBuf>,
     /// Changed since last saved to its file.
     pub dirty: bool,
-    /// A save or open dialog is showing: another is not opened over it.
-    pub dialog_open: bool,
     /// Counts changes to the project, so a save that finishes later can
     /// tell whether more was changed after what it wrote.
     pub edits: u64,
@@ -321,12 +319,12 @@ impl Document {
     pub fn open(dir: Option<PathBuf>) -> (Document, Project, Settings, Vec<String>) {
         let mut notices = Vec::new();
         let Some(dir) = dir else {
-            return (Document { keeper: None, file: None, dirty: false, dialog_open: false, edits: 0, generation: 0 }, Project::default(), Settings::default(), notices);
+            return (Document { keeper: None, file: None, dirty: false, edits: 0, generation: 0 }, Project::default(), Settings::default(), notices);
         };
         let (working_store, settings_store) = (Store::new(dir.join("working.json"), VERSION), Store::new(dir.join("settings.json"), VERSION));
         let working: Working = read(&working_store, "The project kept from last time", &mut notices);
         let settings: Settings = read(&settings_store, "This computer's settings file", &mut notices);
-        (Document { keeper: Some(Keeper::start(working_store, settings_store)), file: working.file, dirty: working.dirty, dialog_open: false, edits: 0, generation: 0 }, working.project, settings, notices)
+        (Document { keeper: Some(Keeper::start(working_store, settings_store)), file: working.file, dirty: working.dirty, edits: 0, generation: 0 }, working.project, settings, notices)
     }
 
     /// Keep `project` as the working project, with the file it is from

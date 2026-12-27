@@ -35,9 +35,9 @@ impl Studio {
                 Kind::Spout => s.spout,
             })
             .collect();
-        self.engine.configure(OutputSettings { on, split: s.split, name: self.output_name() });
+        self.engine.configure(OutputSettings { on, split: s.split, name: self.output_name(cx) });
         self.apply_remote(cx);
-        self.doc.keep_settings(&self.settings);
+        self.keep_settings(cx);
         self.stage.redraw();
         cx.notify();
     }
@@ -57,14 +57,14 @@ impl Studio {
             Pane::Inspector | Pane::Item => size - (x - from),
             Pane::Templates => size + (y - from),
         };
-        self.settings.panes.set(pane, v);
+        self.set_settings(cx, |s| s.panes.set(pane, v));
         cx.notify();
     }
 
     /// Done dragging: the width is kept.
     pub(in crate::ui) fn pane_end(&mut self, cx: &mut Context<Self>) {
         if self.resizing.take().is_some() {
-            self.doc.keep_settings(&self.settings);
+            self.keep_settings(cx);
             cx.notify();
         }
     }
@@ -73,18 +73,17 @@ impl Studio {
     pub(in crate::ui) fn pane_reset(&mut self, pane: Pane, cx: &mut Context<Self>) {
         self.resizing = None;
         let v = Panes::default().get(pane);
-        self.settings.panes.set(pane, v);
-        self.doc.keep_settings(&self.settings);
+        self.set_settings(cx, |s| s.panes.set(pane, v));
+        self.keep_settings(cx);
         cx.notify();
     }
 
     pub(in crate::ui) fn toggle_output(&mut self, kind: Kind, cx: &mut Context<Self>) {
-        let s = &mut self.settings;
-        match kind {
+        self.set_settings(cx, |s| match kind {
             Kind::Omt => s.omt = !s.omt,
             Kind::Syphon => s.syphon = !s.syphon,
             Kind::Spout => s.spout = !s.spout,
-        }
+        });
         self.apply_settings(cx);
     }
 
@@ -97,7 +96,7 @@ impl Studio {
     }
 
     pub(in crate::ui) fn toggle_split(&mut self, cx: &mut Context<Self>) {
-        self.settings.split = !self.settings.split;
+        self.set_settings(cx, |s| s.split = !s.split);
         self.apply_settings(cx);
     }
 
@@ -130,11 +129,13 @@ impl Studio {
 
     /// Show the graphics on display `uuid` as `mode`, or stop (None).
     pub(in crate::ui) fn set_screen(&mut self, uuid: &str, mode: Option<Screen>, cx: &mut Context<Self>) {
-        self.settings.screens.retain(|(u, _)| u != uuid);
-        if let Some(m) = mode {
-            self.settings.screens.push((uuid.to_string(), m));
-        }
-        self.doc.keep_settings(&self.settings);
+        self.set_settings(cx, |s| {
+            s.screens.retain(|(u, _)| u != uuid);
+            if let Some(m) = mode {
+                s.screens.push((uuid.to_string(), m));
+            }
+        });
+        self.keep_settings(cx);
         cx.notify();
     }
 
@@ -230,17 +231,17 @@ impl Studio {
     }
 
     pub(in crate::ui) fn toggle_osc(&mut self, cx: &mut Context<Self>) {
-        self.settings.osc = !self.settings.osc;
+        self.set_settings(cx, |s| s.osc = !s.osc);
         self.apply_settings(cx);
     }
 
     pub(in crate::ui) fn toggle_midi(&mut self, cx: &mut Context<Self>) {
-        self.settings.midi = !self.settings.midi;
+        self.set_settings(cx, |s| s.midi = !s.midi);
         self.apply_settings(cx);
     }
 
     pub(in crate::ui) fn toggle_msc_any(&mut self, cx: &mut Context<Self>) {
-        self.settings.msc_any_format = !self.settings.msc_any_format;
+        self.set_settings(cx, |s| s.msc_any_format = !s.msc_any_format);
         self.apply_settings(cx);
     }
 }

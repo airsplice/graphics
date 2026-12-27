@@ -324,8 +324,8 @@ fn an_item_is_filled_in_taken_to_air_and_out(cx: &mut gpui::TestAppContext) {
     assert_eq!(view.read_with(cx, |s, _| s.project.rundown[0].fields["Name"].clone()), "Ada Lovelace");
     // An output on: the picture reaches it.
     view.update(cx, |s, cx| {
-        s.settings.omt = true;
-        s.settings.name = "Studio A".into();
+        s.set_settings(cx, |m| m.omt = true);
+        s.set_settings(cx, |m| m.name = "Studio A".into());
         s.apply_settings(cx);
     });
     cx.simulate_keystrokes("enter");
@@ -371,13 +371,13 @@ fn an_item_is_filled_in_taken_to_air_and_out(cx: &mut gpui::TestAppContext) {
 fn an_output_that_will_not_open_says_when_it_is_tried_again(cx: &mut gpui::TestAppContext) {
     let (view, cx) = studio(cx, no_outputs);
     view.update(cx, |s, cx| {
-        s.settings.omt = true;
+        s.set_settings(cx, |m| m.omt = true);
         s.apply_settings(cx);
     });
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     loop {
         view.update_in(cx, |s, window, cx| s.tick(window, cx));
-        let (text, problem) = view.read_with(cx, |s, _| s.output_status());
+        let (text, problem) = view.read_with(cx, |s, cx| s.output_status(cx));
         if problem && text.contains("trying again") {
             assert!(text.starts_with("OMT: no outputs in this test"), "{text}");
             // The tick keeps the status bar's countdown as it is now.
@@ -395,7 +395,7 @@ fn the_osc_address_is_a_setting_and_every_address_unless_set(cx: &mut gpui::Test
     let config = |view: &gpui::Entity<Studio>, cx: &mut VisualTestContext| view.read_with(cx, |s, cx| s.remotes.read(cx).running().cloned());
     // Port 0: any free one, so the test never finds it taken.
     view.update(cx, |s, cx| {
-        s.settings.osc_port = 0;
+        s.set_settings(cx, |m| m.osc_port = 0);
         s.toggle_osc(cx);
     });
     // Started on the background executor, not by the window.
@@ -472,12 +472,12 @@ fn fields_read_data_feeds_and_projects_save(cx: &mut gpui::TestAppContext) {
     let file = dir.join("Match.airsplice");
     view.update(cx, |s, cx| s.save_to(&file, cx));
     cx.run_until_parked();
-    assert!(view.read_with(cx, |s, _| !s.doc.dirty && s.doc.name() == "Match" && !s.saving()));
+    assert!(view.read_with(cx, |s, cx| !s.doc(cx).dirty && s.doc(cx).name() == "Match" && !s.saving(cx)));
     assert_eq!(view.read_with(cx, |s, _| s.notice.clone()), Some((format!("Saved {}", file.display()), false)));
     let saved = view.read_with(cx, |s, _| s.project.clone());
     view.update(cx, |s, cx| s.set_canvas((1280, 720), cx));
     view.update_in(cx, |s, window, cx| {
-        s.doc.dirty = false;
+        s.with_show(cx, |m| m.doc.dirty = false);
         s.open_path(&file, window, cx);
         // Read in the background: nothing has changed yet.
         assert_eq!(s.project.width, 1280);
@@ -501,16 +501,16 @@ fn a_save_is_written_in_the_background_and_leaves_the_project_saved(cx: &mut gpu
     let file = dir.join("Show.airsplice");
     view.update(cx, |s, cx| {
         s.set_canvas((1280, 720), cx);
-        assert!(s.doc.dirty);
+        assert!(s.doc(cx).dirty);
         s.save_to(&dir.join("Show"), cx);
         // Nothing is written until the background task runs.
-        assert!(s.saving() && s.doc.dirty && s.doc.file.is_none() && !file.exists());
+        assert!(s.saving(cx) && s.doc(cx).dirty && s.doc(cx).file.is_none() && !file.exists());
     });
     cx.run_until_parked();
     assert!(file.exists());
-    view.read_with(cx, |s, _| {
-        assert!(!s.saving() && !s.doc.dirty);
-        assert_eq!(s.doc.file, Some(file.clone()));
+    view.read_with(cx, |s, cx| {
+        assert!(!s.saving(cx) && !s.doc(cx).dirty);
+        assert_eq!(s.doc(cx).file, Some(file.clone()));
     });
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -533,7 +533,7 @@ fn save_as_in_another_folder_keeps_finding_the_pictures_and_feeds(cx: &mut gpui:
         s.edit_project(cx, |p| p.templates[0].layers.insert(0, crate::graphic::Layer { name: "Logo".into(), kind: LayerKind::Image { path: "art/logo.png".into(), fit: Default::default() }, frame: crate::graphic::Frame { x: 0.0, y: 0.0, w: 10.0, h: 10.0 }, opacity: 1.0, animate_in: Default::default(), animate_out: Default::default(), hidden: false, locked: false, other: Default::default() }));
         s.edit_project(cx, |p| p.feeds.push(crate::graphic::Feed { name: "Scores".into(), path: "data/scores.csv".into(), sheet: String::new(), other: Default::default() }));
         s.changed(cx);
-        s.doc.file = Some(first.clone());
+        s.with_show(cx, |m| m.doc.file = Some(first.clone()));
     });
     let feed = |view: &gpui::Entity<Studio>, cx: &mut VisualTestContext| view.read_with(cx, |s, _| s.project.feeds[0].path.clone());
     // Saved in the folder above: the path goes through `a`.
@@ -551,7 +551,7 @@ fn save_as_in_another_folder_keeps_finding_the_pictures_and_feeds(cx: &mut gpui:
     assert_eq!(picture(&view, cx), dir.join("a/art/logo.png"), "and so does the window");
     assert_eq!(saved.feeds[0].path, dir.join("a/data/scores.csv"));
     assert_eq!(feed(&view, cx), dir.join("a/data/scores.csv"));
-    assert!(view.read_with(cx, |s, _| !s.doc.dirty), "not an edit");
+    assert!(view.read_with(cx, |s, cx| !s.doc(cx).dirty), "not an edit");
     // A state undo puts back finds it too.
     view.update_in(cx, |s, window, cx| s.undo(&Undo, window, cx));
     view.update_in(cx, |s, window, cx| s.redo(&Redo, window, cx));
@@ -570,9 +570,9 @@ fn an_edit_while_a_save_is_pending_stays_dirty_and_the_save_has_what_was_snapsho
         s.set_canvas((640, 360), cx);
     });
     cx.run_until_parked();
-    view.read_with(cx, |s, _| {
-        assert!(s.doc.dirty, "edited after what was written");
-        assert_eq!(s.doc.file, Some(file.clone()));
+    view.read_with(cx, |s, cx| {
+        assert!(s.doc(cx).dirty, "edited after what was written");
+        assert_eq!(s.doc(cx).file, Some(file.clone()));
         assert_eq!(s.notice, Some((format!("Saved {}", file.display()), false)));
     });
     assert_eq!(crate::project::load(&file).unwrap().width, 1280, "the project as it was when saved");
@@ -594,9 +594,9 @@ fn saves_asked_for_in_quick_succession_are_all_written_in_order(cx: &mut gpui::T
     cx.run_until_parked();
     assert_eq!(crate::project::load(&b).unwrap().width, 640);
     assert_eq!(crate::project::load(&a).unwrap().width, 640, "the later save to A won");
-    view.read_with(cx, |s, _| {
-        assert!(!s.saving() && !s.doc.dirty);
-        assert_eq!(s.doc.file, Some(a.clone()));
+    view.read_with(cx, |s, cx| {
+        assert!(!s.saving(cx) && !s.doc(cx).dirty);
+        assert_eq!(s.doc(cx).file, Some(a.clone()));
     });
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -616,14 +616,14 @@ fn a_save_that_cannot_get_the_lock_fails_with_a_notice_while_the_window_keeps_wo
     cx.executor().advance_clock(std::time::Duration::from_secs(2));
     cx.run_until_parked();
     view.update(cx, |s, cx| s.set_canvas((800, 450), cx));
-    view.read_with(cx, |s, _| assert!(s.saving() && s.notice.is_none(), "still waiting after 2 s"));
+    view.read_with(cx, |s, cx| assert!(s.saving(cx) && s.notice.is_none(), "still waiting after 2 s"));
     for _ in 0..40 {
         cx.executor().advance_clock(std::time::Duration::from_millis(100));
         cx.run_until_parked();
     }
-    view.read_with(cx, |s, _| {
-        assert!(!s.saving());
-        assert!(s.doc.dirty && s.doc.file.is_none(), "not saved");
+    view.read_with(cx, |s, cx| {
+        assert!(!s.saving(cx));
+        assert!(s.doc(cx).dirty && s.doc(cx).file.is_none(), "not saved");
         let (text, problem) = s.notice.clone().expect("a notice");
         assert!(problem && text.starts_with("Not saved: Show.airsplice: another Airsplice tool is saving this show"), "{text}");
     });
@@ -632,7 +632,7 @@ fn a_save_that_cannot_get_the_lock_fails_with_a_notice_while_the_window_keeps_wo
     drop(held);
     view.update(cx, |s, cx| s.save_to(&file, cx));
     cx.run_until_parked();
-    view.read_with(cx, |s, _| assert!(!s.saving() && !s.doc.dirty && s.doc.file.as_deref() == Some(file.as_path())));
+    view.read_with(cx, |s, cx| assert!(!s.saving(cx) && !s.doc(cx).dirty && s.doc(cx).file.as_deref() == Some(file.as_path())));
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -790,10 +790,10 @@ fn drawing_the_designer_does_not_write_measured_boxes_into_the_project(cx: &mut 
         s.select_only(Some(2));
         s.set_sizing(crate::graphic::Sizing::AutoWidth, cx);
     });
-    let (saved, edits) = view.read_with(cx, |s, _| (s.project.clone(), s.doc.edits));
+    let (saved, edits) = view.read_with(cx, |s, cx| (s.project.clone(), s.doc(cx).edits));
     set_time(&view, cx, 0.1);
     set_time(&view, cx, 0.2);
-    let (now, after) = view.read_with(cx, |s, _| (s.project.clone(), s.doc.edits));
+    let (now, after) = view.read_with(cx, |s, cx| (s.project.clone(), s.doc(cx).edits));
     assert_eq!((now, after), (saved.clone(), edits), "drawing changed the document");
     // Selecting and hit-testing still follow the box the text measured.
     let b = view.read_with(cx, |s, _| s.layer_box(2).unwrap());
@@ -813,10 +813,10 @@ fn opening_or_creating_a_project_with_something_on_air_asks_first(cx: &mut gpui:
         let id = s.template.clone().unwrap();
         s.add_item(&id, cx);
         // Nothing unsaved: only the air is at stake.
-        s.doc.dirty = false;
+        s.with_show(cx, |m| m.doc.dirty = false);
         s.take_item(0, cx);
     });
-    assert!(view.read_with(cx, |s, _| !s.stage.on_air().0.is_empty() && !s.doc.dirty));
+    assert!(view.read_with(cx, |s, cx| !s.stage.on_air().0.is_empty() && !s.doc(cx).dirty));
     view.update_in(cx, |s, window, cx| s.new_project(&NewProject, window, cx));
     cx.run_until_parked();
     assert!(cx.has_pending_prompt(), "asked first");
@@ -1284,7 +1284,7 @@ fn a_live_items_edits_wait_for_update_which_changes_it_in_place(cx: &mut gpui::T
     view.update(cx, |s, cx| {
         let id = s.project.templates[0].id.clone();
         s.add_item(&id, cx);
-        s.settings.auto_advance = false;
+        s.set_settings(cx, |m| m.auto_advance = false);
     });
     let shows = |view: &gpui::Entity<Studio>, cx: &mut VisualTestContext, what: &str| {
         view.read_with(cx, |s, _| s.playout.scene(&s.project, &s.feeds, 10.0, 0.0).layers.iter().any(|d| matches!(&d.content, crate::render::Content::Text { text, .. } if text == what)))
@@ -1412,7 +1412,7 @@ fn side_by_side_monitors_sit_near_the_top(cx: &mut gpui::TestAppContext) {
     let (view, cx) = studio(cx, no_outputs);
     view.update(cx, |s, cx| {
         s.new_template(crate::graphic::presets::Preset::LowerThird, cx);
-        s.settings.monitors = Monitors::SideBySide;
+        s.set_settings(cx, |m| m.monitors = Monitors::SideBySide);
     });
     cx.simulate_keystrokes("secondary-2");
     cx.simulate_resize(gpui::size(gpui::px(1440.), gpui::px(1000.)));
@@ -1511,7 +1511,7 @@ fn a_remotes_take_goes_to_air_and_is_drawn_with_the_window_never_ticking(cx: &mu
     // At its next tick the window catches up: what is on air, the next
     // entry cued, and the value the remote set, in the project.
     set_time(&view, cx, end);
-    let (on_air, cued, name, dirty) = view.read_with(cx, |s, _| (s.playout.on_air(), s.item, s.project.rundown[0].fields.get("Name").cloned(), s.doc.dirty));
+    let (on_air, cued, name, dirty) = view.read_with(cx, |s, cx| (s.playout.on_air(), s.item, s.project.rundown[0].fields.get("Name").cloned(), s.doc(cx).dirty));
     assert_eq!((on_air.len(), cued, name.as_deref(), dirty), (1, Some(1), Some("Ada"), true));
     assert!(view.read_with(cx, |s, _| s.program.as_ref().is_some_and(|(p, _)| p.bgra == finished.bgra)), "and its program monitor shows the picture");
 }
@@ -1529,7 +1529,7 @@ fn kept_files_that_were_set_aside_are_said_in_the_status_bar(cx: &mut gpui::Test
     assert!(text.starts_with("The project kept from last time was not opened (") && text.contains("; it is set aside as working.rejected.json. This computer's settings file was not opened (") && text.ends_with("; it is set aside as settings.rejected.json"), "{text}");
     // The window starts from an empty project, and the file it could not
     // read is beside where it was.
-    assert!(view.read_with(cx, |s, _| *s.project == crate::graphic::Project::default() && s.doc.file.is_none()));
+    assert!(view.read_with(cx, |s, cx| *s.project == crate::graphic::Project::default() && s.doc(cx).file.is_none()));
     assert!(dir.join("working.rejected.json").exists() && dir.join("settings.rejected.json").exists());
     let _ = std::fs::remove_dir_all(dir);
 }

@@ -595,7 +595,7 @@ impl Studio {
                 let _ = this.update(cx, |this, cx| {
                     // Relative to the project file when it is beside or
                     // under it, so the project's folder can be moved.
-                    let path = match this.doc.file.as_deref().and_then(std::path::Path::parent) {
+                    let path = match this.doc(cx).file.as_deref().and_then(std::path::Path::parent) {
                         Some(folder) => crate::graphic::stored(folder, &path),
                         None => path,
                     };

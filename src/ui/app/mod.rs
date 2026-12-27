@@ -254,8 +254,9 @@ pub struct Studio {
     pub(super) engine: Arc<crate::output::Engine>,
     pub(super) clock: Clock,
     _observe_show: gpui::Subscription,
-    pub(super) doc: Document,
-    pub(super) settings: Settings,
+    /// The show's settings, as it last had them (shared, not copied):
+    /// changed only through the show (`set_settings`).
+    pub(super) settings: Arc<Settings>,
     /// The cued item with what is being typed in its fields, as the stage
     /// has it, and what it was made for.
     typed: Option<Item>,
@@ -366,11 +367,9 @@ pub struct Studio {
     pub(super) remotes: gpui::Entity<remotes::Remotes>,
     _observe_remotes: gpui::Subscription,
     remote_tx: async_channel::Sender<crate::remote::Event>,
-    /// Saves to the project file asked for and not yet started, in order.
-    save_queue: std::collections::VecDeque<files::SaveJob>,
-    /// Closed when the save writing now has finished; none when no save is
-    /// writing.
-    save_running: Option<async_channel::Receiver<()>>,
+    /// A save or open dialog is showing: another is not opened over it.
+    pub(super) dialog_open: bool,
+    _show_saved: gpui::Subscription,
     _remote_events: Task<()>,
     _ticker: Task<()>,
     _on_quit: gpui::Subscription,
@@ -396,11 +395,13 @@ impl Studio {
             }
         });
         let clock = if cfg!(test) { Clock::standing(0.0) } else { Clock::new() };
-        let show = show::Show::new(project, doc.file.as_deref().and_then(|f| f.parent()), opener, clock.clone());
+        let show = show::Show::new(project, doc, settings, opener, clock.clone());
         let feeds = show.feeds();
+        let settings = show.settings.clone();
         let (project, stage, engine) = (show.project.clone(), show.stage.clone(), show.engine.clone());
         let show = cx.new(|_| show);
         let observe_show = cx.observe(&show, |this, _, cx| this.sync(cx));
+        let show_saved = cx.subscribe(&show, |this, _, saved: &show::Saved, cx| this.saved(saved, cx));
         let remotes = cx.new(|_| remotes::Remotes::default());
         let observe_remotes = cx.observe(&remotes, |_, _, cx| cx.notify());
         // What remotes ask for is carried out on the stage as it arrives;
@@ -422,7 +423,6 @@ impl Studio {
             engine,
             clock,
             _observe_show: observe_show,
-            doc,
             settings,
             typed: None,
             typed_for: None,
@@ -480,8 +480,8 @@ impl Studio {
             remotes,
             _observe_remotes: observe_remotes,
             remote_tx,
-            save_queue: Default::default(),
-            save_running: None,
+            dialog_open: false,
+            _show_saved: show_saved,
             _remote_events: remote_events,
             _ticker: ticker,
             // The working project and settings still waiting are written
@@ -489,8 +489,9 @@ impl Studio {
             // the app allows on quitting to finish.
             _on_quit: cx.on_app_quit(|this, cx| {
                 this.publish(cx);
-                this.doc.flush();
-                let running = this.save_running.clone();
+                let show = this.show.read(cx);
+                show.doc.flush();
+                let running = show.save_running.clone();
                 async move {
                     if let Some(running) = running {
                         let _ = running.recv().await;
@@ -530,9 +531,7 @@ impl Studio {
     /// stage and redraw. (A change the user made also goes in history; see
     /// `changed`.)
     pub(super) fn touched(&mut self, cx: &mut Context<Self>) {
-        self.doc.dirty = true;
-        self.doc.edits += 1;
-        self.with_show(cx, |s| s.project_stale = true);
+        self.with_show(cx, |s| s.touched());
         self.publish(cx);
         self.design_stale = true;
         self.preview_stale = true;
@@ -559,11 +558,10 @@ impl Studio {
         // The cue is handed over only when it was changed here: one a
         // remote moved meanwhile is still to be taken in.
         let (item, auto_advance, typed) = (self.item, self.settings.auto_advance, self.typed.clone());
-        let doc = &self.doc;
         self.show.update(cx, |s, cx| {
             let cued = (item != s.cue_sent).then_some(item);
             s.cue_sent = item;
-            s.publish(doc, cued, auto_advance, typed);
+            s.publish(cued, auto_advance, typed);
             cx.notify();
         });
         self.sync(cx);
@@ -589,12 +587,31 @@ impl Studio {
 
     /// Take what the window draws of the show again: the project and what
     /// is on air, shared, not copied.
-    fn sync(&mut self, cx: &App) {
+    pub(super) fn sync(&mut self, cx: &App) {
         let s = self.show.read(cx);
         if !Arc::ptr_eq(&self.project, &s.project) {
             self.project = Arc::clone(&s.project);
         }
+        if !Arc::ptr_eq(&self.settings, &s.settings) {
+            self.settings = Arc::clone(&s.settings);
+        }
         self.playout = s.playout.clone();
+    }
+
+    /// Change the settings, through the show. Not kept by itself:
+    /// `apply_settings` or `keep_settings` write them.
+    pub(super) fn set_settings<R>(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Settings) -> R) -> R {
+        self.with_show(cx, |s| f(s.settings_mut()))
+    }
+
+    /// Write the settings where they are kept, off this thread.
+    pub(super) fn keep_settings(&self, cx: &App) {
+        self.show.read(cx).keep_settings();
+    }
+
+    /// The document: the project's file and whether it is saved.
+    pub(super) fn doc<'a>(&self, cx: &'a App) -> &'a Document {
+        &self.show.read(cx).doc
     }
 
     /// Change the project: copied first if anything else holds it. Not an
@@ -635,9 +652,9 @@ impl Studio {
     }
 
     /// The name outputs are listed as.
-    pub(super) fn output_name(&self) -> String {
+    pub(super) fn output_name(&self, cx: &App) -> String {
         match self.settings.name.trim() {
-            "" if self.doc.file.is_some() => self.doc.name(),
+            "" if self.doc(cx).file.is_some() => self.doc(cx).name(),
             "" => output::NAME.to_string(),
             n => n.to_string(),
         }
@@ -711,7 +728,7 @@ impl Studio {
         }
         self.sync_screens(window, cx);
         // An output that failed says when it is tried again, counting down.
-        let problems = Some(self.output_status()).filter(|(_, problem)| *problem).map(|(text, _)| text);
+        let problems = Some(self.output_status(cx)).filter(|(_, problem)| *problem).map(|(text, _)| text);
         if problems != self.problems_shown {
             self.problems_shown = problems;
             redraw = true;
@@ -989,10 +1006,10 @@ impl Studio {
         self.also.retain(|l| *l < layers);
         self.item = self.item.filter(|i| *i < self.project.rundown.len());
         if feeds_changed {
-            self.reload_feeds(cx);
+            // Read again by the show; drawn when they are in.
+            self.design_stale = true;
+            self.preview_stale = true;
         }
-        self.doc.dirty = true;
-        self.doc.edits += 1;
         self.publish(cx);
         self.design_stale = true;
         self.preview_stale = true;

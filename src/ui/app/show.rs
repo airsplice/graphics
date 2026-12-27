@@ -1,14 +1,18 @@
-//! The show: the project and its history, what remotes have set, and what
-//! is on air (the stage and the render engine). No GPUI here: the window
-//! (`Studio`) draws it and turns what the user does into calls on it, and
-//! tests drive it with no window at all.
+//! The show: the project and its history, what remotes have set, the data
+//! feeds, the document (its file, unsaved changes, saves, and the writer
+//! of the working project), this computer's settings, and what is on air
+//! (the stage and the render engine). A GPUI entity, but with no window:
+//! the window (`Studio`) draws it and turns what the user does into calls
+//! on it, and tests drive it with no window at all.
 
-use std::collections::BTreeMap;
-use std::path::Path;
+use std::collections::{BTreeMap, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use gpui::{Context, EventEmitter};
+
 use super::Counted;
-use super::document::Document;
+use super::document::{Document, Settings};
 use super::history::History;
 use crate::data::{Live, Reader};
 use crate::graphic::{Item, Project};
@@ -54,14 +58,47 @@ pub struct Show {
     /// The data feeds the project lists, read on their own thread, for the
     /// stage and the window.
     feeds: Live,
+    /// The project's file, whether it is saved, and the writer of the
+    /// working project and the settings.
+    pub doc: Document,
+    /// This computer's settings: shared, so the window holds the same copy
+    /// until they change (`settings_mut`).
+    pub settings: Arc<Settings>,
+    /// Saves asked for and not yet started, in order.
+    saves: VecDeque<SaveJob>,
+    /// Closed when the save writing now has finished; none when no save is
+    /// writing. Waited for when the app quits.
+    pub(super) save_running: Option<async_channel::Receiver<()>>,
 }
 
+/// A save asked for: the project as it was then, where to, and which
+/// state of the document it came from.
+struct SaveJob {
+    project: Project,
+    path: PathBuf,
+    edits: u64,
+    generation: u64,
+}
+
+/// A save has finished, written or not; the show is up to date with it
+/// (moved to its folder and marked saved, unless it was edited meanwhile
+/// or another project was put in place).
+pub struct Saved {
+    pub path: PathBuf,
+    pub result: Result<(), String>,
+    /// The document's file is now in another place: what is named after
+    /// it, or reads from beside it, follows.
+    pub moved: bool,
+}
+
+impl EventEmitter<Saved> for Show {}
+
 impl Show {
-    /// `project` with nothing on air, drawn and sent by an engine that
-    /// opens outputs with `opener`, timed by `clock`; its feeds' relative
-    /// paths are from `folder`.
-    pub fn new(project: Project, folder: Option<&Path>, opener: Opener, clock: Clock) -> Self {
-        let feeds = Live::new(&project.feeds, folder);
+    /// `project` with nothing on air, of `doc` (its feeds' relative paths
+    /// are from its folder), with `settings`, drawn and sent by an engine
+    /// that opens outputs with `opener`, timed by `clock`.
+    pub fn new(project: Project, doc: Document, settings: Settings, opener: Opener, clock: Clock) -> Self {
+        let feeds = Live::new(&project.feeds, doc.file.as_deref().and_then(Path::parent));
         let stage = Stage::new(clock.clone());
         stage.set_feeds(feeds.reader());
         let engine = Arc::new(Engine::start(opener, clock.clone(), stage.clone()));
@@ -81,7 +118,123 @@ impl Show {
             sets_through: 0,
             fed: BTreeMap::new(),
             feeds,
+            doc,
+            settings: Arc::new(settings),
+            saves: VecDeque::new(),
+            save_running: None,
         }
+    }
+
+    /// The settings, to change; `keep_settings` writes them.
+    pub fn settings_mut(&mut self) -> &mut Settings {
+        Arc::make_mut(&mut self.settings)
+    }
+
+    /// Write the settings where they are kept, off this thread.
+    pub fn keep_settings(&self) {
+        self.doc.keep_settings(&self.settings);
+    }
+
+    /// The project is not what was kept or saved: it is kept, and handed
+    /// to the stage, at the next `publish`.
+    pub fn touched(&mut self) {
+        self.doc.dirty = true;
+        self.doc.edits += 1;
+        self.project_stale = true;
+    }
+
+    /// The folder relative paths are read from: the project file's.
+    pub fn folder(&self) -> Option<PathBuf> {
+        self.doc.file.as_deref().and_then(Path::parent).map(Path::to_path_buf)
+    }
+
+    /// Write the project to `path` (with the extension added) on the
+    /// background executor: what is saved is the project as it is now,
+    /// and the document is marked saved (and moved to `path`) when that
+    /// finishes, unless it was edited meanwhile. Saves run one after
+    /// another, in the order asked for. Saved to another folder, relative
+    /// paths of pictures and feeds are written for the new one, and
+    /// become those once the save is done. `Saved` says when it is over.
+    pub fn save_to(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let path = crate::project::with_extension(path);
+        let from = self.folder();
+        let project = match path.parent() {
+            Some(to) => self.project.moved(from.as_deref(), to).into_owned(),
+            None => (**self.project).clone(),
+        };
+        self.saves.push_back(SaveJob { project, path, edits: self.doc.edits, generation: self.doc.generation });
+        self.start_save(cx);
+    }
+
+    /// Whether a save is writing or waiting its turn.
+    pub fn saving(&self) -> bool {
+        self.save_running.is_some() || !self.saves.is_empty()
+    }
+
+    /// Start the next queued save, unless one is writing.
+    fn start_save(&mut self, cx: &mut Context<Self>) {
+        if self.save_running.is_some() {
+            return;
+        }
+        let Some(SaveJob { project, path, edits, generation }) = self.saves.pop_front() else { return };
+        let (done, running) = async_channel::bounded::<()>(1);
+        self.save_running = Some(running);
+        let executor = cx.background_executor().clone();
+        let target = path.clone();
+        let written = executor.clone().spawn(async move {
+            // Closed when the write is over, however it ends.
+            let _done = done;
+            let timer = executor.clone();
+            crate::project::save_within(&project, &target, crate::project::LOCK_WAIT, move |d| timer.timer(d)).await
+        });
+        cx.spawn(async move |this, cx| {
+            let result = written.await;
+            let _ = this.update(cx, |this, cx| {
+                this.save_running = None;
+                this.saved(path, edits, generation, result, cx);
+                this.start_save(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// A save finished, as it was asked for at `edits` of `generation`.
+    fn saved(&mut self, path: PathBuf, edits: u64, generation: u64, result: anyhow::Result<()>, cx: &mut Context<Self>) {
+        let mut moved = false;
+        // Another project put in place meanwhile is not the one that was
+        // saved: it keeps its own file and mark.
+        if result.is_ok() && generation == self.doc.generation {
+            moved = self.doc.file.as_deref() != Some(path.as_path());
+            if moved && let Some(to) = path.parent() {
+                self.moved_to_folder(to);
+            }
+            self.doc.file = Some(path.clone());
+            // Edits made while it was written are not in the file.
+            self.doc.dirty = self.doc.edits != edits;
+            // Relative feed paths follow the file.
+            if moved {
+                self.reload_feeds();
+            }
+        }
+        // Kept again, with its file and whether it is saved as they are now.
+        self.project_stale = true;
+        cx.emit(Saved { path, result: result.map_err(|e| format!("{e:#}")), moved });
+        cx.notify();
+    }
+
+    /// The project file is now in `to`: relative paths of pictures and
+    /// feeds, in the project and in every state undo and redo can put
+    /// back, are made for it, so they find the same files. Not an edit.
+    fn moved_to_folder(&mut self, to: &Path) {
+        let from = self.folder();
+        let from = from.as_deref();
+        if let std::borrow::Cow::Owned(p) = self.project.moved(from, to) {
+            *self.project_mut() = p;
+        }
+        self.history.map(|p| match p.moved(from, to) {
+            std::borrow::Cow::Owned(p) => Some(Arc::new(p)),
+            std::borrow::Cow::Borrowed(_) => None,
+        });
     }
 
     /// The feeds' contents, for the window to draw with.
@@ -90,11 +243,12 @@ impl Show {
     }
 
     /// Read the feeds again, as the project lists them now, with relative
-    /// paths from `folder`, on the feeds' own thread: this does not wait.
-    /// The stage and the window read the same contents, which stay as they
-    /// were until the new ones have been read.
-    pub fn reload_feeds(&mut self, folder: Option<&Path>) {
-        self.feeds.read_again(&self.project.feeds, folder);
+    /// paths from the project file's folder, on the feeds' own thread: this
+    /// does not wait. The stage and the window read the same contents,
+    /// which stay as they were until the new ones have been read.
+    pub fn reload_feeds(&mut self) {
+        let folder = self.folder();
+        self.feeds.read_again(&self.project.feeds, folder.as_deref());
     }
 
     /// Hand the stage the project as it was kept (not kept again: it has
@@ -126,14 +280,20 @@ impl Show {
         self.history.changed(&now);
     }
 
-    /// Put `project` in place, with nothing on air and nothing to undo.
-    pub fn load(&mut self, project: Project) {
+    /// Put `project` in place, from `file` (none: not saved to one), with
+    /// nothing on air and nothing to undo, and read its feeds.
+    pub fn load(&mut self, project: Project, file: Option<PathBuf>) {
+        self.doc.file = file;
+        self.doc.dirty = false;
+        self.doc.edits += 1;
+        self.doc.generation += 1;
         let now = self.now();
         self.act(now, |p| p.clear());
         let first = Arc::new(project);
         self.history = History::new(&first);
         self.fed.clear();
         *self.project = first;
+        self.reload_feeds();
         self.project_stale = true;
     }
 
@@ -148,7 +308,7 @@ impl Show {
     /// so, and the cued item with what is being typed in it. The copy of
     /// what is on air is brought up to date. Whether the project was
     /// handed over.
-    pub fn publish(&mut self, doc: &Document, cued: Option<Option<usize>>, auto_advance: bool, typed: Option<Item>) -> bool {
+    pub fn publish(&mut self, cued: Option<Option<usize>>, auto_advance: bool, typed: Option<Item>) -> bool {
         // The stage's project is never other than this one: handed over
         // whenever it may have changed, whatever changed it. (Counted, not
         // compared: this runs at every tick.)
@@ -157,7 +317,7 @@ impl Show {
         let handed = project.is_some();
         if let Some(p) = &project {
             if keep {
-                doc.keep(p.clone());
+                self.doc.keep(p.clone());
             }
             self.sent = Some(self.project.changes());
         }
@@ -243,6 +403,7 @@ impl Show {
     /// Put an earlier (or later) state of the project in place, with what
     /// remotes have set since laid over it.
     fn restore(&mut self, project: Arc<Project>) {
+        let feeds_changed = project.feeds != self.project.feeds;
         *self.project = project;
         for ((item, field), value) in &self.fed {
             let known = |p: &Project, i: &Item| p.template(&i.template).is_some_and(|t| t.fields.iter().any(|f| f.name == *field));
@@ -256,8 +417,12 @@ impl Show {
         // The state history holds is the one handed to the stage.
         let now = Arc::clone(&self.project);
         self.history.moved_to(&now);
-        // Items no longer in the rundown go from air at once.
-        self.project_stale = true;
+        if feeds_changed {
+            self.reload_feeds();
+        }
+        // Not what was saved. Items no longer in the rundown go from air
+        // at once.
+        self.touched();
     }
 }
 
@@ -286,23 +451,22 @@ mod tests {
     #[test]
     fn a_show_is_edited_undone_set_by_remotes_and_played_with_no_window() {
         let clock = Clock::standing(0.0);
-        let (doc, ..) = Document::open(None);
-        let mut show = Show::new(project(), None, no_outputs, clock.clone());
+        let mut show = Show::new(project(), Document::open(None).0, Settings::default(), no_outputs, clock.clone());
         show.start(false);
         // An edit is a step to undo, and the stage has it.
         let name = show.project.rundown[0].name.clone();
         show.project_mut().rundown[0].name = "Renamed".into();
         show.changed();
-        assert!(show.publish(&doc, None, false, None));
+        assert!(show.publish(None, false, None));
         assert_eq!(show.stage.project().rundown[0].name, "Renamed");
-        assert!(!show.publish(&doc, None, false, None), "nothing changed, nothing handed over");
+        assert!(!show.publish(None, false, None), "nothing changed, nothing handed over");
         // A remote's set is in the project, not a step to undo, and stays
         // through an undo.
         show.stage.command(Command::Set { entry: 1, field: "Name".into(), value: "Ada".into() });
         assert!(show.put_sets(&show.stage.news().sets));
-        show.publish(&doc, None, false, None);
+        show.publish(None, false, None);
         assert!(show.undo());
-        show.publish(&doc, None, false, None);
+        show.publish(None, false, None);
         let item = &show.project.rundown[0];
         assert_eq!((item.name.as_str(), item.fields["Name"].as_str()), (name.as_str(), "Ada"));
         assert!(!show.undo(), "the set was not a step");
@@ -321,16 +485,15 @@ mod tests {
         // Out.
         show.act(10.0, |p| p.take_out_all(10.0));
         clock.set(20.0);
-        show.publish(&doc, None, false, None);
+        show.publish(None, false, None);
         assert!(show.playout.is_empty());
     }
 
-    /// A show with no window, started, and the document it publishes for.
-    fn show() -> (Show, Document) {
-        let (doc, ..) = Document::open(None);
-        let mut show = Show::new(project(), None, no_outputs, Clock::standing(0.0));
+    /// A show with no window, started.
+    fn show() -> Show {
+        let mut show = Show::new(project(), Document::open(None).0, Settings::default(), no_outputs, Clock::standing(0.0));
         show.start(false);
-        (show, doc)
+        show
     }
 
     /// What a remote's set does: the set handed to the stage, then taken in.
@@ -348,7 +511,7 @@ mod tests {
 
     #[test]
     fn a_remote_set_of_a_field_the_template_lacks_is_ignored_and_a_set_is_not_an_undo_step() {
-        let (mut show, doc) = show();
+        let mut show = show();
         assert!(!remote_set(&mut show, "Nonsense", "x"));
         assert!(!show.project.rundown[0].fields.contains_key("Nonsense"), "not stored");
         // A user's change, then a remote's sets, then undo: the user's change
@@ -358,7 +521,7 @@ mod tests {
         show.changed();
         for i in 0..300 {
             remote_set(&mut show, "Name", &format!("v{i}"));
-            show.publish(&doc, None, false, None);
+            show.publish(None, false, None);
         }
         assert_eq!(*show.stage.project(), **show.project, "handed to the stage with the project");
         assert!(show.undo());
@@ -372,7 +535,7 @@ mod tests {
 
     #[test]
     fn a_value_typed_over_a_remotes_is_the_users_and_undo_and_redo_treat_it_so() {
-        let (mut show, doc) = show();
+        let mut show = show();
         let name = |show: &Show| show.project.rundown[0].fields["Name"].clone();
         remote_set(&mut show, "Name", "fed");
         type_name(&mut show, "typed");
@@ -384,35 +547,35 @@ mod tests {
         remote_set(&mut show, "Name", "fed again");
         assert!(show.undo());
         assert_eq!(name(&show), "fed again");
-        show.publish(&doc, None, false, None);
+        show.publish(None, false, None);
         assert!(Arc::ptr_eq(&show.stage.project(), show.history.current()) && *show.stage.project() == **show.project, "the copy handed to the stage is the one history holds");
     }
 
     #[test]
     fn an_edit_makes_one_copy_that_history_the_stage_and_the_project_share() {
-        let (mut show, doc) = show();
+        let mut show = show();
         show.project_mut().rundown[0].name = "Renamed".into();
         show.changed();
-        show.publish(&doc, None, false, None);
+        show.publish(None, false, None);
         assert!(Arc::ptr_eq(&show.stage.project(), show.history.current()) && Arc::ptr_eq(show.history.current(), &show.project), "the copy handed to the stage is the one history holds");
         assert!(show.undo());
-        show.publish(&doc, None, false, None);
+        show.publish(None, false, None);
         assert!(show.project.rundown[0].name != "Renamed" && Arc::ptr_eq(&show.stage.project(), show.history.current()) && Arc::ptr_eq(show.history.current(), &show.project));
     }
 
     #[test]
     fn the_stage_is_handed_the_project_when_it_is_changed_however_and_not_when_idle() {
-        let (mut show, doc) = show();
-        show.publish(&doc, None, false, None);
+        let mut show = show();
+        show.publish(None, false, None);
         let handed = show.stage.project();
         // Publishing with nothing changed hands nothing over.
-        assert!(!show.publish(&doc, None, false, None));
-        assert!(!show.publish(&doc, None, false, None));
+        assert!(!show.publish(None, false, None));
+        assert!(!show.publish(None, false, None));
         assert!(Arc::ptr_eq(&show.stage.project(), &handed));
         // Changed without an edit (a layer while it is dragged): handed over
         // all the same.
         show.project_mut().width = 1280;
-        assert!(show.publish(&doc, None, false, None));
+        assert!(show.publish(None, false, None));
         assert_eq!(show.stage.project().width, 1280);
     }
 
@@ -427,11 +590,13 @@ mod tests {
         let feed = |path: &str| crate::graphic::Feed { name: "Scores".into(), path: path.into(), sheet: String::new(), other: Default::default() };
         let mut p = project();
         p.feeds.push(feed("data/scores.csv"));
-        let mut show = Show::new(p, Some(&dir), no_outputs, Clock::standing(0.0));
+        let mut doc = Document::open(None).0;
+        doc.file = Some(dir.join("Show.airsplice"));
+        let mut show = Show::new(p, doc, Settings::default(), no_outputs, Clock::standing(0.0));
         assert_eq!(show.feeds().value("Scores", "B2").as_deref(), Some("3"), "read from the folder given");
         let reader = show.feeds();
         show.project_mut().feeds[0] = feed("data/other.csv");
-        show.reload_feeds(Some(&dir));
+        show.reload_feeds();
         let deadline = Instant::now() + Duration::from_secs(5);
         while !reader.current() {
             assert_eq!(reader.value("Scores", "A2").as_deref(), Some("Home"), "what was read stands until the new contents are in");

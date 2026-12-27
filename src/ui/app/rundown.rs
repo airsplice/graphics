@@ -126,21 +126,21 @@ impl Studio {
     }
 
     pub(in crate::ui) fn toggle_auto_advance(&mut self, cx: &mut Context<Self>) {
-        self.settings.auto_advance = !self.settings.auto_advance;
+        self.set_settings(cx, |s| s.auto_advance = !s.auto_advance);
         self.publish(cx);
-        self.doc.keep_settings(&self.settings);
+        self.keep_settings(cx);
         cx.notify();
     }
 
     pub(in crate::ui) fn set_monitors(&mut self, monitors: Monitors, cx: &mut Context<Self>) {
-        self.settings.monitors = monitors;
-        self.doc.keep_settings(&self.settings);
+        self.set_settings(cx, |s| s.monitors = monitors);
+        self.keep_settings(cx);
         cx.notify();
     }
 
     pub(in crate::ui) fn toggle_preview_over_program(&mut self, cx: &mut Context<Self>) {
-        self.settings.preview_over_program = !self.settings.preview_over_program;
-        self.doc.keep_settings(&self.settings);
+        self.set_settings(cx, |s| s.preview_over_program = !s.preview_over_program);
+        self.keep_settings(cx);
         self.preview_stale = true;
         cx.notify();
     }

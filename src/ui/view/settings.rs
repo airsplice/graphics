@@ -33,7 +33,7 @@ impl Studio {
                     this.toggle_split(cx)
                 }
             }));
-        let name = self.output_name();
+        let name = self.output_name(cx);
         let listed = self.field(Field::OutputName, &name, window, cx);
         let mut screens = Vec::new();
         for d in self.displays(window, cx) {

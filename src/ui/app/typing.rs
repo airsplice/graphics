@@ -336,20 +336,23 @@ impl Studio {
         if matches!(field, Field::OutputName | Field::OscPort | Field::OscAddress | Field::MscDevice) {
             let line = text.trim();
             match field {
-                Field::OutputName => self.settings.name = line.to_string(),
-                Field::OscPort => self.settings.osc_port = number(line, "port", 1.0, 65535.0)? as u16,
+                Field::OutputName => self.set_settings(cx, |s| s.name = line.to_string()),
+                Field::OscPort => {
+                    let port = number(line, "port", 1.0, 65535.0)? as u16;
+                    self.set_settings(cx, |s| s.osc_port = port);
+                }
                 Field::OscAddress => {
                     if !line.is_empty() && line.parse::<std::net::IpAddr>().is_err() {
                         return Err("an address of this computer, such as 127.0.0.1, or empty for every one".into());
                     }
-                    self.settings.osc_address = line.to_string();
+                    self.set_settings(cx, |s| s.osc_address = line.to_string());
                 }
                 _ => {
                     let d = number(line, "device ID", 0.0, 127.0)? as u8;
                     if (112..127).contains(&d) {
                         return Err("device ID: 0 to 111, or 127 for every device".into());
                     }
-                    self.settings.msc_device = d;
+                    self.set_settings(cx, |s| s.msc_device = d);
                 }
             }
             self.apply_settings(cx);
