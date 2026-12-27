@@ -127,9 +127,13 @@ pub struct Config {
 pub struct Remote {
     stop: Arc<AtomicBool>,
     threads: Vec<JoinHandle<()>>,
-    problems: Vec<(Source, String)>,
-    /// Our turn on the MIDI thread, while listening to MIDI.
-    midi: Option<u64>,
+    /// Shared with the thread that opens MIDI, which says here why it
+    /// could not.
+    problems: Arc<Mutex<Vec<(Source, String)>>>,
+    /// Our turn on the MIDI thread, once listening to MIDI. Taken with the
+    /// lock held, so a `Remote` dropped while MIDI opens never leaves a
+    /// turn behind.
+    midi: Arc<Mutex<Option<u64>>>,
 }
 
 /// How long a listener waits for a packet before checking whether to stop.
@@ -138,14 +142,31 @@ const POLL: Duration = Duration::from_millis(50);
 impl Remote {
     pub fn start(config: &Config, events: impl Into<Events>) -> Self {
         let events: Events = events.into();
-        let mut remote = Self { stop: Arc::default(), threads: Vec::new(), problems: Vec::new(), midi: None };
+        let mut remote = Self { stop: Arc::default(), threads: Vec::new(), problems: Arc::default(), midi: Arc::default() };
         if config.msc.is_some() || config.midi {
-            match Midi::get() {
-                Ok(midi) => remote.midi = Some(midi.listen(config.msc, config.midi, events.clone())),
-                Err(e) => {
-                    let sources = [(config.msc.is_some(), Source::Msc), (config.midi, Source::Midi)];
-                    remote.problems.extend(sources.into_iter().filter(|(on, _)| *on).map(|(_, s)| (s, e.clone())));
+            // Opening MIDI the first time can take seconds: it is waited for
+            // on a thread of its own, not by the caller (the window). Why it
+            // failed is in `problems` afterwards, and said with an empty
+            // list of inputs, so the window looks again.
+            let (stop, turn, problems, events) = (remote.stop.clone(), remote.midi.clone(), remote.problems.clone(), events.clone());
+            let (msc, notes) = (config.msc, config.midi);
+            let started = std::thread::Builder::new().name("remote-midi-open".into()).spawn(move || match Midi::get() {
+                Ok(midi) => {
+                    let mut turn = turn.lock().unwrap_or_else(|e| e.into_inner());
+                    if !stop.load(Ordering::Relaxed) {
+                        *turn = Some(midi.listen(msc, notes, events));
+                    }
                 }
+                Err(e) => {
+                    let sources = [(msc.is_some(), Source::Msc), (notes, Source::Midi)];
+                    problems.lock().unwrap_or_else(|e| e.into_inner()).extend(sources.into_iter().filter(|(on, _)| *on).map(|(_, s)| (s, e.clone())));
+                    if !stop.load(Ordering::Relaxed) {
+                        events.send(Event::MidiInputs(Vec::new()));
+                    }
+                }
+            });
+            if let Err(e) = started {
+                remote.problems.lock().unwrap_or_else(|e| e.into_inner()).push((Source::Midi, format!("Can't start ({e})")));
             }
         }
         if let Some(port) = config.osc {
@@ -155,15 +176,16 @@ impl Remote {
                 Ok(socket) => remote.spawn("remote-osc", socket, Source::Osc, events, |packet| {
                     Some(osc::commands(packet).into_iter().map(Event::Command).collect())
                 }),
-                Err(e) => remote.problems.push((Source::Osc, bind_problem(port, &e))),
+                Err(e) => remote.problems.lock().unwrap_or_else(|e| e.into_inner()).push((Source::Osc, bind_problem(port, &e))),
             }
         }
         remote
     }
 
-    /// Why a listener could not start, one line each.
-    pub fn problems(&self) -> &[(Source, String)] {
-        &self.problems
+    /// Why a listener could not start, one line each. MIDI's arrive once
+    /// it has been tried, with an [`Event::MidiInputs`].
+    pub fn problems(&self) -> Vec<(Source, String)> {
+        self.problems.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// Listen on `socket`, passing each packet to `handle`, which returns
@@ -217,19 +239,22 @@ impl Remote {
         });
         match started {
             Ok(thread) => self.threads.push(thread),
-            Err(e) => self.problems.push((source, format!("Can't start listening ({e})"))),
+            Err(e) => self.problems.lock().unwrap_or_else(|e| e.into_inner()).push((source, format!("Can't start listening ({e})"))),
         }
     }
 }
 
 impl Drop for Remote {
     fn drop(&mut self) {
-        if let Some(turn) = self.midi
+        // Stopped first, so MIDI opening now takes no turn.
+        self.stop.store(true, Ordering::Relaxed);
+        let turn = self.midi.lock().unwrap_or_else(|e| e.into_inner()).take();
+        // Open already, since it gave us a turn: no wait.
+        if let Some(turn) = turn
             && let Ok(midi) = Midi::get()
         {
             midi.stop(turn);
         }
-        self.stop.store(true, Ordering::Relaxed);
         // Each wakes within `POLL`; waiting means the ports are free for
         // the listeners that replace these.
         for thread in self.threads.drain(..) {
@@ -471,7 +496,7 @@ mod tests {
         let (tx, rx) = async_channel::unbounded();
         let remote = Remote::start(&Config::default(), tx);
         assert!(remote.problems().is_empty());
-        assert!(remote.threads.is_empty() && remote.midi.is_none());
+        assert!(remote.threads.is_empty() && remote.midi.lock().unwrap().is_none());
         drop(remote);
         assert!(rx.try_recv().is_err());
     }
@@ -518,6 +543,22 @@ mod tests {
         let (tx, _rx) = async_channel::unbounded();
         let remote = Remote::start(&Config { osc: Some(port), ..Default::default() }, tx);
         assert_eq!(remote.problems(), [(Source::Osc, format!("Port {port} is in use"))]);
+    }
+
+    #[test]
+    fn switching_midi_on_does_not_wait_for_it_to_open() {
+        // MIDI held up: whoever opens it now waits.
+        let held = MIDI.lock().unwrap_or_else(|e| e.into_inner());
+        let (done, started) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (tx, rx) = async_channel::unbounded();
+            let remote = Remote::start(&Config { midi: true, ..Default::default() }, tx);
+            let _ = done.send(());
+            (remote, rx)
+        });
+        let returned = started.recv_timeout(Duration::from_secs(2));
+        drop(held);
+        assert!(returned.is_ok(), "Remote::start waited for MIDI to open");
     }
 
     #[test]
