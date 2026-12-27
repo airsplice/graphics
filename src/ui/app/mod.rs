@@ -561,8 +561,12 @@ impl Studio {
         self.show.update(cx, |s, cx| {
             let cued = (item != s.cue_sent).then_some(item);
             s.cue_sent = item;
-            s.publish(cued, auto_advance, typed);
-            cx.notify();
+            // Said only when something was handed over or came back: this
+            // runs at every tick, and the window is drawn again whenever
+            // the show says it changed.
+            if s.publish(cued, auto_advance, typed) || cued.is_some() || s.on_air_news() {
+                cx.notify();
+            }
         });
         self.sync(cx);
     }
@@ -640,7 +644,16 @@ impl Studio {
             self.preview_stale = true;
             cx.notify();
         }
-        if self.with_show(cx, |s| s.put_sets(&news.sets)) {
+        // At every tick, and mostly with nothing to put in: said only when there was.
+        let set = self.show.update(cx, |s, cx| {
+            let set = s.put_sets(&news.sets);
+            if set {
+                cx.notify();
+            }
+            set
+        });
+        if set {
+            self.sync(cx);
             self.touched(cx);
         } else {
             self.publish(cx);

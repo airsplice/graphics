@@ -1505,3 +1505,24 @@ fn the_preview_and_the_designer_are_the_picture_that_goes_to_air(cx: &mut gpui::
     let design = view.read_with(cx, |s, _| s.engine.shown(Shown::Design).map(|(_, p)| p)).expect("the designer's picture");
     assert!(design.bgra == on_air.bgra, "the designer and air differ");
 }
+
+#[gpui::test]
+fn a_tick_with_nothing_new_does_not_say_the_show_changed(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = studio(cx, no_outputs);
+    view.update(cx, |s, cx| s.new_template(crate::graphic::presets::Preset::LowerThird, cx));
+    settle(&view, cx, 0.1);
+    // The window is drawn again whenever the show says it changed, and the
+    // tick runs sixty times a second: an idle one must say nothing.
+    let said = std::rc::Rc::new(std::cell::Cell::new(0));
+    let show = view.read_with(cx, |s, _| s.show.clone());
+    let _watch = cx.update(|_, cx| cx.observe(&show, { let said = said.clone(); move |_, _| said.set(said.get() + 1) }));
+    for _ in 0..5 {
+        view.update_in(cx, |s, window, cx| s.tick(window, cx));
+        cx.run_until_parked();
+    }
+    assert_eq!(said.get(), 0, "idle ticks said the show changed");
+    // An edit is said.
+    view.update(cx, |s, cx| s.new_template(crate::graphic::presets::Preset::Blank, cx));
+    cx.run_until_parked();
+    assert!(said.get() > 0);
+}

@@ -335,6 +335,11 @@ impl Show {
         }
     }
 
+    /// Whether what is on air has changed and nobody has asked yet.
+    pub fn on_air_news(&self) -> bool {
+        self.on_air_changed
+    }
+
     /// Whether what is on air changed since this was last asked.
     pub fn take_on_air_changed(&mut self) -> bool {
         std::mem::take(&mut self.on_air_changed)
