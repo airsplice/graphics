@@ -126,7 +126,7 @@ impl Studio {
             Some((_, n)) => *n += 1,
             None => counts.push((c, 1)),
         };
-        for t in &self.project.templates {
+        for t in &self.show.project.templates {
             for l in &t.layers {
                 match &l.kind {
                     LayerKind::Text { style: TextStyle { fill: Paint::Solid(c), .. }, .. } | LayerKind::Ticker { style: TextStyle { fill: Paint::Solid(c), .. }, .. } | LayerKind::Clock { style: TextStyle { fill: Paint::Solid(c), .. }, .. } => add(*c),

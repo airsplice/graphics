@@ -78,7 +78,7 @@ held for a moment: nobody draws, reads a file or waits with it held.
   `Stage::publish` to hand over the project (an `Arc`, the same copy that
   is kept as the working project), the cued item and what is being typed
   in its fields. Both give back what is on air, which the window keeps a
-  copy of (`Studio::playout`) for its rundown, its title bar and preview.
+  copy of (`Show::playout`) for its rundown, its title bar and preview.
 - A remote listener calls `Stage::command`. A take or an out is in the
   next frame. A set (`/set/<n>/<field>`) is held on the stage, so a take
   or update right behind it uses the new value, until the window has put
@@ -110,18 +110,24 @@ that item uses as it was then.
 
 ## The UI (`src/ui/`)
 
-`Studio` (`ui/app/mod.rs`) is the root entity. It owns the project, the
-stage, the render engine, the feeds and remote control, and these
-models, most with plain unit tests (`forms` has none; the window tests
-cover it):
+`Studio` (`ui/app/mod.rs`) is the root entity: the window. The show
+itself is `Show` (`ui/app/show.rs`), which `Studio` holds and draws: the
+project, its undo history, the field values remotes have set (`fed`),
+the stage, the render engine and the clock, with what is handed to the
+stage. It has no GPUI in it, and its tests drive it with no window:
+edits and undo, remotes' sets, takes and outs drawn by the engine.
+`Studio` keeps the rest: the document, the settings, the feeds, remote
+control, what is selected and being typed, and these models, most with
+plain unit tests (`forms` has none; the window tests cover it):
 
 | Model | Holds |
 |---|---|
-| `document` | the project's file, whether it has unsaved changes, and the writer of the working project and this computer's settings (`graphics-keep`); the project and the settings themselves are fields of `Studio` |
+| `show` | the project, its history, what remotes set, the stage and the engine (see above) |
+| `document` | the project's file, whether it has unsaved changes, and the writer of the working project and this computer's settings (`graphics-keep`); the project is `Show`'s and the settings are a field of `Studio` |
 | `field` | the fields that can be typed in, and text being edited on the canvas: its text, selection, keys, placeholders as tokens and its own undo |
 | `forms` | the panels' gpui-component inputs and dropdowns: one per field or choice shown, kept in step with the project |
 | `color` | the color picker's hue, saturation and value |
-| `history` | the project before each change, to undo, and what was undone, to redo: shared `Arc<Project>` states, the same copy that is handed to the stage and kept as the working project |
+| `history` | the project before each change, to undo, and what was undone, to redo: shared `Arc<Project>` states, the same copy that is handed to the stage and kept as the working project; `Show`'s |
 
 What acts across them is `impl Studio`, one module per area: `design`
 (templates and layers, arranging and lining up; a template's fields

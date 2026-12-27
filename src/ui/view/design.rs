@@ -124,6 +124,7 @@ impl Studio {
     fn render_design_side(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let me = cx.entity();
         let templates = self
+            .show
             .project
             .templates
             .iter()
@@ -196,7 +197,7 @@ impl Studio {
             .pb(px(4.))
             .flex()
             .flex_col()
-            .when(self.project.templates.is_empty(), |el| {
+            .when(self.show.project.templates.is_empty(), |el| {
                 el.child(
                     div().px(px(4.)).py(px(8.)).flex().flex_col().gap(px(8.)).text_sm().text_color(Theme::text_placeholder()).child("No templates yet").child(
                         Button::new("open-samples").label("Start from samples").icon(glyph(Icon::Open)).small().debug_selector(|| "open-samples".into()).on_click(cx.listener(|this, _, window, cx| this.open_samples(&OpenSamples, window, cx))),
@@ -455,7 +456,7 @@ impl Studio {
     /// The canvas: the template fully in, the selection with its handles,
     /// values from fields marked, and text being edited with its caret.
     fn render_canvas(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let (cw, ch) = (self.project.width as f32, self.project.height as f32);
+        let (cw, ch) = (self.show.project.width as f32, self.show.project.height as f32);
         let room_w = (f32::from(window.viewport_size().width) - self.pane(Pane::Layers) - self.pane(Pane::Inspector) - 64.0).max(160.0);
         let room_h = (f32::from(window.viewport_size().height) - 34.0 - 24.0 - 40.0 - 64.0).max(90.0);
         let fit = (room_w / cw).min(room_h / ch);

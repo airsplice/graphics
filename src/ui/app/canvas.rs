@@ -266,7 +266,7 @@ impl Studio {
     pub(in crate::ui) fn canvas_scale(&self) -> Option<(f32, Point<Pixels>)> {
         let b = self.canvas_bounds.get()?;
         let w = f32::from(b.size.width);
-        (w > 0.0).then(|| (self.project.width as f32 / w, b.origin))
+        (w > 0.0).then(|| (self.show.project.width as f32 / w, b.origin))
     }
 
     /// A window position in canvas pixels.
@@ -452,7 +452,7 @@ impl Studio {
             return;
         };
         let reach = SNAP * k;
-        let (cw, ch) = (self.project.width as f32, self.project.height as f32);
+        let (cw, ch) = (self.show.project.width as f32, self.show.project.height as f32);
         match drag {
             Drag::Text => {
                 if let Some(l) = self.editing.as_ref().and_then(|e| e.layout.clone()) {
@@ -611,7 +611,7 @@ impl Studio {
     /// Layers' frames while dragging: drawn now, kept when the drag ends.
     fn set_frames(&mut self, frames: impl IntoIterator<Item = (usize, Frame)>, cx: &mut Context<Self>) {
         let Some(id) = self.template.clone() else { return };
-        let Some(t) = self.project.templates.iter_mut().find(|t| t.id == id) else { return };
+        let Some(t) = self.show.project.templates.iter_mut().find(|t| t.id == id) else { return };
         let mut changed = false;
         for (i, f) in frames {
             if let Some(l) = t.layers.get_mut(i)
@@ -630,7 +630,7 @@ impl Studio {
     /// A layer while it is resized: drawn now, kept when the drag ends.
     fn set_layer(&mut self, ix: usize, layer: Layer, cx: &mut Context<Self>) {
         let Some(id) = self.template.clone() else { return };
-        let Some(l) = self.project.templates.iter_mut().find(|t| t.id == id).and_then(|t| t.layers.get_mut(ix)) else { return };
+        let Some(l) = self.show.project.templates.iter_mut().find(|t| t.id == id).and_then(|t| t.layers.get_mut(ix)) else { return };
         if *l != layer {
             *l = layer;
             self.design_stale = true;
@@ -689,7 +689,7 @@ impl Studio {
         let line = tool == Tool::Line;
         // A line can be drawn flat, or straight up.
         let drawn = if line { dx > 4.0 * k || dy > 4.0 * k } else { dx > 4.0 * k && dy > 4.0 * k };
-        let mut layer = crate::graphic::presets::new_layer(kind, self.project.width, self.project.height);
+        let mut layer = crate::graphic::presets::new_layer(kind, self.show.project.width, self.show.project.height);
         let least = if line { 0.0 } else { 1.0 };
         layer.frame = if drawn {
             Frame { x: from.0.min(to.0).round(), y: from.1.min(to.1).round(), w: dx.round().max(least), h: dy.round().max(least) }

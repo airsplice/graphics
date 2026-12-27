@@ -8,7 +8,7 @@ impl Studio {
     pub(in crate::ui) fn select_item(&mut self, ix: Option<usize>, cx: &mut Context<Self>) {
         self.commit_editing(cx);
         self.keep_typed(cx);
-        self.item = ix.filter(|i| *i < self.project.rundown.len());
+        self.item = ix.filter(|i| *i < self.show.project.rundown.len());
         self.publish();
         self.design_stale = true;
         self.preview_stale = true;
@@ -20,14 +20,14 @@ impl Studio {
     pub(in crate::ui) fn add_item(&mut self, id: &str, cx: &mut Context<Self>) {
         self.commit_editing(cx);
         self.keep_typed(cx);
-        let Some(t) = self.project.template(id) else { return };
-        let mut item = self.project.item_for(t);
+        let Some(t) = self.show.project.template(id) else { return };
+        let mut item = self.show.project.item_for(t);
         // Under the selected item's layer, as a rundown usually runs.
-        if let Some(sel) = self.item.and_then(|i| self.project.rundown.get(i)) {
+        if let Some(sel) = self.item.and_then(|i| self.show.project.rundown.get(i)) {
             item.layer = sel.layer;
         }
-        let at = self.item.map_or(self.project.rundown.len(), |i| i + 1);
-        self.project.rundown.insert(at, item);
+        let at = self.item.map_or(self.show.project.rundown.len(), |i| i + 1);
+        self.show.project.rundown.insert(at, item);
         self.item = Some(at);
         self.changed(cx);
     }
@@ -35,20 +35,20 @@ impl Studio {
     pub(in crate::ui) fn duplicate_item(&mut self, cx: &mut Context<Self>) {
         self.commit_editing(cx);
         let Some(ix) = self.item else { return };
-        let Some(mut item) = self.project.rundown.get(ix).cloned() else { return };
-        item.id = self.project.next_item_id();
-        self.project.rundown.insert(ix + 1, item);
+        let Some(mut item) = self.show.project.rundown.get(ix).cloned() else { return };
+        item.id = self.show.project.next_item_id();
+        self.show.project.rundown.insert(ix + 1, item);
         self.item = Some(ix + 1);
         self.changed(cx);
     }
 
     /// Remove the selected item; on air, it goes at once.
     pub(in crate::ui) fn delete_item(&mut self, cx: &mut Context<Self>) {
-        let Some(ix) = self.item.filter(|i| *i < self.project.rundown.len()) else { return };
+        let Some(ix) = self.item.filter(|i| *i < self.show.project.rundown.len()) else { return };
         self.editing = None;
         self.preview = None;
-        self.project.rundown.remove(ix);
-        self.item = (!self.project.rundown.is_empty()).then(|| ix.min(self.project.rundown.len() - 1));
+        self.show.project.rundown.remove(ix);
+        self.item = (!self.show.project.rundown.is_empty()).then(|| ix.min(self.show.project.rundown.len() - 1));
         self.changed(cx);
     }
 
@@ -64,12 +64,12 @@ impl Studio {
         self.keep_typed(cx);
         // With what remotes set a moment ago.
         self.take_in(cx);
-        let Some(item) = self.project.rundown.get(ix).cloned() else { return };
-        let template = self.project.template(&item.template).cloned();
+        let Some(item) = self.show.project.rundown.get(ix).cloned() else { return };
+        let template = self.show.project.template(&item.template).cloned();
         let now = self.now();
         self.act(now, |p| p.take_item(&item, template.as_ref(), now));
         if self.settings.auto_advance {
-            self.item = (ix + 1 < self.project.rundown.len()).then_some(ix + 1);
+            self.item = (ix + 1 < self.show.project.rundown.len()).then_some(ix + 1);
             self.design_stale = true;
             // The stage has the new cue before a remote takes the next.
             self.publish();
@@ -90,8 +90,8 @@ impl Studio {
         self.commit_editing(cx);
         self.keep_typed(cx);
         self.take_in(cx);
-        let Some(item) = self.project.rundown.get(ix).cloned() else { return };
-        let template = self.project.template(&item.template).cloned();
+        let Some(item) = self.show.project.rundown.get(ix).cloned() else { return };
+        let template = self.show.project.template(&item.template).cloned();
         let now = self.now();
         let mut changed = false;
         self.act(now, |p| changed = p.update_item(&item, template.as_ref()));
@@ -104,10 +104,10 @@ impl Studio {
     /// Whether Update would change item `ix` on air: it is on air with
     /// other values, or something is typed in its fields.
     pub(in crate::ui) fn can_update(&self, ix: usize) -> bool {
-        let Some(item) = self.project.rundown.get(ix) else { return false };
-        let live = self.playout.on_air().iter().any(|(_, id)| *id == item.id);
+        let Some(item) = self.show.project.rundown.get(ix) else { return false };
+        let live = self.show.playout.on_air().iter().any(|(_, id)| *id == item.id);
         let typing = self.item == Some(ix) && matches!(&self.preview, Some((f @ Field::ItemField(_), t)) if *t != self.field_text(*f));
-        live && (typing || self.playout.outdated(&self.project, item.id))
+        live && (typing || self.show.playout.outdated(&self.show.project, item.id))
     }
 
     /// Out: what was taken last, of what is on air.
@@ -119,7 +119,7 @@ impl Studio {
 
     /// Take item `ix` out, wherever it is on air.
     pub(in crate::ui) fn take_out_item(&mut self, ix: usize, cx: &mut Context<Self>) {
-        let Some(id) = self.project.rundown.get(ix).map(|i| i.id) else { return };
+        let Some(id) = self.show.project.rundown.get(ix).map(|i| i.id) else { return };
         let now = self.now();
         self.act(now, |p| p.take_out_item(id, now));
         cx.notify();
@@ -170,7 +170,7 @@ impl Studio {
     fn step_selection(&mut self, by: isize, cx: &mut Context<Self>) {
         match self.view {
             View::Playout => {
-                let len = self.project.rundown.len();
+                let len = self.show.project.rundown.len();
                 if len > 0 {
                     let at = self.item.map_or(if by > 0 { 0 } else { len - 1 }, |i| (i as isize + by).clamp(0, len as isize - 1) as usize);
                     self.select_item(Some(at), cx);
@@ -194,7 +194,7 @@ impl Studio {
 
     pub(in crate::ui) fn rename_item(&mut self, ix: usize, name: &str, cx: &mut Context<Self>) {
         let name = name.trim();
-        if let Some(i) = self.project.rundown.get_mut(ix)
+        if let Some(i) = self.show.project.rundown.get_mut(ix)
             && !name.is_empty()
             && i.name != name
         {
@@ -205,11 +205,11 @@ impl Studio {
 
     /// Move item `from` to `to`, as a drag in the rundown does.
     pub(in crate::ui) fn move_item_to(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
-        if from == to || from >= self.project.rundown.len() || to >= self.project.rundown.len() {
+        if from == to || from >= self.show.project.rundown.len() || to >= self.show.project.rundown.len() {
             return;
         }
-        let item = self.project.rundown.remove(from);
-        self.project.rundown.insert(to, item);
+        let item = self.show.project.rundown.remove(from);
+        self.show.project.rundown.insert(to, item);
         self.item = Some(to);
         self.changed(cx);
     }

@@ -53,7 +53,7 @@ impl Studio {
                 )
                 .child(div().text_xs().text_color(if on { Theme::text() } else { Theme::text_muted() }).child(t.name))
         });
-        let ratio = self.project.height as f32 / self.project.width as f32;
+        let ratio = self.show.project.height as f32 / self.show.project.width as f32;
         let previews = s.previews.iter().enumerate().map(|(i, image)| {
             div().w(px(THUMB)).h(px(THUMB * ratio)).flex_none().rounded(px(4.)).overflow_hidden().border_1().border_color(Theme::border_variant()).child(picture(Some(image.clone()), ("sample-preview", i)))
         });

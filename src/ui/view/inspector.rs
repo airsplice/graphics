@@ -205,7 +205,7 @@ impl Studio {
                     .small()
                     .outline()
                     .child(Button::new("ticker-typed").label("Typed").selected(!feed))
-                    .child(Button::new("ticker-feed").label("From a feed").selected(feed).disabled(self.project.feeds.is_empty()))
+                    .child(Button::new("ticker-feed").label("From a feed").selected(feed).disabled(self.show.project.feeds.is_empty()))
                     .on_click(cx.listener(|this, picked: &Vec<usize>, _, cx| this.set_ticker_from_feed(picked.first() == Some(&1), cx)));
                 out.push(section("Ticker", Vec::new()).into_any_element());
                 out.push(row("Items", source).into_any_element());

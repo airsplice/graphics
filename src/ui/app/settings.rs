@@ -35,10 +35,10 @@ impl Studio {
                 Kind::Spout => s.spout,
             })
             .collect();
-        self.engine.configure(OutputSettings { on, split: s.split, name: self.output_name() });
+        self.show.engine.configure(OutputSettings { on, split: s.split, name: self.output_name() });
         self.apply_remote();
         self.doc.keep_settings(&self.settings);
-        self.stage.redraw();
+        self.show.stage.redraw();
         cx.notify();
     }
 
@@ -215,7 +215,7 @@ impl Studio {
         if config != crate::remote::Config::default() {
             // Commands go to the stage from the listener's own thread, timed
             // from then; the window takes in what they did at its next tick.
-            let remote = crate::remote::Remote::start(&config, self.stage.listener(self.remote_tx.clone()));
+            let remote = crate::remote::Remote::start(&config, self.show.stage.listener(self.remote_tx.clone()));
             self.remote = Some((config, remote));
         }
     }
@@ -227,7 +227,7 @@ impl Studio {
         use crate::remote::Event;
         match event {
             Event::Command(c) => {
-                self.stage.command(c);
+                self.show.stage.command(c);
                 self.take_in(cx);
             }
             Event::Receiving(source, on) => {

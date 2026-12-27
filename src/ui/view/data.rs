@@ -22,7 +22,7 @@ impl Studio {
     pub(super) fn render_data(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let problems = self.feeds.contents().problems();
         let mut cards = Vec::new();
-        for (i, f) in self.project.feeds.clone().iter().enumerate() {
+        for (i, f) in self.show.project.feeds.clone().iter().enumerate() {
             let problem = problems.get(&f.name).cloned();
             let ext = f.path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
             let spreadsheet = ["xlsx", "xlsm", "xlsb", "xls", "ods"].contains(&ext.as_str());
@@ -78,7 +78,7 @@ impl Studio {
                     .child(div().flex_1())
                     .child(Button::new("feed-add").label("Add Feed…").icon(glyph(Icon::Plus)).primary().small().debug_selector(|| "feed-add".into()).on_click(cx.listener(|this, _, window, cx| this.add_feed(window, cx)))),
             )
-            .when(self.project.feeds.is_empty(), |el| el.child(div().text_sm().text_color(Theme::text_placeholder()).child("No feeds. CSV, JSON, XLSX and ODS files are watched as they change.")))
+            .when(self.show.project.feeds.is_empty(), |el| el.child(div().text_sm().text_color(Theme::text_placeholder()).child("No feeds. CSV, JSON, XLSX and ODS files are watched as they change.")))
             .children(cards)
             .into_any_element()
     }
