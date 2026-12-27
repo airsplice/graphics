@@ -702,4 +702,15 @@ mod tests {
             assert!(!Arc::ptr_eq(&before, &s.settings));
         });
     }
+
+    #[test]
+    fn a_counted_value_counts_every_reach_to_change_it() {
+        let mut c = super::Counted::new(vec![1]);
+        let _ = c.len();
+        assert_eq!(c.changes(), 0, "reading is not counted");
+        c.push(2);
+        c[0] = 3;
+        *c = vec![4];
+        assert_eq!((c.changes(), c.as_slice()), (3, &[4][..]));
+    }
 }

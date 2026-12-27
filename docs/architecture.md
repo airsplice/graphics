@@ -115,35 +115,44 @@ is in two models, each a GPUI entity that `Studio` observes:
 
 - `Show` (`ui/app/show.rs`, `Entity<Show>`): the project, its undo
   history, the field values remotes have set (`fed`), the data feeds, the
+  document (the file, unsaved changes, the writer of the working project
+  and the settings), this computer's settings, the queue of saves, the
   stage, the render engine and the clock, with what is handed to the
   stage. Its methods are what can be done to the show: edits, undo and
   redo with remotes' values laid over, remotes' sets, takes and outs,
-  feeds read again, and handing the stage what changed (`publish`). It
-  has no GPUI in it beyond being an entity, and its tests drive it with
-  no window.
+  loading a project, saving one (on the background executor, one after
+  another; `Saved` is emitted when each ends, after the document is
+  marked and relative paths moved), feeds read again, and handing the
+  stage what changed (`publish`). It needs no window, and its tests
+  drive it with none (the save tests on GPUI's test app).
 - `Remotes` (`ui/app/remotes.rs`, `Entity<Remotes>`): the OSC and MIDI
   listeners the settings ask for, started, changed and stopped on the
   background executor in the order asked, and what the status bar says
   of them. Its test drives it with no window.
 
 `Studio` changes the show only through `Entity::update` (`with_show`,
-`edit_project`), which notifies; after each change, and when the
-observer fires, it takes again what it draws of it (`sync`): the project,
-shared as an `Arc` and not copied, and what is on air. It also holds
-handles to the stage, the engine and the clock, which are shared, and a
-reader of the feeds. The project in `Show` is an `Arc` changed with
-`Arc::make_mut`, so the window, history and the stage share one copy
-until the next edit.
-`Studio` still keeps the document (the file, unsaved changes, the
-writer) and the settings, what is selected and being typed, and these
-models, most with plain unit tests (`forms` has none; the window tests
-cover it):
+`edit_project`, `set_settings`), which notifies; after each change, and
+when the observer fires, it takes again what it draws of it (`sync`):
+the project and the settings, each shared as an `Arc` and not copied,
+and what is on air. It reads the document through the show (`doc`), and
+subscribes to `Saved` for the notice it shows and, when the file moved,
+the outputs' new name. It also holds handles to the stage, the engine
+and the clock, which are shared, and a reader of the feeds. The project
+and the settings in `Show` are `Arc`s changed with `Arc::make_mut`, so
+the window, history and the stage share one copy until the next change.
+Dialogs (open, save, the question before replacing a project) are the
+window's, and call the show with the answer.
+`Studio` still keeps what is selected and being typed in the designer
+and panels (the template, layers, item, text being edited, drags and
+guides, field inputs), the pictures it has asked for and shows, and
+these models, most with plain unit tests (`forms` has none; the window
+tests cover it):
 
 | Model | Holds |
 |---|---|
 | `show` | the project, its history, what remotes set, the feeds, the stage and the engine (see above) |
 | `remotes` | remote control's listeners and its status (see above) |
-| `document` | the project's file, whether it has unsaved changes, and the writer of the working project and this computer's settings (`graphics-keep`); the project is `Show`'s and the settings are a field of `Studio` |
+| `document` | the project's file, whether it has unsaved changes, and the writer of the working project and this computer's settings (`graphics-keep`); `Show`'s, as are the project and the settings |
 | `field` | the fields that can be typed in, and text being edited on the canvas: its text, selection, keys, placeholders as tokens and its own undo |
 | `forms` | the panels' gpui-component inputs and dropdowns: one per field or choice shown, kept in step with the project |
 | `color` | the color picker's hue, saturation and value |
@@ -207,5 +216,5 @@ palette to gpui-component's controls.
 | Where | What |
 |---|---|
 | beside the code, `#[cfg(test)] mod tests` | the project, placeholders, playout and clocks, the stage (animations, holds, tickers and remotes' takes with the window never ticking, against the scenes playout makes), the renderer (pixels), outputs, feeds, remote parsing and listeners, the file |
-| `src/ui/app/show.rs`, `src/ui/app/remotes.rs` | the models with no window: edits, undo and redo with remotes' sets, the copy shared with the stage, feeds, takes and outs drawn by the engine; listeners changed in order off the window |
+| `src/ui/app/show.rs`, `src/ui/app/remotes.rs` | the models with no window: edits, undo and redo with remotes' sets, the copy shared with the stage, feeds read and read again, saves in the background and in order, settings, takes and outs drawn by the engine; listeners changed in order off the window |
 | `src/ui/app/tests.rs` | the whole window on GPUI's test platform, by clicks and keys |

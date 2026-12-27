@@ -772,17 +772,6 @@ fn opening_or_creating_a_project_with_something_on_air_asks_first(cx: &mut gpui:
     assert!(!cx.has_pending_prompt());
 }
 
-#[test]
-fn a_counted_value_counts_every_reach_to_change_it() {
-    let mut c = Counted::new(vec![1]);
-    let _ = c.len();
-    assert_eq!(c.changes(), 0, "reading is not counted");
-    c.push(2);
-    c[0] = 3;
-    *c = vec![4];
-    assert_eq!((c.changes(), c.as_slice()), (3, &[4][..]));
-}
-
 #[gpui::test]
 fn shapes_of_every_form_are_drawn_out_and_outlined_with_gradients(cx: &mut gpui::TestAppContext) {
     use crate::graphic::{Form, Paint};
