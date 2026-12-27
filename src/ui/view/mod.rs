@@ -362,7 +362,7 @@ impl Render for Studio {
             }))
             .child(title)
             .child(div().flex_1().min_h_0().flex().child(center))
-            .child(self.render_status_bar())
+            .child(self.render_status_bar(cx))
             .children(settings)
             .children(samples)
             .children(gpui_component::Root::render_sheet_layer(window, cx))

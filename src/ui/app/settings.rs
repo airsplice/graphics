@@ -195,10 +195,8 @@ impl Studio {
 }
 
 impl Studio {
-    /// Start, change or stop remote control as the settings say. The old
-    /// listeners are stopped and the new ones started on the background
-    /// executor (stopping waits for them to let go of their ports), one
-    /// change after another in the order made.
+    /// Start, change or stop remote control as the settings say (the
+    /// remotes model does it off the window's thread).
     pub(super) fn apply_remote(&mut self, cx: &mut Context<Self>) {
         let s = &self.settings;
         let config = crate::remote::Config {
@@ -209,40 +207,10 @@ impl Studio {
             msc: s.midi.then_some(crate::remote::msc::Filter { device: s.msc_device, any_format: s.msc_any_format }),
             midi: s.midi,
         };
-        if self.remote_wanted.as_ref() == Some(&config) {
-            return;
-        }
-        self.remote_wanted = Some(config.clone());
         // Commands go to the stage from the listener's own thread, timed
         // from then; the window takes in what they did at its next tick.
-        let events = self.stage.listener(self.remote_tx.clone());
-        let before = self.remote_job.take();
-        let executor = cx.background_executor().clone();
-        self.remote_job = Some(cx.spawn(async move |this, cx| {
-            if let Some(before) = before {
-                before.await;
-            }
-            let Ok(old) = this.update(cx, |this, cx| {
-                this.receiving.clear();
-                cx.notify();
-                this.remote.take()
-            }) else {
-                return;
-            };
-            let started = executor
-                .spawn(async move {
-                    // The old listeners let go of their ports before new ones open.
-                    if let Some((_, old)) = old {
-                        old.stop();
-                    }
-                    (config != crate::remote::Config::default()).then(|| (config.clone(), crate::remote::Remote::start(&config, events)))
-                })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                this.remote = started;
-                cx.notify();
-            });
-        }));
+        let (stage, tx) = (self.stage.clone(), self.remote_tx.clone());
+        self.remotes.update(cx, |r, cx| r.apply(config, move || stage.listener(tx), cx));
     }
 
     /// What a remote says of itself, for the status bar. (Its commands do
@@ -255,34 +223,10 @@ impl Studio {
                 self.stage.command(c);
                 self.take_in(cx);
             }
-            Event::Receiving(source, on) => {
-                if on {
-                    self.receiving.insert(format!("{source:?}"));
-                } else {
-                    self.receiving.remove(&format!("{source:?}"));
-                }
-            }
+            Event::Receiving(source, on) => self.remotes.update(cx, |r, cx| r.receiving(source, on, cx)),
             Event::MidiInputs(_) | Event::Msc(_) => {}
         }
         cx.notify();
-    }
-
-    /// What the status bar says of remote control: listening, receiving,
-    /// or why a listener could not start.
-    pub(in crate::ui) fn remote_status(&self) -> Option<String> {
-        let (config, remote) = self.remote.as_ref()?;
-        if let Some((_, problem)) = remote.problems().first() {
-            return Some(problem.clone());
-        }
-        let mut parts = Vec::new();
-        if let Some(port) = config.osc {
-            let at = config.osc_address.map_or(port.to_string(), |a| std::net::SocketAddr::new(a, port).to_string());
-            parts.push(if self.receiving.contains("Osc") { format!("OSC {at}, receiving") } else { format!("OSC {at}") });
-        }
-        if config.midi {
-            parts.push(if self.receiving.contains("Midi") || self.receiving.contains("Msc") { "MIDI, receiving".to_string() } else { "MIDI".to_string() });
-        }
-        Some(parts.join(", "))
     }
 
     pub(in crate::ui) fn toggle_osc(&mut self, cx: &mut Context<Self>) {

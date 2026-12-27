@@ -31,6 +31,7 @@ mod files;
 pub mod forms;
 pub mod history;
 mod rundown;
+pub mod remotes;
 pub mod show;
 mod settings;
 mod typing;
@@ -361,14 +362,10 @@ pub struct Studio {
     /// What the status bar last said of the outputs, to draw it again when
     /// that changes.
     problems_shown: Option<String>,
-    /// Remote control running, as configured.
-    pub(super) remote: Option<(crate::remote::Config, crate::remote::Remote)>,
-    /// The remote control asked for last, and the change to it under way.
-    remote_wanted: Option<crate::remote::Config>,
-    remote_job: Option<Task<()>>,
+    /// Remote control: the listeners, and what the status bar says of them.
+    pub(super) remotes: gpui::Entity<remotes::Remotes>,
+    _observe_remotes: gpui::Subscription,
     remote_tx: async_channel::Sender<crate::remote::Event>,
-    /// Sources sending now.
-    receiving: std::collections::BTreeSet<String>,
     /// Saves to the project file asked for and not yet started, in order.
     save_queue: std::collections::VecDeque<files::SaveJob>,
     /// Closed when the save writing now has finished; none when no save is
@@ -405,6 +402,8 @@ impl Studio {
         let (project, stage, engine) = (show.project.clone(), show.stage.clone(), show.engine.clone());
         let show = cx.new(|_| show);
         let observe_show = cx.observe(&show, |this, _, cx| this.sync(cx));
+        let remotes = cx.new(|_| remotes::Remotes::default());
+        let observe_remotes = cx.observe(&remotes, |_, _, cx| cx.notify());
         // What remotes ask for is carried out on the stage as it arrives;
         // only what they say of themselves comes here, for the status bar.
         let (remote_tx, remote_rx) = async_channel::unbounded();
@@ -479,11 +478,9 @@ impl Studio {
             screens: Vec::new(),
             screen_problems: BTreeMap::new(),
             problems_shown: None,
-            remote: None,
-            remote_wanted: None,
-            remote_job: None,
+            remotes,
+            _observe_remotes: observe_remotes,
             remote_tx,
-            receiving: Default::default(),
             save_queue: Default::default(),
             save_running: None,
             _remote_events: remote_events,

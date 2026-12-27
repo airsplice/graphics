@@ -20,7 +20,7 @@ impl Studio {
         }
     }
 
-    pub(super) fn render_status_bar(&self) -> AnyElement {
+    pub(super) fn render_status_bar(&self, cx: &gpui::App) -> AnyElement {
         let item = |text: String, problem: bool| div().flex_none().text_color(if problem { Theme::error() } else { Theme::text_muted() }).child(text);
         let output = self.output_status();
         let feeds = self.feeds.contents().problems();
@@ -38,7 +38,7 @@ impl Studio {
             .child(item(format!("{} × {}", self.project.width, self.project.height), false))
             .child(item(output.0, output.1))
             .children(feeds.iter().next().map(|(name, e)| item(format!("{name}: {e}"), true)))
-            .children(self.remote_status().map(|s| item(s, false)))
+            .children(self.remotes.read(cx).status().map(|s| item(s, false)))
             .child(div().flex_1())
             .children(self.notice.as_ref().map(|(text, problem)| one_line(div().text_color(if *problem { Theme::error() } else { Theme::text_muted() })).flex_initial().child(text.clone())))
             .into_any_element()
