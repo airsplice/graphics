@@ -509,32 +509,42 @@ fn run(rx: Receiver<Settings>, shared: Arc<Mutex<Shared>>, opener: Opener, clock
                 }
             }
         }
-        // The window's pictures, with the time left before the next frame:
-        // one when air drew nothing this frame, and as many as fit in what
-        // is left before the next is due.
-        let mut first = !drew;
-        loop {
-            let left_ms = (due - clock.now()) * 1000.0;
-            let mut s = shared.lock().unwrap();
-            if !(first || left_ms > s.shown_ms) {
-                break;
+        draw_shown(&shared, drew, due, || clock.now(), |scene, w, h| {
+            let picture = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| renderer.render(scene, w, h)));
+            if picture.is_err() {
+                renderer.reset();
             }
-            let Some(shown) = s.asked.keys().next().copied() else { break };
-            let Some(asked) = s.asked.remove(&shown) else { break };
-            drop(s);
-            first = false;
-            let started = Instant::now();
-            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| renderer.render(&asked.scene, asked.width, asked.height))) {
-                Ok(picture) => {
-                    let mut s = shared.lock().unwrap();
-                    s.shown_ms = started.elapsed().as_secs_f64() * 1000.0;
-                    s.shown.insert(shown, (asked.count, Arc::new(picture)));
-                }
-                Err(payload) => {
-                    log::error!("drawing the window's {shown:?} panicked: {}", panic_text(&*payload));
-                    renderer.reset();
-                }
+            picture.map_err(|payload| panic_text(&*payload))
+        });
+    }
+}
+
+/// Draw the pictures the window asked for, in the time air does not need:
+/// one when air drew nothing this frame (`drew` false), and then as many
+/// as the time left before the next frame (`due`, on the clock `now`)
+/// is longer than the last one took. So a window picture holds air up by
+/// one picture's time at most, and only in a frame air was idle; after
+/// an air frame, one is started only when it is expected to end in time.
+fn draw_shown(shared: &Mutex<Shared>, drew: bool, due: f64, now: impl Fn() -> f64, mut draw: impl FnMut(&Scene, u32, u32) -> Result<Picture, String>) {
+    let mut first = !drew;
+    loop {
+        let left_ms = (due - now()) * 1000.0;
+        let mut s = shared.lock().unwrap();
+        if !(first || left_ms > s.shown_ms) {
+            break;
+        }
+        let Some(shown) = s.asked.keys().next().copied() else { break };
+        let Some(asked) = s.asked.remove(&shown) else { break };
+        drop(s);
+        first = false;
+        let started = now();
+        match draw(&asked.scene, asked.width, asked.height) {
+            Ok(picture) => {
+                let mut s = shared.lock().unwrap();
+                s.shown_ms = (now() - started) * 1000.0;
+                s.shown.insert(shown, (asked.count, Arc::new(picture)));
             }
+            Err(why) => log::error!("drawing the window's {shown:?} panicked: {why}"),
         }
     }
 }
@@ -918,6 +928,45 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(engine.fault().as_deref(), Some("always"));
+    }
+
+    /// The window's pictures drawn by `draw_shown` on a clock that moves
+    /// only as they are drawn, each taking `cost` seconds: how many were
+    /// drawn, and how far past `due` the last ended (how late the next air
+    /// frame starts).
+    fn window_draws(asks: usize, drew: bool, left: f64, last_ms: f64, cost: f64) -> (usize, f64) {
+        let shared = Mutex::new(Shared { shown_ms: last_ms, ..Shared::default() });
+        for i in 0..asks {
+            shared.lock().unwrap().asked.insert(Shown::Sample(i), Asked { count: i as u64 + 1, scene: Scene::default(), width: 4, height: 4 });
+        }
+        let clock = std::cell::Cell::new(0.0);
+        let mut drawn = 0;
+        draw_shown(&shared, drew, left, || clock.get(), |_, w, h| {
+            clock.set(clock.get() + cost);
+            drawn += 1;
+            Ok(Picture::clear(w, h))
+        });
+        (drawn, (clock.get() - left).max(0.0))
+    }
+
+    #[test]
+    fn a_slow_window_picture_holds_air_up_by_one_picture_at_most() {
+        let frame = 1.0 / FPS;
+        // A large designer picture, slower than a frame, ten of them asked.
+        let slow = 0.050;
+        // A frame where air drew nothing: one is drawn, however slow, and
+        // the next air frame is late by that one picture and no more.
+        let (n, late) = window_draws(10, false, frame, 0.0, slow);
+        assert_eq!(n, 1);
+        assert!(late <= slow, "{late}");
+        // Once one has been seen to take that long, none starts after an
+        // air frame unless it is expected to end before the next is due.
+        let (n, late) = window_draws(10, true, frame, slow * 1000.0, slow);
+        assert_eq!((n, late), (0, 0.0));
+        // Quick ones fill the time left and stop short of the next frame.
+        let quick = 0.002;
+        let (n, late) = window_draws(10, true, frame, quick * 1000.0, quick);
+        assert!(n >= 6 && late <= quick, "{n} drawn, {late} late");
     }
 
     #[test]
