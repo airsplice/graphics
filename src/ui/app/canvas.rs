@@ -770,7 +770,7 @@ impl Studio {
         let LayerKind::Text { style, .. } = &layer.kind else { return None };
         let (filled, _) = self.layer_fill(&layer);
         let b = self.box_of(ix, &layer);
-        let g = self.renderer.text_geometry(&filled, style, b.w, b.h);
+        let g = self.measure.text_geometry(&filled, style, b.w, b.h);
         let l = CanvasText { geometry: g, scale: 1.0, origin: Point::default() };
         let p = gpui::point(Pixels::from(at.0 - b.x), Pixels::from(at.1 - b.y));
         Some(l.index_at(p, filled.len()).0)

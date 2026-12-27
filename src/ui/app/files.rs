@@ -19,9 +19,15 @@ pub struct Samples {
     /// Into `THEMES`.
     pub theme: usize,
     pub previews: Vec<std::sync::Arc<gpui::RenderImage>>,
-    /// What the previews show: set, theme and canvas.
-    drawn: Option<(Set, usize, u32, u32)>,
+    /// What the previews show.
+    drawn: Option<Chosen>,
+    /// What was asked of the render thread, and the count each preview
+    /// was asked at: shown once all have been drawn.
+    asked: Option<(Chosen, Vec<u64>)>,
 }
+
+/// What the samples chooser shows: set, theme and canvas.
+type Chosen = (Set, usize, u32, u32);
 
 /// A save asked for: the project as it was then, where to, and which
 /// state of the document it came from.
@@ -30,6 +36,14 @@ pub(super) struct SaveJob {
     path: PathBuf,
     edits: u64,
     generation: u64,
+}
+
+impl Samples {
+    /// Whether the previews asked for are shown (for tests).
+    #[cfg(test)]
+    pub(super) fn shown(&self) -> bool {
+        self.asked.as_ref().is_some_and(|(want, _)| self.drawn == Some(*want))
+    }
 }
 
 impl Studio {
@@ -105,7 +119,7 @@ impl Studio {
         self.settings_open = false;
         self.samples = match self.samples.take() {
             Some(_) => None,
-            None => Some(Samples { set: Set::Streamer, theme: 0, previews: Vec::new(), drawn: None }),
+            None => Some(Samples { set: Set::Streamer, theme: 0, previews: Vec::new(), drawn: None, asked: None }),
         };
         cx.notify();
     }
@@ -170,11 +184,13 @@ impl Studio {
         self.changed(cx);
     }
 
-    /// Draw the chooser's previews when its choice changes; let go of them
-    /// when it closes. Whether anything was drawn.
+    /// Ask the render thread for the chooser's previews when its choice
+    /// changes, and show them once it has drawn them all; let go of them
+    /// when it closes. Whether anything changed.
     pub(super) fn draw_sample_previews(&mut self, window: &mut Window) -> bool {
         if self.samples_closing {
             self.samples_closing = false;
+            self.engine.forget(|s| matches!(s, Shown::Sample(_)));
             if let Some(s) = self.samples.take() {
                 for old in s.previews {
                     let _ = window.drop_image(old);
@@ -187,16 +203,24 @@ impl Studio {
         if s.drawn == Some(want) {
             return false;
         }
-        let Some((project, _)) = self.chosen_samples() else { return false };
-        let local = Self::local_time();
-        let previews: Vec<_> = project
-            .templates
-            .iter()
-            .map(|t| {
-                let scene = Playout::still(&project, &t.id, None, &crate::graphic::text::NoData, local);
-                super::to_render_image(&self.renderer.render(&scene, project.width, project.height))
-            })
-            .collect();
+        if s.asked.as_ref().is_none_or(|(w, _)| *w != want) {
+            let Some((project, _)) = self.chosen_samples() else { return false };
+            let local = Self::local_time();
+            let counts = project
+                .templates
+                .iter()
+                .enumerate()
+                .map(|(i, t)| self.engine.ask(Shown::Sample(i), Playout::still(&project, &t.id, None, &crate::graphic::text::NoData, local), project.width, project.height))
+                .collect();
+            if let Some(s) = self.samples.as_mut() {
+                s.asked = Some((want, counts));
+            }
+            return false;
+        }
+        let Some((_, counts)) = s.asked.as_ref() else { return false };
+        let drawn: Option<Vec<_>> = counts.iter().enumerate().map(|(i, n)| self.engine.shown(Shown::Sample(i)).filter(|(m, _)| m == n).map(|(_, p)| p)).collect();
+        let Some(drawn) = drawn else { return false };
+        let previews = drawn.iter().map(|p| super::to_render_image(p)).collect();
         if let Some(s) = self.samples.as_mut() {
             for old in std::mem::replace(&mut s.previews, previews) {
                 let _ = window.drop_image(old);

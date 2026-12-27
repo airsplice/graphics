@@ -55,6 +55,18 @@ fn set_time(view: &gpui::Entity<Studio>, cx: &mut VisualTestContext, t: f64) {
     view.update_in(cx, |s, window, cx| s.tick(window, cx));
 }
 
+/// `set_time`, then ticks until the render thread has drawn every picture
+/// the window asked it for and the window shows them.
+fn settle(view: &gpui::Entity<Studio>, cx: &mut VisualTestContext, t: f64) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    set_time(view, cx, t);
+    while !view.read_with(cx, |s, _| s.pictures_shown()) {
+        assert!(std::time::Instant::now() < deadline, "the window's pictures were never drawn");
+        std::thread::sleep(Duration::from_millis(2));
+        set_time(view, cx, t);
+    }
+}
+
 /// A press and release at `at`: `clicks` in a row.
 fn press(cx: &mut VisualTestContext, at: gpui::Point<gpui::Pixels>, clicks: usize, modifiers: Modifiers) {
     cx.simulate_mouse_move(at, None, modifiers);
@@ -72,6 +84,12 @@ fn drag(cx: &mut VisualTestContext, from: gpui::Point<gpui::Pixels>, to: gpui::P
     cx.simulate_mouse_move(to, Some(gpui::MouseButton::Left), modifiers);
     cx.simulate_event(gpui::MouseUpEvent { button: gpui::MouseButton::Left, position: to, modifiers, click_count: 1 });
     cx.run_until_parked();
+}
+
+/// A renderer of the tests' own, to look at a scene's pixels.
+fn renderer() -> std::sync::MutexGuard<'static, crate::render::Renderer> {
+    static R: std::sync::OnceLock<Mutex<crate::render::Renderer>> = std::sync::OnceLock::new();
+    R.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// A key with Command on a Mac, Control elsewhere.
@@ -728,11 +746,11 @@ fn samples_are_chosen_by_set_and_theme_opened_and_added(cx: &mut gpui::TestAppCo
     let (view, cx) = studio(cx, recorder);
     click(cx, "open-samples");
     assert!(cx.debug_bounds("samples").is_some());
-    set_time(&view, cx, 0.1);
+    settle(&view, cx, 0.1);
     assert_eq!(view.read_with(cx, |s, _| s.samples.as_ref().map(|c| c.previews.len())), Some(10), "the streamer set, drawn small");
     click(cx, "sample-set-Sports");
     click(cx, "sample-theme-Crimson");
-    set_time(&view, cx, 0.2);
+    settle(&view, cx, 0.2);
     assert_eq!(view.read_with(cx, |s, _| s.samples.as_ref().map(|c| c.previews.len())), Some(6));
     click(cx, "samples-open");
     set_time(&view, cx, 0.3);
@@ -971,10 +989,10 @@ fn playout_previews_the_selected_item(cx: &mut gpui::TestAppContext) {
         s.select_item(None, cx);
     });
     cx.simulate_keystrokes(&secondary("2"));
-    set_time(&view, cx, 0.1);
+    settle(&view, cx, 0.1);
     assert!(view.read_with(cx, |s, _| s.preview_image.is_none()), "nothing selected, nothing previewed");
     click(cx, "item 1");
-    set_time(&view, cx, 0.2);
+    settle(&view, cx, 0.2);
     assert!(view.read_with(cx, |s, _| s.preview_image.is_some()));
     assert!(view.read_with(cx, |s, _| s.playout.on_air().is_empty()), "previewed, not on air");
     // Preview and program are the same size.
@@ -1033,14 +1051,14 @@ fn lines_are_drawn_picked_and_edited_by_their_ends(cx: &mut gpui::TestAppContext
 fn a_shape_shows_as_it_is_drawn(cx: &mut gpui::TestAppContext) {
     let (view, cx) = studio(cx, no_outputs);
     view.update(cx, |s, cx| s.new_template(crate::graphic::presets::Preset::Blank, cx));
-    set_time(&view, cx, 0.1);
+    settle(&view, cx, 0.1);
     let before = view.read_with(cx, |s, _| s.design.clone());
     cx.simulate_keystrokes("o");
     let (a, b) = (on_canvas(&view, cx, 300.0, 300.0), on_canvas(&view, cx, 700.0, 600.0));
     cx.simulate_mouse_move(a, None, Modifiers::none());
     cx.simulate_event(gpui::MouseDownEvent { button: gpui::MouseButton::Left, position: a, modifiers: Modifiers::none(), click_count: 1, first_mouse: false });
     cx.simulate_mouse_move(b, Some(gpui::MouseButton::Left), Modifiers::none());
-    set_time(&view, cx, 0.2);
+    settle(&view, cx, 0.2);
     // Drawn again with the ellipse in it, before it is let go.
     let during = view.read_with(cx, |s, _| s.design.clone());
     assert!(during.is_some() && !matches!((&before, &during), (Some(x), Some(y)) if std::sync::Arc::ptr_eq(x, y)));
@@ -1106,7 +1124,7 @@ fn a_line_sized_to_itself_in_a_wide_box_stays_in_its_box_when_realigned(cx: &mut
         let ink = view.update(cx, |s, _| {
             let project = s.design_project().into_owned();
             let scene = crate::playout::Playout::still(&project, "t1", None, &s.feeds, Studio::local_time());
-            let pic = s.renderer.render(&scene, project.width, project.height);
+            let pic = renderer().render(&scene, project.width, project.height);
             let xs: Vec<u32> = (0..pic.height).flat_map(|y| (0..pic.width).map(move |x| (x, y))).filter(|(x, y)| pic.bgra[((y * pic.width + x) * 4 + 3) as usize] > 40).map(|(x, _)| x).collect();
             (*xs.iter().min().unwrap() as f32, *xs.iter().max().unwrap() as f32)
         });
@@ -1124,7 +1142,7 @@ fn ink_across(view: &gpui::Entity<Studio>, cx: &mut VisualTestContext, i: usize)
             l.hidden = j != i;
         }
         let scene = crate::playout::Playout::still(&project, &t, None, &s.feeds, Studio::local_time());
-        let pic = s.renderer.render(&scene, project.width, project.height);
+        let pic = renderer().render(&scene, project.width, project.height);
         let xs: Vec<u32> = (0..pic.height).flat_map(|y| (0..pic.width).map(move |x| (x, y))).filter(|(x, y)| pic.bgra[((y * pic.width + x) * 4 + 3) as usize] > 40).map(|(x, _)| x).collect();
         (*xs.iter().min().unwrap() as f32, *xs.iter().max().unwrap() as f32)
     })
@@ -1585,4 +1603,50 @@ fn kept_files_that_were_set_aside_are_said_in_the_status_bar(cx: &mut gpui::Test
     assert!(view.read_with(cx, |s, _| *s.project == crate::graphic::Project::default() && s.doc.file.is_none()));
     assert!(dir.join("working.rejected.json").exists() && dir.join("settings.rejected.json").exists());
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn the_preview_and_the_designer_are_the_picture_that_goes_to_air(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = studio(cx, no_outputs);
+    // A lower third with its text, a gradient and a shadow: fonts and all.
+    view.update(cx, |s, cx| {
+        s.new_template(crate::graphic::presets::Preset::LowerThird, cx);
+        let id = s.template.clone().unwrap();
+        s.add_item(&id, cx);
+        s.toggle_shadow(cx);
+    });
+    let ix = 0;
+    // Preview of the item, cued and not taken, over an empty program.
+    cx.simulate_keystrokes(&secondary("2"));
+    view.update(cx, |s, cx| s.select_item(Some(ix), cx));
+    settle(&view, cx, 1.0);
+    let preview = view.read_with(cx, |s, _| s.engine.shown(Shown::Preview).map(|(_, p)| p)).expect("a preview");
+    // Taken, and long past its animation: the picture air gets. The clock
+    // stands, so once nothing moves nothing more is drawn: the picture
+    // that stays is the one at 30 s.
+    view.update(cx, |s, cx| s.take_item(ix, cx));
+    view.update(cx, |s, _| s.clock.set(30.0));
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let mut last: Option<(Arc<Picture>, std::time::Instant)> = None;
+    let on_air = loop {
+        assert!(std::time::Instant::now() < deadline, "air never settled");
+        std::thread::sleep(Duration::from_millis(5));
+        let Some(p) = view.read_with(cx, |s, _| s.engine.latest()) else { continue };
+        match &last {
+            Some((q, since)) if Arc::ptr_eq(q, &p) => {
+                if since.elapsed() > Duration::from_millis(200) {
+                    break p;
+                }
+            }
+            _ => last = Some((p, std::time::Instant::now())),
+        }
+    };
+    assert_eq!((on_air.width, on_air.height), (preview.width, preview.height));
+    assert!(on_air.bgra == preview.bgra, "preview and air differ");
+    // The designer shows the template as air shows it with the item's
+    // values in.
+    cx.simulate_keystrokes(&secondary("1"));
+    settle(&view, cx, 30.0);
+    let design = view.read_with(cx, |s, _| s.engine.shown(Shown::Design).map(|(_, p)| p)).expect("the designer's picture");
+    assert!(design.bgra == on_air.bgra, "the designer and air differ");
 }

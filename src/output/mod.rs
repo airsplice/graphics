@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crate::render::{Picture, Renderer, Scene};
+use crate::render::{Measure, Picture, Renderer, Scene};
 use crate::time::Clock;
 
 /// The name outputs are shared as, without a project name of its own.
@@ -215,9 +215,43 @@ pub fn sources(settings: &Settings) -> Vec<(Kind, Signal, String)> {
     out
 }
 
+/// A picture the window shows that is not the program: drawn by the
+/// render thread too, with the renderer that draws air, so what the window
+/// shows is what air would.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Shown {
+    /// The template in the designer.
+    Design,
+    /// Playout's preview of the next take.
+    Preview,
+    /// A sample template in the samples chooser, by its place.
+    Sample(usize),
+}
+
+/// A picture the window asked for: its scene and canvas, and the count it
+/// was asked at, which comes back with the picture.
+struct Asked {
+    count: u64,
+    scene: Scene,
+    width: u32,
+    height: u32,
+}
+
 #[derive(Default)]
 struct Shared {
     latest: Option<Arc<Picture>>,
+    /// Pictures the window asked for and the render thread has not drawn:
+    /// the newest for each, an older one being of no use.
+    asked: BTreeMap<Shown, Asked>,
+    /// The window's pictures as last drawn, with the count each was asked
+    /// at.
+    shown: BTreeMap<Shown, (u64, Arc<Picture>)>,
+    /// Counts what the window asks for.
+    asks: u64,
+    /// How long the last of the window's pictures took, in milliseconds:
+    /// what one is expected to take, so it is drawn only in time air does
+    /// not need.
+    shown_ms: f64,
     /// Why an output switched on is not running, by kind, and when it is
     /// opened again.
     problems: BTreeMap<Kind, Retry>,
@@ -232,6 +266,9 @@ struct Shared {
 pub struct Engine {
     tx: Option<Sender<Settings>>,
     shared: Arc<Mutex<Shared>>,
+    /// The render thread's renderer's fonts, for the window to measure
+    /// text with.
+    measure: Measure,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -244,14 +281,52 @@ impl Engine {
         let (tx, rx) = mpsc::channel();
         let shared = Arc::new(Mutex::new(Shared::default()));
         let s = shared.clone();
-        let thread = std::thread::Builder::new().name("graphics-render".into()).spawn(move || run(rx, s, opener, clock, program)).ok();
-        Engine { tx: Some(tx), shared, thread }
+        let renderer = Renderer::new();
+        let measure = renderer.measure();
+        let thread = std::thread::Builder::new().name("graphics-render".into()).spawn(move || run(rx, s, opener, clock, program, renderer)).ok();
+        Engine { tx: Some(tx), shared, measure, thread }
     }
 
     pub fn configure(&self, settings: Settings) {
         if let Some(tx) = &self.tx {
             let _ = tx.send(settings);
         }
+    }
+
+    /// Measures text with the fonts air is drawn in.
+    pub fn measure(&self) -> Measure {
+        self.measure.clone()
+    }
+
+    /// Ask for `scene` to be drawn for the window as `shown`, in place of
+    /// any asked for before and not yet drawn. The count it is asked at,
+    /// which [`Engine::shown`] gives back with the picture. It is drawn
+    /// at the render thread's next frame (nothing wakes it sooner, so a
+    /// window asking often cannot hold air up).
+    pub fn ask(&self, shown: Shown, scene: Scene, width: u32, height: u32) -> u64 {
+        let mut s = self.shared.lock().unwrap();
+        s.asks += 1;
+        let count = s.asks;
+        s.asked.insert(shown, Asked { count, scene, width, height });
+        count
+    }
+
+    /// The window's picture `shown` as last drawn, and the count it was
+    /// asked at.
+    pub fn shown(&self, shown: Shown) -> Option<(u64, Arc<Picture>)> {
+        self.shared.lock().unwrap().shown.get(&shown).cloned()
+    }
+
+    /// Let go of `shown`: no longer drawn, and its picture dropped.
+    pub fn forget(&self, shown: impl Fn(Shown) -> bool) {
+        let mut s = self.shared.lock().unwrap();
+        s.asked.retain(|k, _| !shown(*k));
+        s.shown.retain(|k, _| !shown(*k));
+    }
+
+    /// Whether the window is waiting for a picture.
+    pub fn drawing(&self) -> bool {
+        !self.shared.lock().unwrap().asked.is_empty()
     }
 
     /// The last picture drawn.
@@ -346,8 +421,7 @@ fn send(sources: &mut Sources, shared: &Mutex<Shared>, picture: &Arc<Picture>, a
     }
 }
 
-fn run(rx: Receiver<Settings>, shared: Arc<Mutex<Shared>>, opener: Opener, clock: Clock, mut program: impl Program) {
-    let mut renderer = Renderer::new();
+fn run(rx: Receiver<Settings>, shared: Arc<Mutex<Shared>>, opener: Opener, clock: Clock, mut program: impl Program, mut renderer: Renderer) {
     let mut sources = Sources::new();
     // The outputs the settings ask for, to open again one that failed.
     let mut want = BTreeMap::new();
@@ -409,10 +483,11 @@ fn run(rx: Receiver<Settings>, shared: Arc<Mutex<Shared>>, opener: Opener, clock
                 }
                 s.fault = Some(why);
                 drop(s);
-                renderer = Renderer::new();
+                renderer.reset();
                 continue;
             }
         };
+        let drew = drawn.is_some();
         match drawn {
             Some((picture, started, at)) => {
                 let alpha = picture.has_alpha();
@@ -431,6 +506,33 @@ fn run(rx: Receiver<Settings>, shared: Arc<Mutex<Shared>>, opener: Opener, clock
                 {
                     send(&mut sources, &shared, p, *alpha, clock.instant(clock.now()));
                     sent = Instant::now();
+                }
+            }
+        }
+        // The window's pictures, with the time left before the next frame:
+        // one when air drew nothing this frame, and as many as fit in what
+        // is left before the next is due.
+        let mut first = !drew;
+        loop {
+            let left_ms = (due - clock.now()) * 1000.0;
+            let mut s = shared.lock().unwrap();
+            if !(first || left_ms > s.shown_ms) {
+                break;
+            }
+            let Some(shown) = s.asked.keys().next().copied() else { break };
+            let Some(asked) = s.asked.remove(&shown) else { break };
+            drop(s);
+            first = false;
+            let started = Instant::now();
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| renderer.render(&asked.scene, asked.width, asked.height))) {
+                Ok(picture) => {
+                    let mut s = shared.lock().unwrap();
+                    s.shown_ms = started.elapsed().as_secs_f64() * 1000.0;
+                    s.shown.insert(shown, (asked.count, Arc::new(picture)));
+                }
+                Err(payload) => {
+                    log::error!("drawing the window's {shown:?} panicked: {}", panic_text(&*payload));
+                    renderer.reset();
                 }
             }
         }
@@ -584,7 +686,7 @@ mod tests {
         tx.send(Settings { on: vec![Kind::Omt], split: false, name: "Queued".into() }).unwrap();
         tx.send(Settings { on: vec![Kind::Omt], split: false, name: "Queued again".into() }).unwrap();
         drop(tx);
-        run(rx, Arc::new(Mutex::new(Shared::default())), opening, Clock::new(), || None);
+        run(rx, Arc::new(Mutex::new(Shared::default())), opening, Clock::new(), || None, Renderer::new());
         assert_eq!(*OPENED.lock().unwrap(), ["Queued", "Queued again"]);
     }
 

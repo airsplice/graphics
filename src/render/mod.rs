@@ -4,6 +4,6 @@ mod draw;
 pub mod scene;
 mod text;
 
-pub use draw::Renderer;
+pub use draw::{Measure, Renderer};
 pub use text::{Cluster, Geometry, Line};
 pub use scene::{Content, Drawn, Look, Picture, Scene};

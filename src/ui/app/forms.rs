@@ -337,7 +337,7 @@ impl Studio {
             }
             Pick::Weight => {
                 let family = self.current_style().map(|s| s.font.clone()).unwrap_or_default();
-                let mut weights = if family.trim().is_empty() { Vec::new() } else { self.renderer.weights(family.trim()) };
+                let mut weights = if family.trim().is_empty() { Vec::new() } else { self.measure.weights(family.trim()) };
                 if weights.is_empty() {
                     weights = (1..=9).map(|w| w * 100).collect();
                 }

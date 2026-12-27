@@ -45,16 +45,23 @@ window up and nothing else.
 
 | Thread | Runs | Ends |
 |---|---|---|
-| UI (GPUI's main thread) | the window, and a 16 ms ticker for the window's own pictures: it takes in what happened on the stage without it (what is on air, what remotes cued and set), hands the stage the project when it changes and the cued item, and draws the designer's canvas and playout's preview itself. Takes and outs from keys and buttons go to the stage at once, with the time they were pressed | with the app |
-| `graphics-render` | 60 times a second, by the app's clock (`output::FPS`): moves playout on to that moment (holds run out, graphics that have gone are let go), and while anything moves, when it has just stopped, or after a change, builds the scene and draws it; keeps the latest picture for the window and the displays, and hands it to each output; sends the last picture again once a second while nothing changes. A picture that takes longer than a frame to draw is followed at once by the next, at the time it is by then. A panic in a frame is caught and reported (`Engine::fault`) and the thread goes on | joined when the engine is dropped, which the UI thread waits for |
+| UI (GPUI's main thread) | the window, and a 16 ms ticker for the window's own pictures: it takes in what happened on the stage without it (what is on air, what remotes cued and set), hands the stage the project when it changes and the cued item, and builds the scenes of the designer's canvas, playout's preview and the samples' previews, which the render thread draws. Takes and outs from keys and buttons go to the stage at once, with the time they were pressed | with the app |
+| `graphics-render` | 60 times a second, by the app's clock (`output::FPS`): moves playout on to that moment (holds run out, graphics that have gone are let go), and while anything moves, when it has just stopped, or after a change, builds the scene and draws it; keeps the latest picture for the window and the displays, and hands it to each output; sends the last picture again once a second while nothing changes. A picture that takes longer than a frame to draw is followed at once by the next, at the time it is by then. A panic in a frame is caught and reported (`Engine::fault`) and the thread goes on. In the time air does not need it also draws the pictures the window asks for (`Engine::ask`, `output::Shown`): one in a frame that drew nothing for air, and more while the time left before the next frame is longer than the last took, so air is held up by one of them at most | joined when the engine is dropped, which the UI thread waits for |
 | `graphics-output` | one per output, behind a queue of two: a slow one drops its own frames. A fill and key pair is one output, so a frame dropped is dropped from both and the two never go out a frame apart. One that panics ends; the render thread finds its queue closed, drops it and reports why in `Engine::problems`. The render thread opens an output that stopped or would not open again, after a wait that doubles each time from a second to half a minute (`output::Retry`), and the status bar says when | detached, never joined: it ends when its queue is dropped, or when the output gives the thread back, so an output stuck inside its send is left behind |
 | remote listeners | `remote-osc`, and one MIDI thread for MSC and notes. Each carries its commands out on the stage itself, as they arrive, timed from then; only what a listener says of itself (receiving, MIDI inputs) is sent to the UI, on a queue with no bound | `remote-osc` is joined when `Remote` is dropped, on the UI thread (it wakes every 50 ms to look); `remote-midi` is started once and never ends. The first time MIDI is switched on it is opened on `remote-midi-open`, which waits up to 5 s for it, so the window does not; that thread ends once it has |
 | `graphics-feeds` | reads the feeds' files, and reads one again when `notify` says it changed (`data::Live`); the window and the stage read the contents as last read. The file watcher's events reach it on a queue with no bound | detached: it ends within a moment of the `Live` being dropped, and is not waited for |
 | `graphics-keep` | writes the working project and the settings (`working.json`, `settings.json`), each through an `airsplice_file::store::Store`, which names the file's version and replaces it whole: the newest handed over, and what waits before the app quits. The files are read once, as the window is made; one that cannot be read or is from a newer version is set aside by the store and said in the status bar | joined when the document is dropped, which writes what waits first |
 
 rayon's pool, which draws a layer's pixels in parallel, is used from the
-render thread and from the UI thread (the designer's canvas and
-previews); it is not one of this app's threads.
+render thread; it is not one of this app's threads.
+
+There is one renderer (`render::Renderer`), the render thread's: it draws
+air, and the designer's canvas, playout's preview and the samples'
+previews, so what the window shows is what goes to air, with the same
+fonts and pictures. The window measures text (where each character is,
+the box of text sized to itself) through `render::Measure`, a handle to
+that renderer's fonts, locked for one text at a time: air waits for a
+measurement, or the window for one text layer being drawn, and no more.
 
 Saving a project to its file is written on GPUI's background executor,
 and opening one is read there.
@@ -125,7 +132,7 @@ system's text input), `files`, `settings` (outputs, displays, remote,
 the panels' sizes), `canvas` (tools, selecting, moving, resizing,
 snapping) and `boxes` (where each layer is on the canvas).
 A layer is its frame, except text and clocks sized to their text: the
-renderer measures them (`Renderer::text_frame`, `graphic::text_box`) and
+renderer measures them (`Measure::text_frame`, `graphic::text_box`) and
 they take that box, pinned in the frame by their alignment. The renderer
 does the same on air, so a longer value grows the way the text is
 aligned, and a wipe crosses the text rather than the frame. The designer
@@ -138,14 +145,14 @@ text sized to itself first puts its frame on its box, so it stays where it
 is seen.
 Views are in `ui/view/`, one module per region: `title_bar`, `design`,
 `inspector`, `playout`, `data`, `settings` and `status_bar`. Panels
-scroll with a scroll bar and their edges drag (`splitter`); playout draws
+scroll with a scroll bar and their edges drag (`splitter`); playout shows
 its preview (`Playout::after_take`: program with the selected item taken
-and in) on the window's thread, as the
-designer draws the canvas, and program from the render engine.
+and in), drawn by the render thread as the designer's canvas is, and
+program from the render engine.
 The controls are gpui-component's (0.5.1, the last release for GPUI
 0.2.2), so they look and behave as desktop controls do; `ui/theme.rs`
 gives them this app's palette. Text edited on the canvas is drawn by the
-renderer, as it goes to air: `Renderer::text_geometry` says where each
+renderer, as it goes to air: `Measure::text_geometry` says where each
 character is, so the caret, selection and placeholder tokens are drawn
 over the very pixels, and the canvas registers the window's input
 handler. Single-key shortcuts work only while the window itself has the

@@ -50,9 +50,9 @@ pub use forms::{Choice, Pick, Picker, weight_name};
 
 use crate::data::Live;
 use crate::graphic::{Item, Project};
-use crate::output::{self, Engine, Opener};
+use crate::output::{self, Engine, Opener, Shown};
 use crate::playout::Playout;
-use crate::render::{Picture, Renderer};
+use crate::render::{Measure, Picture};
 use crate::stage::{Desk, Stage};
 use crate::time::Clock;
 
@@ -280,9 +280,15 @@ pub struct Studio {
     pub(super) feeds: Live,
     /// The feeds' contents shown, by their count of changes.
     feeds_seen: u64,
-    /// Draws the designer's canvas and the samples' previews, on the
-    /// window's thread.
-    renderer: Renderer,
+    /// Measures text with the fonts air is drawn in (the render thread's
+    /// renderer, which also draws the window's pictures).
+    measure: Measure,
+    /// The count the designer's picture and preview were last asked for
+    /// at (none: nothing to show), and the count of the picture shown.
+    design_asked: Option<u64>,
+    design_seen: u64,
+    preview_asked: Option<u64>,
+    preview_seen: u64,
     /// The clock everything on air is timed by (in tests, one that stands
     /// where the test sets it).
     pub(super) clock: Clock,
@@ -423,13 +429,15 @@ impl Studio {
                 }
             }
         });
+        let engine = Engine::start(opener, clock.clone(), stage.clone());
         let mut studio = Studio {
             history: history::History::new(&Arc::new(project.clone())),
             project: Counted::new(project),
             doc,
             settings,
             playout: Playout::default(),
-            engine: Engine::start(opener, clock.clone(), stage.clone()),
+            measure: engine.measure(),
+            engine,
             stage,
             on_air_seen: 0,
             on_air_changed: false,
@@ -443,7 +451,10 @@ impl Studio {
             fed: BTreeMap::new(),
             feeds_seen: feeds.version(),
             feeds,
-            renderer: Renderer::new(),
+            design_asked: None,
+            design_seen: 0,
+            preview_asked: None,
+            preview_seen: 0,
             clock,
             focus,
             view: View::Design,
@@ -512,7 +523,7 @@ impl Studio {
             }),
         };
         studio.template = studio.project.templates.first().map(|t| t.id.clone());
-        studio.families = studio.renderer.families();
+        studio.families = studio.measure.families();
         studio.apply_settings(cx);
         // The stage is handed the project as it was kept. (Not kept again:
         // it has not changed.)
@@ -742,6 +753,11 @@ impl Studio {
         if self.draw_sample_previews(window) {
             redraw = true;
         }
+        // The render thread draws the window's pictures: the ones it has
+        // drawn since are shown.
+        if self.take_pictures(window) {
+            redraw = true;
+        }
         self.sync_screens(window, cx);
         // An output that failed says when it is tried again, counting down.
         let problems = Some(self.output_status()).filter(|(_, problem)| *problem).map(|(text, _)| text);
@@ -767,17 +783,61 @@ impl Studio {
     }
 
     /// Playout's preview: program as it will be once the cued item is
-    /// taken, what Take puts on air; or the cued item alone.
+    /// taken, what Take puts on air; or the cued item alone. Drawn by the
+    /// render thread, with the renderer that draws air.
     fn draw_preview(&mut self, window: &mut Window) {
-        let image = self.item.filter(|i| *i < self.project.rundown.len()).map(|ix| {
+        let scene = self.item.filter(|i| *i < self.project.rundown.len()).map(|ix| {
             let base = if self.settings.preview_over_program { self.playout.clone() } else { Playout::default() };
             // With what is being typed in the cued item's fields.
-            let scene = base.after_take(&self.design_project(), ix, &self.feeds, self.now(), Self::local_time());
-            to_render_image(&self.renderer.render(&scene, self.project.width, self.project.height))
+            base.after_take(&self.design_project(), ix, &self.feeds, self.now(), Self::local_time())
         });
-        if let Some(old) = std::mem::replace(&mut self.preview_image, image) {
-            let _ = window.drop_image(old);
+        match scene {
+            Some(scene) => self.preview_asked = Some(self.engine.ask(Shown::Preview, scene, self.project.width, self.project.height)),
+            None => {
+                self.preview_asked = None;
+                self.engine.forget(|s| s == Shown::Preview);
+                if let Some(old) = self.preview_image.take() {
+                    let _ = window.drop_image(old);
+                }
+            }
         }
+    }
+
+    /// Whether every picture the window asked the render thread for is
+    /// drawn and shown (for tests).
+    #[cfg(test)]
+    pub(super) fn pictures_shown(&self) -> bool {
+        let samples = self.samples.as_ref().is_none_or(|s| s.shown());
+        !self.engine.drawing() && self.design_asked.is_none_or(|a| self.design_seen >= a) && self.preview_asked.is_none_or(|a| self.preview_seen >= a) && samples
+    }
+
+    /// Show the designer's picture and preview the render thread has drawn
+    /// since they were last shown. Whether either changed.
+    fn take_pictures(&mut self, window: &mut Window) -> bool {
+        let mut changed = false;
+        if let Some(asked) = self.design_asked
+            && let Some((n, p)) = self.engine.shown(Shown::Design)
+            && n > self.design_seen
+            && n <= asked
+        {
+            self.design_seen = n;
+            if let Some(old) = self.design.replace(to_render_image(&p)) {
+                let _ = window.drop_image(old);
+            }
+            changed = true;
+        }
+        if let Some(asked) = self.preview_asked
+            && let Some((n, p)) = self.engine.shown(Shown::Preview)
+            && n > self.preview_seen
+            && n <= asked
+        {
+            self.preview_seen = n;
+            if let Some(old) = self.preview_image.replace(to_render_image(&p)) {
+                let _ = window.drop_image(old);
+            }
+            changed = true;
+        }
+        changed
     }
 
     /// A still's tickers as they will be a few seconds in, moving on.
@@ -789,8 +849,12 @@ impl Studio {
         }
     }
 
+    /// The designer's picture, asked of the render thread, and the marks
+    /// over it.
     fn draw_design(&mut self, window: &mut Window) {
         let Some(t) = self.template.clone() else {
+            self.design_asked = None;
+            self.engine.forget(|s| s == Shown::Design);
             if let Some(old) = self.design.take() {
                 let _ = window.drop_image(old);
             }
@@ -816,10 +880,7 @@ impl Studio {
             self.ticker_running(&mut scene);
         }
         self.measure_boxes(&project);
-        let picture = self.renderer.render(&scene, project.width, project.height);
-        if let Some(old) = self.design.replace(to_render_image(&picture)) {
-            let _ = window.drop_image(old);
-        }
+        self.design_asked = Some(self.engine.ask(Shown::Design, scene, project.width, project.height));
         self.marks = self.field_marks();
     }
 
@@ -839,7 +900,7 @@ impl Studio {
                 continue;
             }
             let bx = self.box_of(i, layer);
-            let g = self.renderer.text_geometry(&filled, style, bx.w, bx.h);
+            let g = self.measure.text_geometry(&filled, style, bx.w, bx.h);
             let l = CanvasText { geometry: g, scale: 1.0, origin: gpui::Point::default() };
             for s in spans.iter().filter(|s| !s.out.is_empty()) {
                 for line in l.geometry.lines.iter().filter(|line| line.start < s.out.end && s.out.start < line.end) {

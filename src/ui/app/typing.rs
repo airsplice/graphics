@@ -563,7 +563,7 @@ impl Studio {
         let LayerKind::Text { style, .. } = &layer.kind else { return };
         let Some(e) = self.editing.as_ref() else { return };
         let b = self.layer.map_or(layer.frame, |i| self.box_of(i, &layer));
-        let geometry = self.renderer.text_geometry(&e.text, style, b.w, b.h);
+        let geometry = self.measure.text_geometry(&e.text, style, b.w, b.h);
         let origin = origin + point(px(b.x * scale), px(b.y * scale));
         if let Some(e) = self.editing.as_mut() {
             e.layout = Some(Rc::new(CanvasText { geometry, scale, origin }));
