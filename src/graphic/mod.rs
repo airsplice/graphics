@@ -886,6 +886,25 @@ impl Project {
         std::borrow::Cow::Owned(p)
     }
 
+    /// This project for a file in `to`, when it was in `from` (none: no
+    /// file yet), when any picture's path would change: a relative path
+    /// is read from `from` and stored for `to`, so a project saved to
+    /// another folder still finds its pictures.
+    pub fn moved(&self, from: Option<&std::path::Path>, to: &std::path::Path) -> std::borrow::Cow<'_, Project> {
+        let path = |p: &PathBuf| if p.is_relative() { stored(to, &resolve(from, p)) } else { p.clone() };
+        let changes = |l: &Layer| matches!(&l.kind, LayerKind::Image { path: p, .. } if path(p) != *p);
+        if from == Some(to) || !self.templates.iter().any(|t| t.layers.iter().any(changes)) {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        let mut p = self.clone();
+        for l in p.templates.iter_mut().flat_map(|t| t.layers.iter_mut()) {
+            if let LayerKind::Image { path: at, .. } = &mut l.kind {
+                *at = path(at);
+            }
+        }
+        std::borrow::Cow::Owned(p)
+    }
+
     pub fn template(&self, id: &str) -> Option<&Template> {
         self.templates.iter().find(|t| t.id == id)
     }

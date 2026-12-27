@@ -70,6 +70,17 @@ impl History {
         self.last = now.clone();
     }
 
+    /// Every state, changed by `f` where it gives a new one: for what
+    /// changes the meaning of the same project (its file moved), not a
+    /// change to undo.
+    pub fn map(&mut self, f: impl Fn(&Project) -> Option<Arc<Project>>) {
+        for state in self.undo.iter_mut().chain(self.redo.iter_mut()).chain(std::iter::once(&mut self.last)) {
+            if let Some(new) = f(state) {
+                *state = new;
+            }
+        }
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }

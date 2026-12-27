@@ -277,8 +277,16 @@ impl Studio {
     /// written by a background task, and the document is marked saved
     /// (and moved to `path`) when that finishes, unless it was edited
     /// meanwhile. Saves run one after another, in the order asked for.
+    /// Saved to another folder, a picture's relative path is written for
+    /// the new one, and becomes that once the save is done.
     pub(in crate::ui) fn save_to(&mut self, path: &Path, cx: &mut Context<Self>) {
-        self.save_queue.push_back(SaveJob { project: self.project.clone(), path: project::with_extension(path), edits: self.doc.edits, generation: self.doc.generation });
+        let path = project::with_extension(path);
+        let from = self.doc.file.as_deref().and_then(Path::parent);
+        let project = match path.parent() {
+            Some(to) => self.project.moved(from, to).into_owned(),
+            None => self.project.clone(),
+        };
+        self.save_queue.push_back(SaveJob { project, path, edits: self.doc.edits, generation: self.doc.generation });
         self.start_save(cx);
     }
 
@@ -324,6 +332,9 @@ impl Studio {
                 // that was saved: it keeps its own file and mark.
                 if generation == self.doc.generation {
                     let moved = self.doc.file.as_deref() != Some(path.as_path());
+                    if moved && let Some(to) = path.parent() {
+                        self.moved_to_folder(to);
+                    }
                     self.doc.file = Some(path);
                     // Edits made while it was written are not in the file.
                     self.doc.dirty = self.doc.edits != edits;
@@ -340,6 +351,22 @@ impl Studio {
         self.project_stale = true;
         self.publish();
         cx.notify();
+    }
+
+    /// The project file is now in `to`: pictures' relative paths, in the
+    /// project and in every state undo and redo can put back, are made
+    /// for it, so they find the same pictures. Not an edit: the project
+    /// shows as it did.
+    fn moved_to_folder(&mut self, to: &Path) {
+        let from = self.doc.file.as_deref().and_then(Path::parent).map(Path::to_path_buf);
+        let from = from.as_deref();
+        if let std::borrow::Cow::Owned(p) = self.project.moved(from, to) {
+            self.project = p;
+        }
+        self.history.map(|p| match p.moved(from, to) {
+            std::borrow::Cow::Owned(p) => Some(Arc::new(p)),
+            std::borrow::Cow::Borrowed(_) => None,
+        });
     }
 
     /// Read the feeds again, as the project lists them.

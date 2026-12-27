@@ -520,6 +520,45 @@ fn a_save_is_written_in_the_background_and_leaves_the_project_saved(cx: &mut gpu
 }
 
 #[gpui::test]
+fn save_as_in_another_folder_keeps_finding_the_pictures(cx: &mut gpui::TestAppContext) {
+    let dir = save_dir("save-as-pictures");
+    std::fs::create_dir_all(dir.join("a/art")).unwrap();
+    let (view, cx) = studio(cx, no_outputs);
+    let (first, up, away) = (dir.join("a/Show.airsplice"), dir.join("Show.airsplice"), dir.join("b/Show.airsplice"));
+    let picture = |view: &gpui::Entity<Studio>, cx: &mut VisualTestContext| {
+        view.read_with(cx, |s, _| match &s.project.templates[0].layers[0].kind {
+            LayerKind::Image { path, .. } => path.clone(),
+            _ => unreachable!(),
+        })
+    };
+    // A picture beside the first file, stored relative to it.
+    view.update(cx, |s, cx| {
+        s.new_template(crate::graphic::presets::Preset::LowerThird, cx);
+        s.project.templates[0].layers.insert(0, crate::graphic::Layer { name: "Logo".into(), kind: LayerKind::Image { path: "art/logo.png".into(), fit: Default::default() }, frame: crate::graphic::Frame { x: 0.0, y: 0.0, w: 10.0, h: 10.0 }, opacity: 1.0, animate_in: Default::default(), animate_out: Default::default(), hidden: false, locked: false, other: Default::default() });
+        s.changed(cx);
+        s.doc.file = Some(first.clone());
+    });
+    // Saved in the folder above: the path goes through `a`.
+    view.update(cx, |s, cx| s.save_to(&up, cx));
+    cx.run_until_parked();
+    assert_eq!(picture(&view, cx), PathBuf::from("a/art/logo.png"));
+    assert_eq!(crate::graphic::resolve(Some(&dir), &picture(&view, cx)), dir.join("a/art/logo.png"));
+    // Saved beside it: outside the new folder, so written whole.
+    view.update(cx, |s, cx| s.save_to(&away, cx));
+    cx.run_until_parked();
+    let saved = crate::project::load(&away).unwrap();
+    let LayerKind::Image { path, .. } = &saved.templates[0].layers[0].kind else { unreachable!() };
+    assert_eq!(*path, dir.join("a/art/logo.png"), "the file finds the picture");
+    assert_eq!(picture(&view, cx), dir.join("a/art/logo.png"), "and so does the window");
+    assert!(view.read_with(cx, |s, _| !s.doc.dirty), "not an edit");
+    // A state undo puts back finds it too.
+    view.update_in(cx, |s, window, cx| s.undo(&Undo, window, cx));
+    view.update_in(cx, |s, window, cx| s.redo(&Redo, window, cx));
+    assert_eq!(picture(&view, cx), dir.join("a/art/logo.png"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
 fn an_edit_while_a_save_is_pending_stays_dirty_and_the_save_has_what_was_snapshotted(cx: &mut gpui::TestAppContext) {
     let dir = save_dir("save-edit");
     let (view, cx) = studio(cx, no_outputs);
