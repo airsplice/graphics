@@ -8,9 +8,12 @@
 //!
 //! An output sends the picture with its alpha, as one source; or, with
 //! fill and key split, as two: the color on black ("Name Fill") and the
-//! alpha as grey ("Name Key"), for switchers that key from a pair. While
-//! nothing changes the last picture is sent again once a second, so a
-//! receiver that connects later gets it.
+//! alpha as grey ("Name Key"), for switchers that key from a pair. The two
+//! are one output, on one thread behind one queue, so they always go out
+//! as a pair: a frame dropped is dropped from both. While nothing changes
+//! the last picture is sent again once a second, so a receiver that
+//! connects later gets it.
+
 
 #[cfg(target_os = "macos")]
 mod syphon;
@@ -236,51 +239,60 @@ impl Drop for Engine {
     }
 }
 
-/// A picture on its way to an output: whether its alpha carries anything,
-/// the frame rate, and the moment it is of.
-type Sent = (Arc<Picture>, bool, f64, Instant);
+/// A frame on its way to an output: its pictures, one per source in the
+/// order the output has them (the picture, or its fill and key), whether
+/// the picture's alpha carries anything, the frame rate, and the moment it
+/// is of.
+type Sent = (Vec<Arc<Picture>>, bool, f64, Instant);
 
-/// An output source on its own thread.
+/// An output on its own thread: one source, or a fill and key pair, which
+/// share the thread and the queue so they go out together.
 struct Source {
-    signal: Signal,
+    /// Its sources: what each carries, and its name.
+    signals: Vec<(Signal, String)>,
     tx: SyncSender<Sent>,
     /// Why the output's thread ended, when it panicked.
     died: Arc<Mutex<Option<String>>>,
     _thread: JoinHandle<()>,
 }
 
-type Sources = BTreeMap<(Kind, Signal), (String, Source)>;
+type Sources = BTreeMap<Kind, Source>;
 
 /// What a panic said.
 fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
     payload.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| payload.downcast_ref::<String>().cloned()).unwrap_or_else(|| "panicked".to_string())
 }
 
-/// Hand `picture` to every source. A source whose thread has ended is
-/// dropped, and why is kept for the settings to show: left alone it would
-/// stay listed as on while sending nothing.
+/// Hand `picture` to every output. One whose thread has ended is dropped,
+/// and why is kept for the settings to show: left alone it would stay
+/// listed as on while sending nothing.
 fn send(sources: &mut Sources, shared: &Mutex<Shared>, picture: &Arc<Picture>, alpha: bool, at: Instant) {
     // Fill and key made once each, whichever outputs want them.
     let mut fill: Option<Arc<Picture>> = None;
     let mut key: Option<Arc<Picture>> = None;
     let mut gone = Vec::new();
-    for (source_key, (_, s)) in sources.iter() {
-        let p = match s.signal {
-            Signal::Program => picture.clone(),
-            Signal::Fill => fill.get_or_insert_with(|| Arc::new(picture.fill())).clone(),
-            Signal::Key => key.get_or_insert_with(|| Arc::new(picture.key())).clone(),
-        };
-        // Full: that output is behind, and drops this one itself.
-        match s.tx.try_send((p, alpha && s.signal == Signal::Program, FPS, at)) {
+    for (kind, s) in sources.iter() {
+        let pictures = s
+            .signals
+            .iter()
+            .map(|(signal, _)| match signal {
+                Signal::Program => picture.clone(),
+                Signal::Fill => fill.get_or_insert_with(|| Arc::new(picture.fill())).clone(),
+                Signal::Key => key.get_or_insert_with(|| Arc::new(picture.key())).clone(),
+            })
+            .collect();
+        // Full: that output is behind, and drops this frame itself.
+        match s.tx.try_send((pictures, alpha, FPS, at)) {
             Ok(()) | Err(TrySendError::Full(_)) => {}
-            Err(TrySendError::Disconnected(_)) => gone.push(*source_key),
+            Err(TrySendError::Disconnected(_)) => gone.push(*kind),
         }
     }
-    for key in gone {
-        if let Some((name, source)) = sources.remove(&key) {
+    for kind in gone {
+        if let Some(source) = sources.remove(&kind) {
             let why = source.died.lock().unwrap().clone().unwrap_or_else(|| "its thread ended".to_string());
-            log::warn!("{} output {name} stopped: {why}", key.0.label());
-            shared.lock().unwrap().problems.entry(key.0).or_insert_with(|| format!("{name} stopped ({why})"));
+            let name = source.signals.first().map(|(_, n)| n.clone()).unwrap_or_default();
+            log::warn!("{} output {name} stopped: {why}", kind.label());
+            shared.lock().unwrap().problems.entry(kind).or_insert_with(|| format!("{name} stopped ({why})"));
         }
     }
 }
@@ -370,46 +382,64 @@ fn run(rx: Receiver<Settings>, shared: Arc<Mutex<Shared>>, opener: Opener, clock
 /// would not open is kept for the settings to show.
 fn configure(settings: &Settings, sources: &mut Sources, shared: &Mutex<Shared>, opener: Opener) {
     let want = sources_of(settings);
-    sources.retain(|k, (name, _)| want.get(k) == Some(name));
+    sources.retain(|k, s| want.get(k) == Some(&s.signals));
     let mut problems = BTreeMap::new();
-    for (key, name) in want {
-        if sources.contains_key(&key) {
+    for (kind, signals) in want {
+        if sources.contains_key(&kind) {
             continue;
         }
-        match opener(key.0, &name) {
-            Ok(sink) => {
-                sources.insert(key, (name, start_source(key.1, sink)));
+        match open_source(kind, &signals, opener) {
+            Ok(source) => {
+                sources.insert(kind, source);
             }
             Err(e) => {
-                problems.insert(key.0, e.to_string());
+                problems.insert(kind, e);
             }
         }
     }
     shared.lock().unwrap().problems = problems;
 }
 
-fn sources_of(settings: &Settings) -> BTreeMap<(Kind, Signal), String> {
-    sources(settings).into_iter().map(|(k, s, n)| ((k, s), n)).collect()
+/// The outputs `settings` makes, by kind: each one's sources.
+fn sources_of(settings: &Settings) -> BTreeMap<Kind, Vec<(Signal, String)>> {
+    let mut out: BTreeMap<Kind, Vec<(Signal, String)>> = BTreeMap::new();
+    for (k, s, n) in sources(settings) {
+        out.entry(k).or_default().push((s, n));
+    }
+    out
 }
 
-fn start_source(signal: Signal, mut sink: Box<dyn Sink>) -> Source {
+/// Open an output's sources and start its thread; what went wrong if any
+/// would not open.
+fn open_source(kind: Kind, signals: &[(Signal, String)], opener: Opener) -> Result<Source, String> {
+    let sinks = signals.iter().map(|(_, name)| opener(kind, name).map_err(|e| e.to_string())).collect::<Result<Vec<_>, _>>()?;
+    Ok(start_source(signals.to_vec(), sinks))
+}
+
+fn start_source(signals: Vec<(Signal, String)>, mut sinks: Vec<Box<dyn Sink>>) -> Source {
     let (tx, rx) = mpsc::sync_channel::<Sent>(2);
     let died = Arc::new(Mutex::new(None));
     let why = died.clone();
+    let carries: Vec<Signal> = signals.iter().map(|(s, _)| *s).collect();
     let thread = std::thread::Builder::new()
         .name("graphics-output".into())
         .spawn(move || {
-            while let Ok((p, alpha, fps, at)) = rx.recv() {
+            while let Ok((pictures, alpha, fps, at)) = rx.recv() {
                 // The thread ends on a panic and the render thread finds
                 // the queue closed; this is what it will say.
-                if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sink.picture(&p, alpha, fps, at))) {
+                let sent = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    for ((sink, p), signal) in sinks.iter_mut().zip(&pictures).zip(&carries) {
+                        sink.picture(p, alpha && *signal == Signal::Program, fps, at);
+                    }
+                }));
+                if let Err(e) = sent {
                     *why.lock().unwrap() = Some(panic_text(&*e));
                     break;
                 }
             }
         })
         .expect("start an output thread");
-    Source { signal, tx, died, _thread: thread }
+    Source { signals, tx, died, _thread: thread }
 }
 
 #[cfg(test)]
@@ -558,6 +588,50 @@ mod tests {
         let before = asked.load(std::sync::atomic::Ordering::SeqCst);
         std::thread::sleep(Duration::from_millis(100));
         assert!(asked.load(std::sync::atomic::Ordering::SeqCst) > before + 2 && engine.latest().is_some());
+    }
+
+    /// The moments each half of a pair was given, by its name.
+    static PAIRED: Mutex<Vec<(String, f64)>> = Mutex::new(Vec::new());
+
+    /// A fill slower than a frame, so the queue fills; the key is quick.
+    struct Half(String, Instant);
+
+    impl Sink for Half {
+        fn picture(&mut self, _: &Picture, _: bool, _: f64, at: Instant) {
+            if self.0.ends_with("Fill") {
+                std::thread::sleep(Duration::from_millis(30));
+            }
+            PAIRED.lock().unwrap().push((self.0.clone(), at.duration_since(self.1).as_secs_f64()));
+        }
+    }
+
+    static PAIR_START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+
+    fn halves(_: Kind, name: &str) -> anyhow::Result<Box<dyn Sink>> {
+        Ok(Box::new(Half(name.to_string(), *PAIR_START.get().unwrap())))
+    }
+
+    #[test]
+    fn fill_and_key_go_out_as_a_pair_when_an_output_falls_behind() {
+        let clock = Clock::new();
+        PAIR_START.set(clock.instant(0.0)).unwrap();
+        // A new picture at every frame, each of its own moment.
+        let mut n = 0;
+        let engine = Engine::start(halves, clock, move || {
+            n += 1;
+            Some(Moment { scene: Scene::default(), width: 8, height: 8, at: n as f64 })
+        });
+        engine.configure(Settings { on: vec![Kind::Omt], split: true, name: "Pair".into() });
+        std::thread::sleep(Duration::from_millis(400));
+        drop(engine);
+        // Whatever was dropped was dropped from both: the key got the same
+        // frames as the fill, in the same order.
+        let got = PAIRED.lock().unwrap().clone();
+        let of = |suffix: &str| got.iter().filter(|(n, _)| n.ends_with(suffix)).map(|(_, at)| at.round() as u64).collect::<Vec<_>>();
+        let (fill, key) = (of("Fill"), of("Key"));
+        assert!(fill.len() >= 3, "{got:?}");
+        assert!(key.len() >= fill.len() && key[..fill.len()] == fill[..], "fill {fill:?}, key {key:?}");
+        assert!(key.len() <= fill.len() + 1, "the key ran ahead: fill {fill:?}, key {key:?}");
     }
 
     #[test]

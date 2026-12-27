@@ -188,7 +188,8 @@ Set in Settings (Cmd-,):
 
 Each output carries the graphics with their alpha, or as two sources,
 "Name Fill" (the color on black) and "Name Key" (the alpha as grey), for
-switchers that key from a pair. Outputs are listed under the project's
+switchers that key from a pair; the two always go out together, frame
+for frame. Outputs are listed under the project's
 name, or a name set in Settings. The canvas is 1280×720, 1920×1080 or
 3840×2160.
 
