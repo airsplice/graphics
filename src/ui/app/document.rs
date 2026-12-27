@@ -321,7 +321,7 @@ impl Document {
         };
         let (working_store, settings_store) = (Store::new(dir.join("working.json"), VERSION), Store::new(dir.join("settings.json"), VERSION));
         let working: Working = read(&working_store, "The project kept from last time", &mut notices);
-        let settings: Settings = read(&settings_store, "This computer's settings", &mut notices);
+        let settings: Settings = read(&settings_store, "This computer's settings file", &mut notices);
         (Document { keeper: Some(Keeper::start(working_store, settings_store)), file: working.file, dirty: working.dirty, dialog_open: false, edits: 0, generation: 0 }, working.project, settings, notices)
     }
 
@@ -428,7 +428,7 @@ mod tests {
         assert_eq!((project, settings, doc.file.clone(), doc.dirty), (Project::default(), Settings::default(), None, false));
         assert_eq!(notices.len(), 2, "{notices:?}");
         assert!(notices[0].starts_with("The project kept from last time was not opened (") && notices[0].ends_with("; it is set aside as working.rejected.json"), "{}", notices[0]);
-        assert!(notices[1].starts_with("This computer's settings was not opened (") && notices[1].ends_with("; it is set aside as settings.rejected.json"), "{}", notices[1]);
+        assert!(notices[1].starts_with("This computer's settings file was not opened (") && notices[1].ends_with("; it is set aside as settings.rejected.json"), "{}", notices[1]);
         // What is kept from here on does not touch what was set aside.
         doc.keep(Arc::new(Project::default()));
         doc.keep_settings(&Settings::default());
@@ -451,7 +451,7 @@ mod tests {
             notices,
             [
                 "The project kept from last time was not opened (it was written by a newer version of this app (version 2; this reads up to 1)); it is set aside as working.rejected.json",
-                "This computer's settings was not opened (it was written by a newer version of this app (version 7; this reads up to 1)); it is set aside as settings.rejected.json",
+                "This computer's settings file was not opened (it was written by a newer version of this app (version 7; this reads up to 1)); it is set aside as settings.rejected.json",
             ]
         );
         drop(doc);

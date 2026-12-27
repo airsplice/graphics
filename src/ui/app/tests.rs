@@ -1467,7 +1467,7 @@ fn kept_files_that_were_set_aside_are_said_in_the_status_bar(cx: &mut gpui::Test
     let (view, cx) = studio_keeping(cx, Some(dir.clone()), no_outputs);
     let (text, problem) = view.read_with(cx, |s, _| s.notice.clone()).expect("a notice");
     assert!(problem);
-    assert!(text.starts_with("The project kept from last time was not opened (") && text.contains("; it is set aside as working.rejected.json. This computer's settings was not opened (") && text.ends_with("; it is set aside as settings.rejected.json"), "{text}");
+    assert!(text.starts_with("The project kept from last time was not opened (") && text.contains("; it is set aside as working.rejected.json. This computer's settings file was not opened (") && text.ends_with("; it is set aside as settings.rejected.json"), "{text}");
     // The window starts from an empty project, and the file it could not
     // read is beside where it was.
     assert!(view.read_with(cx, |s, _| s.project == crate::graphic::Project::default() && s.doc.file.is_none()));
