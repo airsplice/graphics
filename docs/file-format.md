@@ -66,8 +66,10 @@ newer version is refused before anything else in it is read.
 A key this version does not know is kept as it was, and written back, on
 the section itself and on each template, layer, field definition, rundown
 item and feed (an older build opening a newer build's file does not strip
-what it cannot use). Inside a layer's `frame`, `style`, animations, paints
-and shape forms, an unknown key is not kept.
+what it cannot use). So is one inside what a layer holds: its `frame`,
+`style`, animations, paints and shape forms. One inside an object the
+layer no longer writes, because it was changed into another kind of
+layer or another kind of paint, goes with it.
 
 ### Templates
 

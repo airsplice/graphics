@@ -234,6 +234,60 @@ graphics:
     }
 
     #[test]
+    fn keys_this_version_does_not_know_inside_a_layer_survive_a_load_an_edit_and_a_save() {
+        let dir = std::env::temp_dir().join(format!("airsplice-graphics-unknown-inner-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("show.airsplice");
+        let yaml = "version: 1
+graphics:
+  version: 1
+  templates:
+  - id: t1
+    name: Strap
+    layers:
+    - name: Name
+      text:
+        text: '{Name}'
+        style: {size: 54, color: {gradient: {from: '#FF0000FF', to: '#0000FFFF', angle: 90, stops: 3}}, tracking: 2}
+      frame: {x: 0, y: 0, w: 100, h: 50, rotation: 15}
+      in: {kind: fade, duration: 0.5, easing: linear, overshoot: 1.2}
+      out: {kind: cut, sound: whoosh}
+    - name: Bar
+      shape: {fill: {gradient: {from: '#000000FF', to: '#FFFFFFFF', angle: 0, midpoint: 0.3}}, corners: [1, 2]}
+      frame: {x: 0, y: 0, w: 10, h: 10}
+";
+        std::fs::write(&path, yaml).unwrap();
+        let mut p = load(&path).unwrap();
+        // An edit to what holds them keeps them.
+        p.templates[0].layers[0].frame.x = 40.0;
+        p.templates[0].layers[0].animate_in.duration = 1.0;
+        save(&p, &path, Duration::from_secs(5)).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        for key in ["stops: 3", "tracking: 2", "rotation: 15", "overshoot: 1.2", "sound: whoosh", "midpoint: 0.3", "corners:"] {
+            assert!(text.contains(key), "{key} was dropped:\n{text}");
+        }
+        let again = load(&path).unwrap();
+        assert_eq!(again, p);
+        assert_eq!(again.templates[0].layers[0].frame.x, 40.0, "the edit is what is written");
+        assert_eq!(again.templates[0].layers[0].animate_in.duration, 1.0);
+        // An out that stops being a cut keeps its key in the object it is
+        // written as now.
+        let mut p = again;
+        p.templates[0].layers[0].animate_out = crate::graphic::Animation { kind: crate::graphic::Motion::Fade, duration: 0.25, ..Default::default() };
+        save(&p, &path, Duration::from_secs(5)).unwrap();
+        let back = load(&path).unwrap();
+        assert_eq!(back.templates[0].layers[0].animate_out.duration, 0.25);
+        assert!(std::fs::read_to_string(&path).unwrap().contains("sound: whoosh"));
+        // A project written by this version has nothing added.
+        let plain = crate::graphic::samples::streamer(1920, 1080);
+        let json = serde_json::to_value(&plain).unwrap();
+        assert_eq!(serde_json::from_value::<crate::graphic::Project>(json.clone()).unwrap(), plain);
+        assert_eq!(serde_json::to_value(serde_json::from_value::<crate::graphic::Project>(json.clone()).unwrap()).unwrap(), json);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn pictures_in_the_files_folder_are_saved_relative_and_others_as_they_were() {
         let dir = std::env::temp_dir().join(format!("airsplice-graphics-pictures-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
