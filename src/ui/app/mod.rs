@@ -34,6 +34,7 @@ mod rundown;
 mod settings;
 mod typing;
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -234,6 +235,11 @@ pub struct Studio {
     typed_for: Option<(Field, String, Option<usize>)>,
     /// The last of the remotes' sets put in the project.
     sets_through: u64,
+    /// The field values remotes have set, by item and field: live data,
+    /// kept apart from the states undo holds and laid over whichever of
+    /// them undo or redo puts back. A value the user has since changed is
+    /// theirs, and leaves.
+    fed: BTreeMap<(u32, String), String>,
     pub(super) engine: Engine,
     pub(super) feeds: Live,
     /// The feeds' contents shown, by their count of changes.
@@ -392,6 +398,7 @@ impl Studio {
             typed: None,
             typed_for: None,
             sets_through: 0,
+            fed: BTreeMap::new(),
             feeds_seen: feeds.version(),
             feeds,
             renderer: Renderer::new(),
@@ -486,6 +493,8 @@ impl Studio {
         // The one copy an edit makes: kept in history, and then handed to
         // the stage and kept as the working project.
         let now = Arc::new(self.project.clone());
+        // A fed value the user has changed is no longer the remote's.
+        self.fed.retain(|(item, field), value| now.rundown.iter().find(|i| i.id == *item).is_none_or(|i| i.fields.get(field) == Some(value)));
         self.history.changed(&now);
         self.fresh = Some(now);
         self.touched(cx);
@@ -585,7 +594,8 @@ impl Studio {
         }
         // Put in the project, and kept and saved with it, but not as an
         // undo step: a score feed would push the designer's own steps out.
-        // History is told too, so an undo does not take the value back.
+        // They are remembered apart (`fed`), so an undo or redo, which
+        // puts a whole older state back, does not take them back.
         let mut set = false;
         for s in news.sets.iter().filter(|s| s.seq > self.sets_through) {
             let has = |p: &Project, i: &crate::graphic::Item| i.id == s.item && p.template(&i.template).is_some_and(|t| t.fields.iter().any(|f| f.name == s.field));
@@ -594,12 +604,17 @@ impl Studio {
                 && self.project.rundown[ix].fields.get(&s.field) != Some(&s.value)
             {
                 self.project.rundown[ix].fields.insert(s.field.clone(), s.value.clone());
-                self.history.amend_field(s.item, &s.field, &s.value);
+                self.fed.insert((s.item, s.field.clone()), s.value.clone());
                 set = true;
             }
         }
         self.sets_through = news.sets.iter().map(|s| s.seq).fold(self.sets_through, u64::max);
         if set {
+            // The copy the stage is handed is the one the next change is
+            // measured from.
+            let now = Arc::new(self.project.clone());
+            self.history.moved_to(&now);
+            self.fresh = Some(now);
             self.touched(cx);
         } else {
             self.publish();
@@ -897,7 +912,22 @@ impl Studio {
     fn restore(&mut self, project: Arc<Project>, cx: &mut Context<Self>) {
         let feeds_changed = project.feeds != self.project.feeds;
         self.project = (*project).clone();
+        // What remotes have set since that state was kept stays as they
+        // set it.
+        let mut fed = false;
+        for ((item, field), value) in &self.fed {
+            let known = |p: &Project, i: &crate::graphic::Item| p.template(&i.template).is_some_and(|t| t.fields.iter().any(|f| f.name == *field));
+            let project = &self.project;
+            if let Some(ix) = project.rundown.iter().position(|i| i.id == *item && known(project, i))
+                && self.project.rundown[ix].fields.get(field) != Some(value)
+            {
+                self.project.rundown[ix].fields.insert(field.clone(), value.clone());
+                fed = true;
+            }
+        }
         // The state history holds is the one handed to the stage.
+        let project = if fed { Arc::new(self.project.clone()) } else { project };
+        self.history.moved_to(&project);
         self.fresh = Some(project);
         if self.template.as_deref().is_none_or(|id| self.project.template(id).is_none()) {
             self.template = self.project.templates.first().map(|t| t.id.clone());

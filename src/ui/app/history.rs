@@ -63,25 +63,11 @@ impl History {
         Some(after)
     }
 
-    /// A field set from outside (a remote's `/set`) is not a change to
-    /// undo, but an undo must not lose it either: it is put in the state
-    /// kept, and in every state that can be undone or redone, wherever the
-    /// item still has the field. A state that already has the value is
-    /// left alone (and not copied, if it is shared).
-    pub fn amend_field(&mut self, item: u32, field: &str, value: &str) {
-        let wants = |p: &Project| {
-            p.rundown
-                .iter()
-                .find(|i| i.id == item)
-                .is_some_and(|i| i.fields.get(field).map(String::as_str) != Some(value) && p.template(&i.template).is_some_and(|t| t.fields.iter().any(|f| f.name == field)))
-        };
-        for p in self.undo.iter_mut().chain(self.redo.iter_mut()).chain(std::iter::once(&mut self.last)) {
-            if wants(p)
-                && let Some(i) = Arc::make_mut(p).rundown.iter_mut().find(|i| i.id == item)
-            {
-                i.fields.insert(field.to_string(), value.to_string());
-            }
-        }
+    /// The project is now `now`, by something that is not a change to
+    /// undo (a remote set a field): the next change is measured from it,
+    /// and no state that can be undone or redone is touched.
+    pub fn moved_to(&mut self, now: &Arc<Project>) {
+        self.last = now.clone();
     }
 
     pub fn can_undo(&self) -> bool {
@@ -141,5 +127,17 @@ mod tests {
         assert!(Arc::ptr_eq(h.current(), &b), "the state handed over is the one kept");
         let back = h.undo(&b).unwrap();
         assert!(Arc::ptr_eq(&back, &a) && Arc::ptr_eq(&h.redo(&a).unwrap(), &b));
+    }
+
+    #[test]
+    fn a_move_that_is_not_a_change_makes_no_step_and_copies_nothing() {
+        let (a, b, c) = (sized(1), sized(2), sized(3));
+        let mut h = History::new(&a);
+        h.changed(&b);
+        h.moved_to(&c);
+        h.changed(&c);
+        assert!(Arc::ptr_eq(h.current(), &c));
+        assert!(Arc::ptr_eq(&h.undo(&c).unwrap(), &a), "one step, and the state in it is the one handed over");
+        assert!(!h.can_undo());
     }
 }

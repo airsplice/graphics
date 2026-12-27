@@ -43,6 +43,7 @@ impl Studio {
         self.act(now, |p| p.clear());
         let first = Arc::new(project.clone());
         self.history = super::history::History::new(&first);
+        self.fed.clear();
         self.fresh = Some(first);
         self.project = project;
         self.doc.file = file;

@@ -398,6 +398,33 @@ fn a_remote_set_of_a_field_the_template_lacks_is_ignored_and_a_set_is_not_an_und
 }
 
 #[gpui::test]
+fn a_value_typed_over_a_remotes_is_the_users_and_undo_and_redo_treat_it_so(cx: &mut gpui::TestAppContext) {
+    use crate::remote::{Command, Event};
+    let (view, cx) = studio(cx, no_outputs);
+    view.update(cx, |s, cx| {
+        s.new_template(crate::graphic::presets::Preset::LowerThird, cx);
+        let id = s.template.clone().unwrap();
+        s.add_item(&id, cx);
+        s.item = Some(0);
+    });
+    let name = |cx: &mut VisualTestContext| view.read_with(cx, |s, _| s.project.rundown[0].fields["Name"].clone());
+    let set = |value: &str| Event::Command(Command::Set { entry: 1, field: "Name".into(), value: value.into() });
+    view.update(cx, |s, cx| s.remote_event(set("fed"), cx));
+    let at = view.read_with(cx, |s, _| s.project.template(&s.project.rundown[0].template).unwrap().fields.iter().position(|f| f.name == "Name").unwrap());
+    view.update(cx, |s, cx| s.apply_field(Field::ItemField(at), "typed", cx).unwrap());
+    assert_eq!(name(cx), "typed");
+    view.update_in(cx, |s, window, cx| s.undo(&Undo, window, cx));
+    assert_eq!(name(cx), "fed", "undo takes the typing back to what the remote had set");
+    view.update_in(cx, |s, window, cx| s.redo(&Redo, window, cx));
+    assert_eq!(name(cx), "typed", "and redo brings the typing back: the remote's value does not cover it");
+    // A set after the typing is the remote's again, and outlasts an undo.
+    view.update(cx, |s, cx| s.remote_event(set("fed again"), cx));
+    view.update_in(cx, |s, window, cx| s.undo(&Undo, window, cx));
+    assert_eq!(name(cx), "fed again");
+    assert!(view.read_with(cx, |s, _| s.sent.as_ref().is_some_and(|p| Arc::ptr_eq(p, s.history.current()) && **p == s.project)), "the copy handed to the stage is the one history holds");
+}
+
+#[gpui::test]
 fn fields_read_data_feeds_and_projects_save(cx: &mut gpui::TestAppContext) {
     let dir = std::env::temp_dir().join(format!("airsplice-graphics-ui-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
