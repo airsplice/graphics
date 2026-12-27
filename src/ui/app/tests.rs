@@ -436,7 +436,7 @@ fn a_remote_set_of_a_field_the_template_lacks_is_ignored_and_a_set_is_not_an_und
     for i in 0..300 {
         view.update(cx, |s, cx| s.remote_event(set("Name", &format!("v{i}")), cx));
     }
-    assert!(view.read_with(cx, |s, _| s.doc.dirty && s.sent.as_deref() == Some(&s.project)), "kept and saved with the project");
+    assert!(view.read_with(cx, |s, _| s.doc.dirty && *s.stage.project() == *s.project), "kept and saved with the project");
     view.update_in(cx, |s, window, cx| s.undo(&Undo, window, cx));
     let (name, set_to) = view.read_with(cx, |s, _| (s.project.rundown[0].name.clone(), s.project.rundown[0].fields["Name"].clone()));
     assert_eq!((name.as_str(), set_to.as_str()), ("Lower third", "v299"), "undo took back the rename, not the set");
@@ -468,7 +468,7 @@ fn a_value_typed_over_a_remotes_is_the_users_and_undo_and_redo_treat_it_so(cx: &
     view.update(cx, |s, cx| s.remote_event(set("fed again"), cx));
     view.update_in(cx, |s, window, cx| s.undo(&Undo, window, cx));
     assert_eq!(name(cx), "fed again");
-    assert!(view.read_with(cx, |s, _| s.sent.as_ref().is_some_and(|p| Arc::ptr_eq(p, s.history.current()) && **p == s.project)), "the copy handed to the stage is the one history holds");
+    assert!(view.read_with(cx, |s, _| Arc::ptr_eq(&s.stage.project(), s.history.current()) && *s.stage.project() == *s.project), "the copy handed to the stage is the one history holds");
 }
 
 #[gpui::test]
@@ -863,9 +863,37 @@ fn an_edit_makes_one_copy_that_history_the_stage_and_the_kept_project_share(cx: 
         s.add_item(&id, cx);
         s.rename_item(0, "Renamed", cx);
     });
-    assert!(view.read_with(cx, |s, _| s.sent.as_ref().is_some_and(|p| Arc::ptr_eq(p, s.history.current()))), "the copy handed to the stage is the one history holds");
+    assert!(view.read_with(cx, |s, _| Arc::ptr_eq(&s.stage.project(), s.history.current())), "the copy handed to the stage is the one history holds");
     view.update_in(cx, |s, window, cx| s.undo(&Undo, window, cx));
-    assert!(view.read_with(cx, |s, _| s.project.rundown[0].name != "Renamed" && s.sent.as_ref().is_some_and(|p| Arc::ptr_eq(p, s.history.current()) && **p == s.project)));
+    assert!(view.read_with(cx, |s, _| s.project.rundown[0].name != "Renamed" && Arc::ptr_eq(&s.stage.project(), s.history.current()) && *s.stage.project() == *s.project));
+}
+
+#[gpui::test]
+fn the_stage_is_handed_the_project_when_it_is_changed_however_and_not_at_an_idle_tick(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = studio(cx, no_outputs);
+    view.update(cx, |s, cx| s.new_template(crate::graphic::presets::Preset::Blank, cx));
+    set_time(&view, cx, 1.0);
+    let handed = view.read_with(cx, |s, _| s.stage.project());
+    // Ticks with nothing changed hand nothing over.
+    set_time(&view, cx, 2.0);
+    set_time(&view, cx, 3.0);
+    assert!(view.read_with(cx, |s, _| Arc::ptr_eq(&s.stage.project(), &handed)));
+    // Changed without an edit (a layer while it is dragged): handed over
+    // at the next tick all the same.
+    view.update(cx, |s, _| s.project.width = 1280);
+    set_time(&view, cx, 4.0);
+    assert_eq!(view.read_with(cx, |s, _| s.stage.project().width), 1280);
+}
+
+#[test]
+fn a_counted_value_counts_every_reach_to_change_it() {
+    let mut c = Counted::new(vec![1]);
+    let _ = c.len();
+    assert_eq!(c.changes(), 0, "reading is not counted");
+    c.push(2);
+    c[0] = 3;
+    *c = vec![4];
+    assert_eq!((c.changes(), c.as_slice()), (3, &[4][..]));
 }
 
 #[gpui::test]
@@ -1198,7 +1226,7 @@ fn text_shapes_and_outlines_take_a_color_or_a_gradient_with_the_same_control(cx:
 fn take_plays_what_preview_shows_and_cues_the_next_item(cx: &mut gpui::TestAppContext) {
     let (view, cx) = studio(cx, no_outputs);
     view.update(cx, |s, cx| {
-        s.project = crate::graphic::samples::streamer(1920, 1080);
+        *s.project = crate::graphic::samples::streamer(1920, 1080);
         s.select_template(&s.project.templates[0].id.clone(), cx);
     });
     cx.simulate_keystrokes(&secondary("2"));
@@ -1551,7 +1579,7 @@ fn kept_files_that_were_set_aside_are_said_in_the_status_bar(cx: &mut gpui::Test
     assert!(text.starts_with("The project kept from last time was not opened (") && text.contains("; it is set aside as working.rejected.json. This computer's settings file was not opened (") && text.ends_with("; it is set aside as settings.rejected.json"), "{text}");
     // The window starts from an empty project, and the file it could not
     // read is beside where it was.
-    assert!(view.read_with(cx, |s, _| s.project == crate::graphic::Project::default() && s.doc.file.is_none()));
+    assert!(view.read_with(cx, |s, _| *s.project == crate::graphic::Project::default() && s.doc.file.is_none()));
     assert!(dir.join("working.rejected.json").exists() && dir.join("settings.rejected.json").exists());
     let _ = std::fs::remove_dir_all(dir);
 }

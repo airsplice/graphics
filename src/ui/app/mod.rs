@@ -206,8 +206,44 @@ pub enum View {
     Data,
 }
 
+/// A value that counts the times it is reached to be changed, so whether
+/// it may have changed is known without comparing it: every `&mut` to it,
+/// however it is taken, counts.
+#[derive(Default)]
+pub struct Counted<T> {
+    value: T,
+    changes: u64,
+}
+
+impl<T> Counted<T> {
+    pub fn new(value: T) -> Self {
+        Counted { value, changes: 0 }
+    }
+
+    /// How many times it has been reached to be changed.
+    pub fn changes(&self) -> u64 {
+        self.changes
+    }
+}
+
+impl<T> std::ops::Deref for Counted<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.value
+    }
+}
+
+impl<T> std::ops::DerefMut for Counted<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        self.changes = self.changes.wrapping_add(1);
+        &mut self.value
+    }
+}
+
 pub struct Studio {
-    pub(super) project: Project,
+    /// Counted, so handing it to the stage at each tick knows whether it
+    /// changed without comparing the whole of it.
+    pub(super) project: Counted<Project>,
     pub(super) doc: Document,
     /// Changes to the project, to undo and redo.
     pub(super) history: history::History,
@@ -222,8 +258,8 @@ pub struct Studio {
     on_air_changed: bool,
     /// The project has changed and is to be kept as the working project.
     project_stale: bool,
-    /// The project as the stage was last handed it.
-    sent: Option<Arc<Project>>,
+    /// The project's count of changes when the stage was last handed it.
+    sent: Option<u64>,
     /// The copy a change has just made for history, for `publish` to hand
     /// over rather than make another.
     fresh: Option<Arc<Project>>,
@@ -389,7 +425,7 @@ impl Studio {
         });
         let mut studio = Studio {
             history: history::History::new(&Arc::new(project.clone())),
-            project,
+            project: Counted::new(project),
             doc,
             settings,
             playout: Playout::default(),
@@ -481,7 +517,7 @@ impl Studio {
         // The stage is handed the project as it was kept. (Not kept again:
         // it has not changed.)
         let project = studio.history.current().clone();
-        studio.sent = Some(project.clone());
+        studio.sent = Some(studio.project.changes());
         let on_air = studio.stage.publish(Desk { project: Some(project), auto_advance: studio.settings.auto_advance, ..Desk::default() });
         studio.on_air(on_air);
         studio
@@ -529,15 +565,16 @@ impl Studio {
     /// of what is on air is brought up to date.
     pub(super) fn publish(&mut self) {
         // The stage's project is never other than the window's: handed
-        // over whenever it differs, whatever changed it.
+        // over whenever it may have changed, whatever changed it. (Counted,
+        // not compared: this runs at every tick.)
         let keep = std::mem::take(&mut self.project_stale);
         let fresh = self.fresh.take();
-        let project = (keep || self.sent.as_deref() != Some(&self.project)).then(|| fresh.unwrap_or_else(|| Arc::new(self.project.clone())));
+        let project = (keep || self.sent != Some(self.project.changes())).then(|| fresh.unwrap_or_else(|| Arc::new((*self.project).clone())));
         if let Some(p) = &project {
             if keep {
                 self.doc.keep(p.clone());
             }
-            self.sent = Some(p.clone());
+            self.sent = Some(self.project.changes());
         }
         // The cued item as a take would find it once what is typed is
         // kept; made again only when what is typed, or the project, has
@@ -563,7 +600,7 @@ impl Studio {
     /// changed since its last state.
     fn project_arc(&self) -> Arc<Project> {
         let last = self.history.current();
-        if **last == self.project { last.clone() } else { Arc::new(self.project.clone()) }
+        if **last == *self.project { last.clone() } else { Arc::new(self.project.clone()) }
     }
 
     /// What is on air, from the stage: the window's copy.
@@ -927,7 +964,7 @@ impl Studio {
     /// what is selected where it still exists.
     fn restore(&mut self, project: Arc<Project>, cx: &mut Context<Self>) {
         let feeds_changed = project.feeds != self.project.feeds;
-        self.project = (*project).clone();
+        *self.project = (*project).clone();
         // What remotes have set since that state was kept stays as they
         // set it.
         let mut fed = false;

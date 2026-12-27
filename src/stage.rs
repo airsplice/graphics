@@ -188,6 +188,11 @@ impl Stage {
         (s.playout.clone(), s.revision)
     }
 
+    /// The project as the window last handed it over.
+    pub fn project(&self) -> Arc<Project> {
+        self.lock().project.clone()
+    }
+
     /// What is on air, and the count of its changes.
     pub fn on_air(&self) -> (Playout, u64) {
         let s = self.lock();

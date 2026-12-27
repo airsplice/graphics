@@ -45,7 +45,7 @@ impl Studio {
         self.history = super::history::History::new(&first);
         self.fed.clear();
         self.fresh = Some(first);
-        self.project = project;
+        *self.project = project;
         self.doc.file = file;
         self.doc.dirty = false;
         self.doc.edits += 1;
@@ -361,7 +361,7 @@ impl Studio {
         let from = self.doc.file.as_deref().and_then(Path::parent).map(Path::to_path_buf);
         let from = from.as_deref();
         if let std::borrow::Cow::Owned(p) = self.project.moved(from, to) {
-            self.project = p;
+            *self.project = p;
         }
         self.history.map(|p| match p.moved(from, to) {
             std::borrow::Cow::Owned(p) => Some(Arc::new(p)),

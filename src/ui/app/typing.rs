@@ -357,10 +357,10 @@ impl Studio {
         }
         let mut p = self.project.clone();
         let applied = self.set_field(&mut p, field, text)?;
-        if p == self.project {
+        if p == *self.project {
             return Ok(());
         }
-        self.project = p;
+        *self.project = p;
         if applied == Applied::Feeds {
             self.reload_feeds();
         }
