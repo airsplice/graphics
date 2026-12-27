@@ -120,6 +120,7 @@ impl Studio {
             Field::FeedSheet(i) => self.project.feeds.get(i).map(|f| f.sheet.clone()).unwrap_or_default(),
             Field::OutputName => self.settings.name.clone(),
             Field::OscPort => self.settings.osc_port.to_string(),
+            Field::OscAddress => self.settings.osc_address.clone(),
             Field::MscDevice => self.settings.msc_device.to_string(),
         }
     }
@@ -325,18 +326,24 @@ impl Studio {
                 if matches!(field, Field::FeedName(_)) { feed.name = line.to_string() } else { feed.sheet = line.to_string() }
                 return Ok(Applied::Feeds);
             }
-            Field::OutputName | Field::OscPort | Field::MscDevice => return Err("not part of the project".into()),
+            Field::OutputName | Field::OscPort | Field::OscAddress | Field::MscDevice => return Err("not part of the project".into()),
         }
         Ok(Applied::Project)
     }
 
     /// Set `field` to `text`: kept, and one step to undo.
     pub(in crate::ui) fn apply_field(&mut self, field: Field, text: &str, cx: &mut Context<Self>) -> Result<(), String> {
-        if matches!(field, Field::OutputName | Field::OscPort | Field::MscDevice) {
+        if matches!(field, Field::OutputName | Field::OscPort | Field::OscAddress | Field::MscDevice) {
             let line = text.trim();
             match field {
                 Field::OutputName => self.settings.name = line.to_string(),
                 Field::OscPort => self.settings.osc_port = number(line, "port", 1.0, 65535.0)? as u16,
+                Field::OscAddress => {
+                    if !line.is_empty() && line.parse::<std::net::IpAddr>().is_err() {
+                        return Err("an address of this computer, such as 127.0.0.1, or empty for every one".into());
+                    }
+                    self.settings.osc_address = line.to_string();
+                }
                 _ => {
                     let d = number(line, "device ID", 0.0, 127.0)? as u8;
                     if (112..127).contains(&d) {

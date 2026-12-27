@@ -211,6 +211,10 @@ the rundown, from 1.
 | Set a field | `/airsplice/graphics/set/<n>/<field>` with the value | | |
 | Update entry n on air | `/airsplice/graphics/update/<n>`, or `/update` for the cued entry | | |
 
+OSC is heard on every address of this computer unless Settings names one
+(`127.0.0.1` for this computer alone, or the address it has on the show
+network).
+
 Control surfaces send 1 when a button is pressed and 0 when it is
 released; the 0 is ignored. MIDI Show Control answers its device ID (0 to
 111, 1 unless set) and the all-call (127), in any command format or only

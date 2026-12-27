@@ -68,6 +68,7 @@ impl Studio {
         }));
         let (osc, midi, any) = (self.settings.osc, self.settings.midi, self.settings.msc_any_format);
         let osc_port = self.field(Field::OscPort, "8100", window, cx);
+        let osc_address = self.field(Field::OscAddress, "Every address", window, cx);
         let device = self.field(Field::MscDevice, "1", window, cx);
         let close = |this: &mut Self, cx: &mut Context<Self>| {
             this.settings_open = false;
@@ -125,6 +126,8 @@ impl Studio {
                                 .child(div().id("osc-switch").debug_selector(|| "osc-on".into()).child(Switch::new("osc-on").checked(osc).small().on_click(cx.listener(|this, _: &bool, _, cx| this.toggle_osc(cx)))))
                                 .child(div().text_xs().text_color(Theme::text_muted()).child("Port"))
                                 .child(div().w(px(110.)).child(osc_port))
+                                .child(div().text_xs().text_color(Theme::text_muted()).child("On"))
+                                .child(div().w(px(150.)).child(osc_address))
                                 .into_any_element(),
                         ))
                         .child(wide(

@@ -30,7 +30,7 @@ pub mod msc;
 pub mod osc;
 
 use std::io;
-use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -114,6 +114,9 @@ pub const OSC_PORT: u16 = 8100;
 pub struct Config {
     /// The UDP port to hear OSC on.
     pub osc: Option<u16>,
+    /// The address of this computer OSC is heard on (one network, or
+    /// `127.0.0.1` for this computer alone); none for every one.
+    pub osc_address: Option<IpAddr>,
     /// Which MIDI Show Control messages to answer, from every MIDI input.
     pub msc: Option<msc::Filter>,
     /// Answer plain MIDI notes and controllers, from every MIDI input.
@@ -148,7 +151,7 @@ impl Remote {
         if let Some(port) = config.osc {
             // One app per port: OSC is sent to one address, so sharing
             // would leave each listener with only some of the messages.
-            match bind(port, false) {
+            match bind(config.osc_address, port, false) {
                 Ok(socket) => remote.spawn("remote-osc", socket, Source::Osc, events, |packet| {
                     Some(osc::commands(packet).into_iter().map(Event::Command).collect())
                 }),
@@ -390,8 +393,10 @@ impl Midi {
     }
 }
 
-fn bind(port: u16, shared: bool) -> io::Result<UdpSocket> {
-    let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(socket2::Protocol::UDP))?;
+/// A UDP socket on `port` at `address` (none: every IPv4 address).
+fn bind(address: Option<IpAddr>, port: u16, shared: bool) -> io::Result<UdpSocket> {
+    let at = SocketAddr::new(address.unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED)), port);
+    let socket = Socket::new(Domain::for_address(at), Type::DGRAM, Some(socket2::Protocol::UDP))?;
     if shared {
         socket.set_reuse_address(true)?;
         // macOS and the BSDs need this too for two sockets on one port.
@@ -400,7 +405,7 @@ fn bind(port: u16, shared: bool) -> io::Result<UdpSocket> {
         #[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
         socket.set_reuse_port(true)?;
     }
-    socket.bind(&SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)).into())?;
+    socket.bind(&at.into())?;
     let socket: UdpSocket = socket.into();
     socket.set_read_timeout(Some(POLL))?;
     Ok(socket)
@@ -410,6 +415,7 @@ fn bind_problem(port: u16, e: &io::Error) -> String {
     match e.kind() {
         io::ErrorKind::AddrInUse => format!("Port {port} is in use"),
         io::ErrorKind::PermissionDenied => format!("Port {port} is not allowed"),
+        io::ErrorKind::AddrNotAvailable => format!("Port {port}: that address is not this computer's"),
         _ => format!("Port {port}: {e}"),
     }
 }
@@ -481,6 +487,28 @@ mod tests {
         assert_eq!(next(&rx), Event::Command(set), "no second Receiving while sending");
         drop(remote);
         assert!(rx.try_recv().is_err(), "nothing after stopping");
+    }
+
+    #[test]
+    fn osc_is_heard_on_the_address_asked_for() {
+        // This computer alone: what is sent to it arrives.
+        let (remote, rx, port) = LISTEN_PORTS
+            .into_iter()
+            .find_map(|port| {
+                let (tx, rx) = async_channel::unbounded();
+                let remote = Remote::start(&Config { osc: Some(port), osc_address: Some(Ipv4Addr::LOCALHOST.into()), ..Default::default() }, tx);
+                remote.problems().is_empty().then_some((remote, rx, port))
+            })
+            .expect("a free port");
+        send(port, &osc("/airsplice/graphics/take/1", vec![]));
+        assert_eq!(next(&rx), Event::Receiving(Source::Osc, true));
+        assert_eq!(next(&rx), Event::Command(Command::Take(1)));
+        drop(remote);
+        // An address that is not this computer's is said, not heard on
+        // every address instead.
+        let (tx, _rx) = async_channel::unbounded();
+        let remote = Remote::start(&Config { osc: Some(port), osc_address: Some("192.0.2.1".parse().unwrap()), ..Default::default() }, tx);
+        assert_eq!(remote.problems(), [(Source::Osc, format!("Port {port}: that address is not this computer's"))]);
     }
 
     #[test]

@@ -84,6 +84,7 @@ pub enum Field {
     FeedSheet(usize),
     OutputName,
     OscPort,
+    OscAddress,
     MscDevice,
 }
 
@@ -125,7 +126,7 @@ impl Field {
     /// Changes what the designer or Preview draws, so it shows there as
     /// it is typed.
     pub fn previews(self) -> bool {
-        !matches!(self, Field::FeedName(_) | Field::FeedSheet(_) | Field::OutputName | Field::OscPort | Field::MscDevice | Field::TemplateName | Field::LayerName)
+        !matches!(self, Field::FeedName(_) | Field::FeedSheet(_) | Field::OutputName | Field::OscPort | Field::OscAddress | Field::MscDevice | Field::TemplateName | Field::LayerName)
     }
 }
 

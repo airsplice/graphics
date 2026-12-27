@@ -200,6 +200,9 @@ impl Studio {
         let s = &self.settings;
         let config = crate::remote::Config {
             osc: s.osc.then_some(s.osc_port),
+            // One that does not read (from a hand-edited file) is every
+            // address, as before there was a choice.
+            osc_address: s.osc_address.trim().parse().ok(),
             msc: s.midi.then_some(crate::remote::msc::Filter { device: s.msc_device, any_format: s.msc_any_format }),
             midi: s.midi,
         };
@@ -248,7 +251,8 @@ impl Studio {
         }
         let mut parts = Vec::new();
         if let Some(port) = config.osc {
-            parts.push(if self.receiving.contains("Osc") { format!("OSC {port}, receiving") } else { format!("OSC {port}") });
+            let at = config.osc_address.map_or(port.to_string(), |a| std::net::SocketAddr::new(a, port).to_string());
+            parts.push(if self.receiving.contains("Osc") { format!("OSC {at}, receiving") } else { format!("OSC {at}") });
         }
         if config.midi {
             parts.push(if self.receiving.contains("Midi") || self.receiving.contains("Msc") { "MIDI, receiving".to_string() } else { "MIDI".to_string() });

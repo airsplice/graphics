@@ -372,6 +372,26 @@ fn an_output_that_will_not_open_says_when_it_is_tried_again(cx: &mut gpui::TestA
 }
 
 #[gpui::test]
+fn the_osc_address_is_a_setting_and_every_address_unless_set(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = studio(cx, no_outputs);
+    let config = |view: &gpui::Entity<Studio>, cx: &mut VisualTestContext| view.read_with(cx, |s, _| s.remote.as_ref().map(|(c, _)| c.clone()));
+    // Port 0: any free one, so the test never finds it taken.
+    view.update(cx, |s, cx| {
+        s.settings.osc_port = 0;
+        s.toggle_osc(cx);
+    });
+    assert_eq!(config(&view, cx).and_then(|c| c.osc_address), None, "every address, as before");
+    view.update(cx, |s, cx| {
+        assert!(s.apply_field(Field::OscAddress, "not an address", cx).is_err());
+        s.apply_field(Field::OscAddress, " 127.0.0.1 ", cx).unwrap();
+    });
+    assert_eq!(config(&view, cx).and_then(|c| c.osc_address), Some(std::net::Ipv4Addr::LOCALHOST.into()));
+    assert_eq!(view.read_with(cx, |s, _| s.settings.osc_address.clone()), "127.0.0.1");
+    view.update(cx, |s, cx| s.apply_field(Field::OscAddress, "", cx).unwrap());
+    assert_eq!(config(&view, cx).and_then(|c| c.osc_address), None);
+}
+
+#[gpui::test]
 fn remotes_take_cue_and_fill_in_entries(cx: &mut gpui::TestAppContext) {
     use crate::remote::{Command, Event};
     let (view, cx) = studio(cx, no_outputs);
