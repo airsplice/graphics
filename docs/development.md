@@ -2,9 +2,11 @@
 
 ## Building
 
-The `.airsplice` file crate, the OMT, Syphon and Spout crates and a
-patched `xattr` are in [airsplice-common](https://github.com/airsplice/common), which Cargo fetches by
-the tag in `Cargo.toml`. Nothing needs checking out beside this
+The `.airsplice` file crate, the OMT, Syphon and Spout crates, the
+packaging code `xtask` calls, and the patched GPUI, `blade-graphics` and
+`xattr` every Airsplice tool is built on are in
+[airsplice-common](https://github.com/airsplice/common), which Cargo fetches by
+the tag or branch in `Cargo.toml`. Nothing needs checking out beside this
 repository. That repository's README says how to change a crate there
 and this tool together.
 
