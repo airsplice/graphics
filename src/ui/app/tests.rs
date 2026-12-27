@@ -458,6 +458,8 @@ fn fields_read_data_feeds_and_projects_save(cx: &mut gpui::TestAppContext) {
         s.edit_project(cx, |p| p.rundown[0].fields.insert("Home score".into(), "{Scores:B2}".into()));
     });
     assert_eq!(view.read_with(cx, |s, _| s.project.feeds[0].name.clone()), "Scores", "named after its file");
+    // Read on the feeds' thread, not the window's.
+    settle(&view, cx, 0.0);
     let texts = view.read_with(cx, |s, _| {
         let scene = Playout::still(&s.project, &s.project.rundown[0].template, s.project.rundown.first(), &s.feeds, 0.0);
         scene.layers.into_iter().filter_map(|d| match d.content {

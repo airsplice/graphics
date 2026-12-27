@@ -90,11 +90,11 @@ impl Show {
     }
 
     /// Read the feeds again, as the project lists them now, with relative
-    /// paths from `folder`; the stage reads the new ones from then.
-    pub fn reload_feeds(&mut self, folder: Option<&Path>) -> Reader {
-        self.feeds = Live::new(&self.project.feeds, folder);
-        self.stage.set_feeds(self.feeds.reader());
-        self.feeds.reader()
+    /// paths from `folder`, on the feeds' own thread: this does not wait.
+    /// The stage and the window read the same contents, which stay as they
+    /// were until the new ones have been read.
+    pub fn reload_feeds(&mut self, folder: Option<&Path>) {
+        self.feeds.read_again(&self.project.feeds, folder);
     }
 
     /// Hand the stage the project as it was kept (not kept again: it has
@@ -429,12 +429,16 @@ mod tests {
         p.feeds.push(feed("data/scores.csv"));
         let mut show = Show::new(p, Some(&dir), no_outputs, Clock::standing(0.0));
         assert_eq!(show.feeds().value("Scores", "B2").as_deref(), Some("3"), "read from the folder given");
-        let reader = show.reload_feeds(Some(&dir));
-        assert_eq!(reader.value("Scores", "A2").as_deref(), Some("Home"));
+        let reader = show.feeds();
         show.project_mut().feeds[0] = feed("data/other.csv");
-        let reader = show.reload_feeds(Some(&dir));
+        show.reload_feeds(Some(&dir));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !reader.current() {
+            assert_eq!(reader.value("Scores", "A2").as_deref(), Some("Home"), "what was read stands until the new contents are in");
+            assert!(Instant::now() < deadline, "never read again");
+            std::thread::sleep(Duration::from_millis(2));
+        }
         assert_eq!(reader.value("Scores", "A2").as_deref(), Some("Away"), "read again as the project lists them now");
-        assert_eq!(show.feeds().version(), reader.version(), "the window and the stage read the same");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

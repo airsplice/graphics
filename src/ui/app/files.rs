@@ -404,8 +404,8 @@ impl Studio {
     /// Read the feeds again, as the project lists them.
     pub(in crate::ui) fn reload_feeds(&mut self, cx: &mut Context<Self>) {
         let folder = self.doc.file.as_deref().and_then(Path::parent).map(Path::to_path_buf);
-        self.feeds = self.with_show(cx, |s| s.reload_feeds(folder.as_deref()));
-        self.feeds_seen = self.feeds.version();
+        self.with_show(cx, |s| s.reload_feeds(folder.as_deref()));
+        // The new contents come in later, and the tick draws them then.
         self.design_stale = true;
         self.preview_stale = true;
     }

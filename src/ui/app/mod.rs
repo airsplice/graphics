@@ -759,7 +759,9 @@ impl Studio {
     #[cfg(test)]
     pub(super) fn pictures_shown(&self) -> bool {
         let samples = self.samples.as_ref().is_none_or(|s| s.shown());
-        !self.engine.drawing() && self.design_asked.is_none_or(|a| self.design_seen >= a) && self.preview_asked.is_none_or(|a| self.preview_seen >= a) && samples
+        // Feeds read again are in, and taken in by a tick.
+        let feeds = self.feeds.current() && self.feeds_seen == self.feeds.version();
+        feeds && !self.engine.drawing() && self.design_asked.is_none_or(|a| self.design_seen >= a) && self.preview_asked.is_none_or(|a| self.preview_seen >= a) && samples
     }
 
     /// Show the designer's picture and preview the render thread has drawn

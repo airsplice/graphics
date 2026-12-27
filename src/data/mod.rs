@@ -431,6 +431,11 @@ const LOOK: Duration = Duration::from_millis(20);
 struct Latest {
     contents: Mutex<Arc<Contents>>,
     version: AtomicU64,
+    /// The reading that may write the contents: the latest started. One
+    /// started before it has been told to stop and is no longer heard.
+    reading: AtomicU64,
+    /// The reading the contents are from.
+    read: AtomicU64,
 }
 
 /// The contents of feeds kept by a [`Live`], for whoever reads them: the
@@ -451,8 +456,22 @@ impl Reader {
         self.0.version.load(Ordering::Acquire)
     }
 
-    fn put(&self, contents: Contents) {
-        *self.0.contents.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(contents);
+    /// Whether the contents are from the feeds as last asked for: false
+    /// while they are being read again, and the earlier contents stand.
+    pub fn current(&self) -> bool {
+        self.0.read.load(Ordering::Acquire) == self.0.reading.load(Ordering::Acquire)
+    }
+
+    /// Put contents read by `reading`, unless a later reading has started.
+    /// Checked under the lock, so one told to stop never writes over the
+    /// contents of the one after it.
+    fn put(&self, reading: u64, contents: Contents) {
+        let mut at = self.0.contents.lock().unwrap_or_else(|e| e.into_inner());
+        if self.0.reading.load(Ordering::Acquire) != reading {
+            return;
+        }
+        *at = Arc::new(contents);
+        self.0.read.store(reading, Ordering::Release);
         self.0.version.fetch_add(1, Ordering::Release);
     }
 }
@@ -471,33 +490,55 @@ impl Live {
     /// them as their files change. Every file has been read once when this
     /// returns, so what is drawn next has its values.
     pub fn new(feeds: &[Feed], base: Option<&Path>) -> Self {
-        let reader = Reader::default();
+        let mut live = Live { reader: Reader::default(), _stop: None };
+        if let Some(first) = live.start(feeds, base) {
+            let _ = first.recv();
+        }
+        live
+    }
+
+    /// Read `feeds` instead, from `base`, on the feeds' thread: this does
+    /// not wait. The contents read so far stand, for the window and for
+    /// air, until the new ones have been read; then they change at once
+    /// (`Reader::version`), for every reader of this one.
+    pub fn read_again(&mut self, feeds: &[Feed], base: Option<&Path>) {
+        let _ = self.start(feeds, base);
+    }
+
+    /// Stop the thread reading now and start one reading `feeds`. What it
+    /// says once it has read them all for the first time, if it started.
+    fn start(&mut self, feeds: &[Feed], base: Option<&Path>) -> Option<Receiver<()>> {
+        let reading = self.reader.0.reading.fetch_add(1, Ordering::AcqRel) + 1;
+        self._stop = None;
         if feeds.is_empty() {
             // No feeds to read, but pictures still find their folder.
-            reader.put(Contents { folder: base.map(Path::to_path_buf), ..Contents::default() });
-            return Live { reader, _stop: None };
+            self.reader.put(reading, Contents { folder: base.map(Path::to_path_buf), ..Contents::default() });
+            return None;
         }
         let (stop, stopped) = channel::<()>();
         let (ready, first) = channel::<()>();
-        let (theirs, feeds, base) = (reader.clone(), feeds.to_vec(), base.map(Path::to_path_buf));
+        let (theirs, feeds, base) = (self.reader.clone(), feeds.to_vec(), base.map(Path::to_path_buf));
         // The watcher is made on the thread that uses it.
         let started = std::thread::Builder::new().name("graphics-feeds".into()).spawn(move || {
             let mut feeds = Feeds::new(&feeds, base.as_deref());
-            theirs.put(feeds.contents());
+            theirs.put(reading, feeds.contents());
             let _ = ready.send(());
             while let Err(RecvTimeoutError::Timeout) = stopped.recv_timeout(LOOK) {
                 if feeds.poll() {
-                    theirs.put(feeds.contents());
+                    theirs.put(reading, feeds.contents());
                 }
             }
         });
         match started {
             Ok(_) => {
-                let _ = first.recv();
+                self._stop = Some(stop);
+                Some(first)
             }
-            Err(e) => log::warn!("Can't start reading the feeds: {e}"),
+            Err(e) => {
+                log::warn!("Can't start reading the feeds: {e}");
+                None
+            }
         }
-        Live { reader, _stop: Some(stop) }
     }
 
     /// The feeds' contents, to hand to another thread.
@@ -1108,6 +1149,31 @@ mod tests {
         assert_eq!(live.value("S", "A1").as_deref(), Some("5"));
         assert_eq!(first.value("S", "A1").as_deref(), Some("1"), "contents handed out do not change under their reader");
         assert_eq!(Live::new(&[], None).contents().problems(), BTreeMap::new());
+    }
+
+    #[test]
+    fn read_again_does_not_wait_keeps_what_was_read_until_then_and_hears_only_the_latest() {
+        let dir = TempDir::new("again");
+        dir.write("a.csv", "A\n1\n");
+        dir.write("b.csv", "B\n2\n");
+        let mut live = Live::new(&[feed("S", "a.csv", "")], Some(&dir.0));
+        let reader = live.reader();
+        assert!(reader.current() && reader.value("S", "A2").as_deref() == Some("1"));
+        // Asked twice at once: the first is stopped, and only the second's
+        // contents are heard, in the reader the stage already has.
+        live.read_again(&[feed("S", "missing.csv", "")], Some(&dir.0));
+        live.read_again(&[feed("S", "b.csv", "")], Some(&dir.0));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !reader.current() {
+            assert_eq!(reader.value("S", "A2").as_deref(), Some("1"), "the earlier contents stand meanwhile");
+            assert!(Instant::now() < deadline, "never read again");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(reader.value("S", "A2").as_deref(), Some("2"));
+        assert!(reader.contents().problems().is_empty(), "the stopped reading was not heard");
+        // No feeds: read at once.
+        live.read_again(&[], Some(&dir.0));
+        assert!(reader.current() && reader.value("S", "A2").is_none());
     }
 
     #[test]
