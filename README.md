@@ -224,7 +224,11 @@ never freezes a graphic or makes one go out late.
 The project being worked on is kept between launches, in the
 configuration folder (`~/Library/Application Support/airsplice-graphics`
 on macOS), with this computer's settings, written in the background as
-it changes and before the app quits. **Save** writes an `.airsplice`
+it changes and before the app quits. If either file cannot be read, or was
+written by a newer version of the app, it is not opened and not written
+over: it is set aside beside where it was (`working.rejected.json`,
+`settings.rejected.json`), the app starts with an empty project or its
+usual settings, and the status bar says so. **Save** writes an `.airsplice`
 file with the project under `graphics`. The file is written in the
 background, so the window never waits on it; the title bar shows Edited
 until it is written, and edits made while it is being written still count
