@@ -4,7 +4,7 @@
 use std::sync::Mutex;
 use std::time::Duration;
 
-use gpui::{AppContext as _, Modifiers, VisualTestContext};
+use gpui::{Modifiers, VisualTestContext};
 
 use super::*;
 use crate::graphic::LayerKind;
@@ -51,7 +51,7 @@ fn no_outputs(_: Kind, _: &str) -> anyhow::Result<Box<dyn Sink>> {
 }
 
 fn set_time(view: &gpui::Entity<Studio>, cx: &mut VisualTestContext, t: f64) {
-    view.update(cx, |s, _| s.show.clock.set(t));
+    view.update(cx, |s, _| s.clock.set(t));
     view.update_in(cx, |s, window, cx| s.tick(window, cx));
 }
 
@@ -100,7 +100,7 @@ fn secondary(key: &str) -> String {
 /// A point on the canvas in the window, from canvas pixels.
 fn on_canvas(view: &gpui::Entity<Studio>, cx: &mut VisualTestContext, x: f32, y: f32) -> gpui::Point<gpui::Pixels> {
     let canvas = cx.debug_bounds("canvas").expect("the canvas");
-    let k = view.read_with(cx, |s, _| s.show.project.width as f32 / f32::from(canvas.size.width));
+    let k = view.read_with(cx, |s, _| s.project.width as f32 / f32::from(canvas.size.width));
     gpui::point(canvas.origin.x + gpui::px(x / k), canvas.origin.y + gpui::px(y / k))
 }
 
@@ -198,7 +198,7 @@ fn layers_are_drawn_moved_resized_snapped_and_arranged(cx: &mut gpui::TestAppCon
     let g = frame_of(&view, cx, 0);
     assert!(g.w > f.w + 10.0 && g.h == f.h && g.x == f.x, "only across: {f:?} to {g:?}");
     // Dragged close to the canvas's middle, its centre snaps there.
-    let (cw, ch) = view.read_with(cx, |s, _| (s.show.project.width as f32, s.show.project.height as f32));
+    let (cw, ch) = view.read_with(cx, |s, _| (s.project.width as f32, s.project.height as f32));
     let grab = on_canvas(&view, cx, g.x + g.w / 2.0, g.y + g.h / 2.0);
     let near = on_canvas(&view, cx, cw / 2.0 + 3.0, ch / 2.0 - 2.0);
     cx.simulate_mouse_move(grab, None, Modifiers::none());
@@ -315,13 +315,13 @@ fn an_item_is_filled_in_taken_to_air_and_out(cx: &mut gpui::TestAppContext) {
     view.update(cx, |s, cx| s.new_template(crate::graphic::presets::Preset::LowerThird, cx));
     cx.simulate_keystrokes("secondary-2");
     view.update(cx, |s, cx| {
-        let id = s.show.project.templates[0].id.clone();
+        let id = s.project.templates[0].id.clone();
         s.add_item(&id, cx)
     });
     type_into(cx, "field-ItemField(0)", "Ada Lovelace");
     let enter = secondary("enter");
     cx.simulate_keystrokes(&enter);
-    assert_eq!(view.read_with(cx, |s, _| s.show.project.rundown[0].fields["Name"].clone()), "Ada Lovelace");
+    assert_eq!(view.read_with(cx, |s, _| s.project.rundown[0].fields["Name"].clone()), "Ada Lovelace");
     // An output on: the picture reaches it.
     view.update(cx, |s, cx| {
         s.settings.omt = true;
@@ -329,7 +329,7 @@ fn an_item_is_filled_in_taken_to_air_and_out(cx: &mut gpui::TestAppContext) {
         s.apply_settings(cx);
     });
     cx.simulate_keystrokes("enter");
-    assert_eq!(view.read_with(cx, |s, _| s.show.playout.on_air()), vec![(1, 1)], "Enter takes the selected item");
+    assert_eq!(view.read_with(cx, |s, _| s.playout.on_air()), vec![(1, 1)], "Enter takes the selected item");
     set_time(&view, cx, 2.0);
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while !SEEN.lock().unwrap().iter().any(|(name, ink)| name == "Studio A" && *ink) {
@@ -344,13 +344,13 @@ fn an_item_is_filled_in_taken_to_air_and_out(cx: &mut gpui::TestAppContext) {
     // takes it; All out clears.
     cx.simulate_keystrokes("shift-enter");
     set_time(&view, cx, 5.0);
-    assert!(view.read_with(cx, |s, _| s.show.playout.is_empty()));
+    assert!(view.read_with(cx, |s, _| s.playout.is_empty()));
     click(cx, "item 1");
     cx.simulate_keystrokes("space");
-    assert_eq!(view.read_with(cx, |s, _| s.show.playout.on_air().len()), 1);
+    assert_eq!(view.read_with(cx, |s, _| s.playout.on_air().len()), 1);
     click(cx, "all-out");
     set_time(&view, cx, 10.0);
-    assert!(view.read_with(cx, |s, _| s.show.playout.is_empty()));
+    assert!(view.read_with(cx, |s, _| s.playout.is_empty()));
     // Fill and key: two sources.
     view.update(cx, |s, cx| s.toggle_split(cx));
     view.update(cx, |s, cx| s.take_item(0, cx));
@@ -430,16 +430,16 @@ fn remotes_take_cue_and_fill_in_entries(cx: &mut gpui::TestAppContext) {
     });
     view.update(cx, |s, cx| s.remote_event(Event::Command(Command::Set { entry: 2, field: "Name".into(), value: "Grace".into() }), cx));
     view.update(cx, |s, cx| s.remote_event(Event::Command(Command::Take(2)), cx));
-    assert_eq!(view.read_with(cx, |s, _| (s.show.playout.on_air(), s.show.project.rundown[1].fields["Name"].clone())), (vec![(1, 2)], "Grace".to_string()));
+    assert_eq!(view.read_with(cx, |s, _| (s.playout.on_air(), s.project.rundown[1].fields["Name"].clone())), (vec![(1, 2)], "Grace".to_string()));
     view.update(cx, |s, cx| s.remote_event(Event::Command(Command::Take(9)), cx));
-    assert_eq!(view.read_with(cx, |s, _| s.show.playout.on_air()), vec![(1, 2)], "an entry that is not there does nothing");
+    assert_eq!(view.read_with(cx, |s, _| s.playout.on_air()), vec![(1, 2)], "an entry that is not there does nothing");
     view.update(cx, |s, cx| s.remote_event(Event::Command(Command::Cue(1)), cx));
     assert_eq!(view.read_with(cx, |s, _| s.item), Some(0), "cued as if clicked");
     view.update(cx, |s, cx| s.remote_event(Event::Command(Command::Next), cx));
-    assert_eq!(view.read_with(cx, |s, _| (s.show.playout.on_air(), s.item)), (vec![(1, 1)], Some(1)), "the cued entry taken, the next cued");
+    assert_eq!(view.read_with(cx, |s, _| (s.playout.on_air(), s.item)), (vec![(1, 1)], Some(1)), "the cued entry taken, the next cued");
     view.update(cx, |s, cx| s.remote_event(Event::Command(Command::OutAll), cx));
     set_time(&view, cx, 5.0);
-    assert!(view.read_with(cx, |s, _| s.show.playout.is_empty()));
+    assert!(view.read_with(cx, |s, _| s.playout.is_empty()));
 }
 
 #[gpui::test]
@@ -453,7 +453,7 @@ fn a_remote_set_of_a_field_the_template_lacks_is_ignored_and_a_set_is_not_an_und
     });
     let set = |field: &str, value: &str| Event::Command(Command::Set { entry: 1, field: field.into(), value: value.into() });
     view.update(cx, |s, cx| s.remote_event(set("Nonsense", "x"), cx));
-    assert!(view.read_with(cx, |s, _| !s.show.project.rundown[0].fields.contains_key("Nonsense")), "not stored");
+    assert!(view.read_with(cx, |s, _| !s.project.rundown[0].fields.contains_key("Nonsense")), "not stored");
     // A user's change, then a remote's sets, then undo: the user's change
     // goes, the remote's value stays, and the sets took no undo steps.
     view.update(cx, |s, cx| {
@@ -463,12 +463,12 @@ fn a_remote_set_of_a_field_the_template_lacks_is_ignored_and_a_set_is_not_an_und
     for i in 0..300 {
         view.update(cx, |s, cx| s.remote_event(set("Name", &format!("v{i}")), cx));
     }
-    assert!(view.read_with(cx, |s, _| s.doc.dirty && *s.show.stage.project() == *s.show.project), "kept and saved with the project");
+    assert!(view.read_with(cx, |s, _| s.doc.dirty && *s.stage.project() == *s.project), "kept and saved with the project");
     view.update_in(cx, |s, window, cx| s.undo(&Undo, window, cx));
-    let (name, set_to) = view.read_with(cx, |s, _| (s.show.project.rundown[0].name.clone(), s.show.project.rundown[0].fields["Name"].clone()));
+    let (name, set_to) = view.read_with(cx, |s, _| (s.project.rundown[0].name.clone(), s.project.rundown[0].fields["Name"].clone()));
     assert_eq!((name.as_str(), set_to.as_str()), ("Lower third", "v299"), "undo took back the rename, not the set");
     view.update_in(cx, |s, window, cx| s.redo(&Redo, window, cx));
-    assert_eq!(view.read_with(cx, |s, _| (s.show.project.rundown[0].name.clone(), s.show.project.rundown[0].fields["Name"].clone())), ("Renamed".to_string(), "v299".to_string()));
+    assert_eq!(view.read_with(cx, |s, _| (s.project.rundown[0].name.clone(), s.project.rundown[0].fields["Name"].clone())), ("Renamed".to_string(), "v299".to_string()));
 }
 
 #[gpui::test]
@@ -481,10 +481,10 @@ fn a_value_typed_over_a_remotes_is_the_users_and_undo_and_redo_treat_it_so(cx: &
         s.add_item(&id, cx);
         s.item = Some(0);
     });
-    let name = |cx: &mut VisualTestContext| view.read_with(cx, |s, _| s.show.project.rundown[0].fields["Name"].clone());
+    let name = |cx: &mut VisualTestContext| view.read_with(cx, |s, _| s.project.rundown[0].fields["Name"].clone());
     let set = |value: &str| Event::Command(Command::Set { entry: 1, field: "Name".into(), value: value.into() });
     view.update(cx, |s, cx| s.remote_event(set("fed"), cx));
-    let at = view.read_with(cx, |s, _| s.show.project.template(&s.show.project.rundown[0].template).unwrap().fields.iter().position(|f| f.name == "Name").unwrap());
+    let at = view.read_with(cx, |s, _| s.project.template(&s.project.rundown[0].template).unwrap().fields.iter().position(|f| f.name == "Name").unwrap());
     view.update(cx, |s, cx| s.apply_field(Field::ItemField(at), "typed", cx).unwrap());
     assert_eq!(name(cx), "typed");
     view.update_in(cx, |s, window, cx| s.undo(&Undo, window, cx));
@@ -495,7 +495,7 @@ fn a_value_typed_over_a_remotes_is_the_users_and_undo_and_redo_treat_it_so(cx: &
     view.update(cx, |s, cx| s.remote_event(set("fed again"), cx));
     view.update_in(cx, |s, window, cx| s.undo(&Undo, window, cx));
     assert_eq!(name(cx), "fed again");
-    assert!(view.read_with(cx, |s, _| Arc::ptr_eq(&s.show.stage.project(), s.show.history.current()) && *s.show.stage.project() == *s.show.project), "the copy handed to the stage is the one history holds");
+    assert!(view.read_with(cx, |s, cx| Arc::ptr_eq(&s.stage.project(), s.show.read(cx).history.current()) && *s.stage.project() == *s.project), "the copy handed to the stage is the one history holds");
 }
 
 #[gpui::test]
@@ -511,11 +511,11 @@ fn fields_read_data_feeds_and_projects_save(cx: &mut gpui::TestAppContext) {
         let id = s.template.clone().unwrap();
         s.add_item(&id, cx);
         s.add_feed_paths(std::slice::from_ref(&csv), cx);
-        s.show.project.rundown[0].fields.insert("Home score".into(), "{Scores:B2}".into());
+        s.edit_project(cx, |p| p.rundown[0].fields.insert("Home score".into(), "{Scores:B2}".into()));
     });
-    assert_eq!(view.read_with(cx, |s, _| s.show.project.feeds[0].name.clone()), "Scores", "named after its file");
+    assert_eq!(view.read_with(cx, |s, _| s.project.feeds[0].name.clone()), "Scores", "named after its file");
     let texts = view.read_with(cx, |s, _| {
-        let scene = Playout::still(&s.show.project, &s.show.project.rundown[0].template, s.show.project.rundown.first(), &s.feeds, 0.0);
+        let scene = Playout::still(&s.project, &s.project.rundown[0].template, s.project.rundown.first(), &s.feeds, 0.0);
         scene.layers.into_iter().filter_map(|d| match d.content {
             crate::render::Content::Text { text, .. } => Some(text),
             _ => None,
@@ -528,16 +528,16 @@ fn fields_read_data_feeds_and_projects_save(cx: &mut gpui::TestAppContext) {
     cx.run_until_parked();
     assert!(view.read_with(cx, |s, _| !s.doc.dirty && s.doc.name() == "Match" && !s.saving()));
     assert_eq!(view.read_with(cx, |s, _| s.notice.clone()), Some((format!("Saved {}", file.display()), false)));
-    let saved = view.read_with(cx, |s, _| s.show.project.clone());
+    let saved = view.read_with(cx, |s, _| s.project.clone());
     view.update(cx, |s, cx| s.set_canvas((1280, 720), cx));
     view.update_in(cx, |s, window, cx| {
         s.doc.dirty = false;
         s.open_path(&file, window, cx);
         // Read in the background: nothing has changed yet.
-        assert_eq!(s.show.project.width, 1280);
+        assert_eq!(s.project.width, 1280);
     });
     cx.run_until_parked();
-    assert_eq!(view.read_with(cx, |s, _| s.show.project.clone()), saved);
+    assert_eq!(view.read_with(cx, |s, _| s.project.clone()), saved);
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -576,7 +576,7 @@ fn save_as_in_another_folder_keeps_finding_the_pictures_and_feeds(cx: &mut gpui:
     let (view, cx) = studio(cx, no_outputs);
     let (first, up, away) = (dir.join("a/Show.airsplice"), dir.join("Show.airsplice"), dir.join("b/Show.airsplice"));
     let picture = |view: &gpui::Entity<Studio>, cx: &mut VisualTestContext| {
-        view.read_with(cx, |s, _| match &s.show.project.templates[0].layers[0].kind {
+        view.read_with(cx, |s, _| match &s.project.templates[0].layers[0].kind {
             LayerKind::Image { path, .. } => path.clone(),
             _ => unreachable!(),
         })
@@ -584,12 +584,12 @@ fn save_as_in_another_folder_keeps_finding_the_pictures_and_feeds(cx: &mut gpui:
     // A picture beside the first file, stored relative to it.
     view.update(cx, |s, cx| {
         s.new_template(crate::graphic::presets::Preset::LowerThird, cx);
-        s.show.project.templates[0].layers.insert(0, crate::graphic::Layer { name: "Logo".into(), kind: LayerKind::Image { path: "art/logo.png".into(), fit: Default::default() }, frame: crate::graphic::Frame { x: 0.0, y: 0.0, w: 10.0, h: 10.0 }, opacity: 1.0, animate_in: Default::default(), animate_out: Default::default(), hidden: false, locked: false, other: Default::default() });
-        s.show.project.feeds.push(crate::graphic::Feed { name: "Scores".into(), path: "data/scores.csv".into(), sheet: String::new(), other: Default::default() });
+        s.edit_project(cx, |p| p.templates[0].layers.insert(0, crate::graphic::Layer { name: "Logo".into(), kind: LayerKind::Image { path: "art/logo.png".into(), fit: Default::default() }, frame: crate::graphic::Frame { x: 0.0, y: 0.0, w: 10.0, h: 10.0 }, opacity: 1.0, animate_in: Default::default(), animate_out: Default::default(), hidden: false, locked: false, other: Default::default() }));
+        s.edit_project(cx, |p| p.feeds.push(crate::graphic::Feed { name: "Scores".into(), path: "data/scores.csv".into(), sheet: String::new(), other: Default::default() }));
         s.changed(cx);
         s.doc.file = Some(first.clone());
     });
-    let feed = |view: &gpui::Entity<Studio>, cx: &mut VisualTestContext| view.read_with(cx, |s, _| s.show.project.feeds[0].path.clone());
+    let feed = |view: &gpui::Entity<Studio>, cx: &mut VisualTestContext| view.read_with(cx, |s, _| s.project.feeds[0].path.clone());
     // Saved in the folder above: the path goes through `a`.
     view.update(cx, |s, cx| s.save_to(&up, cx));
     cx.run_until_parked();
@@ -710,7 +710,7 @@ fn every_view_and_inspector_draws(cx: &mut gpui::TestAppContext) {
     set_time(&view, cx, 0.5);
     cx.simulate_keystrokes("secondary-2");
     view.update(cx, |s, cx| {
-        let id = s.show.project.templates.iter().find(|t| t.name == "Scoreboard").unwrap().id.clone();
+        let id = s.project.templates.iter().find(|t| t.name == "Scoreboard").unwrap().id.clone();
         s.add_item(&id, cx)
     });
     cx.simulate_keystrokes("enter");
@@ -748,11 +748,11 @@ fn changes_undo_and_redo(cx: &mut gpui::TestAppContext) {
     assert_eq!(text(&view, cx), "Hello");
     // Undo past the template's making: it goes, and so does the selection.
     cx.simulate_keystrokes("secondary-z secondary-z");
-    assert!(view.read_with(cx, |s, _| s.show.project.templates.is_empty() && s.template.is_none()));
+    assert!(view.read_with(cx, |s, _| s.project.templates.is_empty() && s.template.is_none()));
     cx.simulate_keystrokes("secondary-z");
-    assert!(view.read_with(cx, |s, _| s.show.project.templates.is_empty()), "nothing more to undo");
+    assert!(view.read_with(cx, |s, _| s.project.templates.is_empty()), "nothing more to undo");
     cx.simulate_keystrokes("secondary-shift-z");
-    assert_eq!(view.read_with(cx, |s, _| s.show.project.templates.len()), 1);
+    assert_eq!(view.read_with(cx, |s, _| s.project.templates.len()), 1);
 }
 
 #[gpui::test]
@@ -768,7 +768,7 @@ fn samples_are_chosen_by_set_and_theme_opened_and_added(cx: &mut gpui::TestAppCo
     assert_eq!(view.read_with(cx, |s, _| s.samples.as_ref().map(|c| c.previews.len())), Some(6));
     click(cx, "samples-open");
     set_time(&view, cx, 0.3);
-    let (names, rundown, open) = view.read_with(cx, |s, _| (s.show.project.templates.iter().map(|t| t.name.clone()).collect::<Vec<_>>(), s.show.project.rundown.len(), s.samples.is_some()));
+    let (names, rundown, open) = view.read_with(cx, |s, _| (s.project.templates.iter().map(|t| t.name.clone()).collect::<Vec<_>>(), s.project.rundown.len(), s.samples.is_some()));
     assert!(names.contains(&"Scorebug".to_string()) && rundown == 6 && !open, "{names:?}");
     // Added to the project: new ids, unique names, items on them.
     cx.simulate_keystrokes("secondary-1");
@@ -776,12 +776,12 @@ fn samples_are_chosen_by_set_and_theme_opened_and_added(cx: &mut gpui::TestAppCo
     click(cx, "sample-set-Sports");
     click(cx, "samples-add");
     let (templates, items, unique) = view.read_with(cx, |s, _| {
-        let names: std::collections::BTreeSet<_> = s.show.project.templates.iter().map(|t| t.name.clone()).collect();
-        (s.show.project.templates.len(), s.show.project.rundown.len(), names.len() == s.show.project.templates.len() && s.show.project.rundown.iter().all(|i| s.show.project.template(&i.template).is_some()))
+        let names: std::collections::BTreeSet<_> = s.project.templates.iter().map(|t| t.name.clone()).collect();
+        (s.project.templates.len(), s.project.rundown.len(), names.len() == s.project.templates.len() && s.project.rundown.iter().all(|i| s.project.template(&i.template).is_some()))
     });
     assert_eq!((templates, items, unique), (12, 12, true));
     cx.simulate_keystrokes("secondary-z");
-    assert_eq!(view.read_with(cx, |s, _| s.show.project.templates.len()), 6, "adding undoes");
+    assert_eq!(view.read_with(cx, |s, _| s.project.templates.len()), 6, "adding undoes");
     // Everything on air at once draws.
     cx.simulate_keystrokes("secondary-2");
     for n in 0..6 {
@@ -812,7 +812,7 @@ fn text_sized_to_itself_is_placed_and_lined_up_by_its_text(cx: &mut gpui::TestAp
     // Centred on the canvas: its text is, not its old box.
     click(cx, "align-center");
     set_time(&view, cx, 0.2);
-    let (cw, b) = view.read_with(cx, |s, _| (s.show.project.width as f32, s.layer_box(2).unwrap()));
+    let (cw, b) = view.read_with(cx, |s, _| (s.project.width as f32, s.layer_box(2).unwrap()));
     assert!((b.x + b.w / 2.0 - cw / 2.0).abs() <= 1.0, "centred: {b:?}");
     // The inspector shows the text's box.
     assert_eq!(view.read_with(cx, |s, _| s.field_text(Field::W)), typing::num(b.w));
@@ -844,10 +844,10 @@ fn drawing_the_designer_does_not_write_measured_boxes_into_the_project(cx: &mut 
         s.select_only(Some(2));
         s.set_sizing(crate::graphic::Sizing::AutoWidth, cx);
     });
-    let (saved, edits) = view.read_with(cx, |s, _| (s.show.project.clone(), s.doc.edits));
+    let (saved, edits) = view.read_with(cx, |s, _| (s.project.clone(), s.doc.edits));
     set_time(&view, cx, 0.1);
     set_time(&view, cx, 0.2);
-    let (now, after) = view.read_with(cx, |s, _| (s.show.project.clone(), s.doc.edits));
+    let (now, after) = view.read_with(cx, |s, _| (s.project.clone(), s.doc.edits));
     assert_eq!((now, after), (saved.clone(), edits), "drawing changed the document");
     // Selecting and hit-testing still follow the box the text measured.
     let b = view.read_with(cx, |s, _| s.layer_box(2).unwrap());
@@ -870,19 +870,19 @@ fn opening_or_creating_a_project_with_something_on_air_asks_first(cx: &mut gpui:
         s.doc.dirty = false;
         s.take_item(0, cx);
     });
-    assert!(view.read_with(cx, |s, _| !s.show.stage.on_air().0.is_empty() && !s.doc.dirty));
+    assert!(view.read_with(cx, |s, _| !s.stage.on_air().0.is_empty() && !s.doc.dirty));
     view.update_in(cx, |s, window, cx| s.new_project(&NewProject, window, cx));
     cx.run_until_parked();
     assert!(cx.has_pending_prompt(), "asked first");
-    assert!(view.read_with(cx, |s, _| !s.show.stage.on_air().0.is_empty() && !s.show.project.templates.is_empty()), "nothing happened yet");
+    assert!(view.read_with(cx, |s, _| !s.stage.on_air().0.is_empty() && !s.project.templates.is_empty()), "nothing happened yet");
     cx.simulate_prompt_answer("Cancel");
     cx.run_until_parked();
-    assert!(view.read_with(cx, |s, _| !s.show.stage.on_air().0.is_empty() && !s.show.project.templates.is_empty()), "cancelled: still on air");
+    assert!(view.read_with(cx, |s, _| !s.stage.on_air().0.is_empty() && !s.project.templates.is_empty()), "cancelled: still on air");
     view.update_in(cx, |s, window, cx| s.new_project(&NewProject, window, cx));
     cx.run_until_parked();
     cx.simulate_prompt_answer("Replace");
     cx.run_until_parked();
-    assert!(view.read_with(cx, |s, _| s.show.stage.on_air().0.is_empty() && s.show.project.templates.is_empty()), "replaced, and off air");
+    assert!(view.read_with(cx, |s, _| s.stage.on_air().0.is_empty() && s.project.templates.is_empty()), "replaced, and off air");
     // With nothing on air and nothing unsaved there is no question.
     view.update_in(cx, |s, window, cx| s.new_project(&NewProject, window, cx));
     cx.run_until_parked();
@@ -898,9 +898,9 @@ fn an_edit_makes_one_copy_that_history_the_stage_and_the_kept_project_share(cx: 
         s.add_item(&id, cx);
         s.rename_item(0, "Renamed", cx);
     });
-    assert!(view.read_with(cx, |s, _| Arc::ptr_eq(&s.show.stage.project(), s.show.history.current())), "the copy handed to the stage is the one history holds");
+    assert!(view.read_with(cx, |s, cx| Arc::ptr_eq(&s.stage.project(), s.show.read(cx).history.current())), "the copy handed to the stage is the one history holds");
     view.update_in(cx, |s, window, cx| s.undo(&Undo, window, cx));
-    assert!(view.read_with(cx, |s, _| s.show.project.rundown[0].name != "Renamed" && Arc::ptr_eq(&s.show.stage.project(), s.show.history.current()) && *s.show.stage.project() == *s.show.project));
+    assert!(view.read_with(cx, |s, cx| s.project.rundown[0].name != "Renamed" && Arc::ptr_eq(&s.stage.project(), s.show.read(cx).history.current()) && *s.stage.project() == *s.project));
 }
 
 #[gpui::test]
@@ -908,16 +908,16 @@ fn the_stage_is_handed_the_project_when_it_is_changed_however_and_not_at_an_idle
     let (view, cx) = studio(cx, no_outputs);
     view.update(cx, |s, cx| s.new_template(crate::graphic::presets::Preset::Blank, cx));
     set_time(&view, cx, 1.0);
-    let handed = view.read_with(cx, |s, _| s.show.stage.project());
+    let handed = view.read_with(cx, |s, _| s.stage.project());
     // Ticks with nothing changed hand nothing over.
     set_time(&view, cx, 2.0);
     set_time(&view, cx, 3.0);
-    assert!(view.read_with(cx, |s, _| Arc::ptr_eq(&s.show.stage.project(), &handed)));
+    assert!(view.read_with(cx, |s, _| Arc::ptr_eq(&s.stage.project(), &handed)));
     // Changed without an edit (a layer while it is dragged): handed over
     // at the next tick all the same.
-    view.update(cx, |s, _| s.show.project.width = 1280);
+    view.update(cx, |s, cx| s.edit_project(cx, |p| p.width = 1280));
     set_time(&view, cx, 4.0);
-    assert_eq!(view.read_with(cx, |s, _| s.show.stage.project().width), 1280);
+    assert_eq!(view.read_with(cx, |s, _| s.stage.project().width), 1280);
 }
 
 #[test]
@@ -998,7 +998,7 @@ fn playout_previews_the_selected_item(cx: &mut gpui::TestAppContext) {
     let (view, cx) = studio(cx, no_outputs);
     view.update(cx, |s, cx| {
         s.new_template(crate::graphic::presets::Preset::LowerThird, cx);
-        let id = s.show.project.templates[0].id.clone();
+        let id = s.project.templates[0].id.clone();
         s.add_item(&id, cx);
         s.select_item(None, cx);
     });
@@ -1008,7 +1008,7 @@ fn playout_previews_the_selected_item(cx: &mut gpui::TestAppContext) {
     click(cx, "item 1");
     settle(&view, cx, 0.2);
     assert!(view.read_with(cx, |s, _| s.preview_image.is_some()));
-    assert!(view.read_with(cx, |s, _| s.show.playout.on_air().is_empty()), "previewed, not on air");
+    assert!(view.read_with(cx, |s, _| s.playout.on_air().is_empty()), "previewed, not on air");
     // Preview and program are the same size.
     let (p, q) = (cx.debug_bounds("preview").unwrap(), cx.debug_bounds("program").unwrap());
     assert_eq!(p.size, q.size);
@@ -1119,7 +1119,7 @@ fn a_line_sized_to_itself_in_a_wide_box_stays_in_its_box_when_realigned(cx: &mut
     for t in &mut project.templates {
         crate::graphic::presets::size_to_text(&mut t.layers);
     }
-    view.update(cx, |s, _| s.load_project(project, None));
+    view.update(cx, |s, cx| s.load_project(project, None, cx));
     view.update(cx, |s, cx| s.select_layer(Some(0), false, cx));
     set_time(&view, cx, 0.1);
     let before = view.read_with(cx, |s, _| s.layer_box(0).unwrap());
@@ -1261,25 +1261,25 @@ fn text_shapes_and_outlines_take_a_color_or_a_gradient_with_the_same_control(cx:
 fn take_plays_what_preview_shows_and_cues_the_next_item(cx: &mut gpui::TestAppContext) {
     let (view, cx) = studio(cx, no_outputs);
     view.update(cx, |s, cx| {
-        *s.show.project = crate::graphic::samples::streamer(1920, 1080);
-        s.select_template(&s.show.project.templates[0].id.clone(), cx);
+        s.edit_project(cx, |p| *p = crate::graphic::samples::streamer(1920, 1080));
+        s.select_template(&s.project.templates[0].id.clone(), cx);
     });
     cx.simulate_keystrokes(&secondary("2"));
     // Webcam frame on layer 5, then the topic bar on layer 2.
-    let at = |view: &gpui::Entity<Studio>, cx: &mut VisualTestContext, id: &str| view.read_with(cx, |s, _| s.show.project.rundown.iter().position(|i| i.template == id).unwrap());
+    let at = |view: &gpui::Entity<Studio>, cx: &mut VisualTestContext, id: &str| view.read_with(cx, |s, _| s.project.rundown.iter().position(|i| i.template == id).unwrap());
     let (webcam, topic) = (at(&view, cx, "webcam"), at(&view, cx, "topic"));
-    let rundown = |view: &gpui::Entity<Studio>, cx: &mut VisualTestContext| view.read_with(cx, |s, _| s.show.project.rundown.len());
+    let rundown = |view: &gpui::Entity<Studio>, cx: &mut VisualTestContext| view.read_with(cx, |s, _| s.project.rundown.len());
     click(cx, &format!("item {}", webcam + 1));
     // Preview: what program will be. Take it, and program is that.
     let mut now = 1.0;
     let check = |view: &gpui::Entity<Studio>, cx: &mut VisualTestContext, now: &mut f64, what: &str| {
         let cued = view.read_with(cx, |s, _| s.item.unwrap());
-        let in_length = view.read_with(cx, |s, _| s.show.project.template(&s.show.project.rundown[cued].template).unwrap().in_length());
+        let in_length = view.read_with(cx, |s, _| s.project.template(&s.project.rundown[cued].template).unwrap().in_length());
         let done = *now + in_length;
-        let preview = view.read_with(cx, |s, _| s.show.playout.after_take(&s.show.project, cued, &s.feeds, done, 0.0));
-        view.update(cx, |s, _| s.show.clock.set(*now));
+        let preview = view.read_with(cx, |s, _| s.playout.after_take(&s.project, cued, &s.feeds, done, 0.0));
+        view.update(cx, |s, _| s.clock.set(*now));
         cx.simulate_keystrokes("enter");
-        let program = view.read_with(cx, |s, _| s.show.playout.scene(&s.show.project, &s.feeds, done, 0.0));
+        let program = view.read_with(cx, |s, _| s.playout.scene(&s.project, &s.feeds, done, 0.0));
         assert_eq!(preview, program, "{what}");
         *now = done + 2.0;
         set_time(view, cx, *now);
@@ -1291,11 +1291,11 @@ fn take_plays_what_preview_shows_and_cues_the_next_item(cx: &mut gpui::TestAppCo
     check(&view, cx, &mut now, "the topic over the webcam frame");
     // Skip cues the next item without taking it.
     click(cx, "skip");
-    assert_eq!(view.read_with(cx, |s, _| (s.item, s.show.playout.on_air().len())), (Some(topic + 2), 2));
+    assert_eq!(view.read_with(cx, |s, _| (s.item, s.playout.on_air().len())), (Some(topic + 2), 2));
     // Out takes out what was taken last: the topic, not the webcam frame.
     click(cx, "take-out");
     set_time(&view, cx, now + 5.0);
-    assert_eq!(view.read_with(cx, |s, _| s.show.playout.on_air()), vec![(5, s_id(&view, cx, webcam))]);
+    assert_eq!(view.read_with(cx, |s, _| s.playout.on_air()), vec![(5, s_id(&view, cx, webcam))]);
     // At the end of the rundown nothing is cued.
     let last = rundown(&view, cx) - 1;
     click(cx, &format!("item {}", last + 1));
@@ -1311,13 +1311,13 @@ fn take_plays_what_preview_shows_and_cues_the_next_item(cx: &mut gpui::TestAppCo
     // Preview alone: the cued item without what is on air.
     click(cx, "over-program");
     let (alone, wanted) = view.read_with(cx, |s, _| {
-        (!s.settings.preview_over_program, crate::playout::Playout::default().after_take(&s.show.project, topic, &s.feeds, 0.0, 0.0).layers.len())
+        (!s.settings.preview_over_program, crate::playout::Playout::default().after_take(&s.project, topic, &s.feeds, 0.0, 0.0).layers.len())
     });
     assert!(alone && wanted > 0);
 }
 
 fn s_id(view: &gpui::Entity<Studio>, cx: &mut VisualTestContext, ix: usize) -> u32 {
-    view.read_with(cx, |s, _| s.show.project.rundown[ix].id)
+    view.read_with(cx, |s, _| s.project.rundown[ix].id)
 }
 
 #[gpui::test]
@@ -1326,28 +1326,28 @@ fn what_is_typed_in_a_field_shows_on_preview_and_take_puts_it_on_air(cx: &mut gp
     view.update(cx, |s, cx| s.new_template(crate::graphic::presets::Preset::LowerThird, cx));
     cx.simulate_keystrokes("secondary-2");
     view.update(cx, |s, cx| {
-        let id = s.show.project.templates[0].id.clone();
+        let id = s.project.templates[0].id.clone();
         s.add_item(&id, cx);
         s.add_item(&id, cx);
         s.select_item(Some(0), cx);
     });
     // Typed, not set with Enter or by leaving the field.
     type_into(cx, "field-ItemField(0)", "Ada Lovelace");
-    let preview = view.read_with(cx, |s, _| s.show.playout.after_take(&s.design_project(), 0, &s.feeds, 10.0, 0.0));
+    let preview = view.read_with(cx, |s, _| s.playout.after_take(&s.design_project(), 0, &s.feeds, 10.0, 0.0));
     let shows = |scene: &crate::render::Scene, what: &str| scene.layers.iter().any(|d| matches!(&d.content, crate::render::Content::Text { text, .. } if text == what));
     assert!(shows(&preview, "Ada Lovelace"), "Preview shows it as it is typed");
     assert!(view.read_with(cx, |s, _| s.preview_stale), "and is drawn again");
     click(cx, "take");
-    let (fields, on_air, cued) = view.read_with(cx, |s, _| (s.show.project.rundown.iter().map(|i| i.fields.get("Name").cloned()).collect::<Vec<_>>(), s.show.playout.on_air(), s.item));
+    let (fields, on_air, cued) = view.read_with(cx, |s, _| (s.project.rundown.iter().map(|i| i.fields.get("Name").cloned()).collect::<Vec<_>>(), s.playout.on_air(), s.item));
     assert_eq!(fields[0].as_deref(), Some("Ada Lovelace"), "Take keeps it");
     assert_ne!(fields[1].as_deref(), Some("Ada Lovelace"), "and not in the item cued next");
     assert_eq!((on_air.len(), cued), (1, Some(1)));
-    let program = view.read_with(cx, |s, _| s.show.playout.scene(&s.show.project, &s.feeds, 10.0, 0.0));
+    let program = view.read_with(cx, |s, _| s.playout.scene(&s.project, &s.feeds, 10.0, 0.0));
     assert!(shows(&program, "Ada Lovelace"), "Program has what Preview showed");
     // The field shows the item now cued, and leaving it changes nothing.
     cx.run_until_parked();
     click(cx, "item 2");
-    let fields = view.read_with(cx, |s, _| s.show.project.rundown.iter().map(|i| i.fields.get("Name").cloned()).collect::<Vec<_>>());
+    let fields = view.read_with(cx, |s, _| s.project.rundown.iter().map(|i| i.fields.get("Name").cloned()).collect::<Vec<_>>());
     assert_ne!(fields[1].as_deref(), Some("Ada Lovelace"), "the typed text stays with its own item");
 }
 
@@ -1367,12 +1367,12 @@ fn a_live_items_edits_wait_for_update_which_changes_it_in_place(cx: &mut gpui::T
     view.update(cx, |s, cx| s.new_template(crate::graphic::presets::Preset::LowerThird, cx));
     cx.simulate_keystrokes("secondary-2");
     view.update(cx, |s, cx| {
-        let id = s.show.project.templates[0].id.clone();
+        let id = s.project.templates[0].id.clone();
         s.add_item(&id, cx);
         s.settings.auto_advance = false;
     });
     let shows = |view: &gpui::Entity<Studio>, cx: &mut VisualTestContext, what: &str| {
-        view.read_with(cx, |s, _| s.show.playout.scene(&s.show.project, &s.feeds, 10.0, 0.0).layers.iter().any(|d| matches!(&d.content, crate::render::Content::Text { text, .. } if text == what)))
+        view.read_with(cx, |s, _| s.playout.scene(&s.project, &s.feeds, 10.0, 0.0).layers.iter().any(|d| matches!(&d.content, crate::render::Content::Text { text, .. } if text == what)))
     };
     type_into(cx, "field-ItemField(0)", "Ada");
     click(cx, "take");
@@ -1384,19 +1384,19 @@ fn a_live_items_edits_wait_for_update_which_changes_it_in_place(cx: &mut gpui::T
     type_into(cx, "field-ItemField(0)", "Grace");
     cx.run_until_parked();
     assert!(shows(&view, cx, "Ada") && !shows(&view, cx, "Grace"), "program keeps what was taken");
-    let preview = view.read_with(cx, |s, _| s.show.playout.after_take(&s.design_project(), 0, &s.feeds, 10.0, 0.0));
+    let preview = view.read_with(cx, |s, _| s.playout.after_take(&s.design_project(), 0, &s.feeds, 10.0, 0.0));
     assert!(preview.layers.iter().any(|d| matches!(&d.content, crate::render::Content::Text { text, .. } if text == "Grace")), "Preview shows it updated");
     assert!(cx.debug_bounds("item 1 changed").is_some(), "the row says it has changed");
     let (button, field, take) = (cx.debug_bounds("update").expect("Update Live"), cx.debug_bounds("field-ItemField(0)").unwrap(), cx.debug_bounds("take").unwrap());
     assert!(button.origin.y > field.origin.y && button.right() <= field.right() + gpui::px(1.) && button.origin.x > take.right(), "under the fields, not with Take");
-    let taken = view.read_with(cx, |s, _| s.show.playout.phase(s.show.project.rundown[0].id, 10.0));
+    let taken = view.read_with(cx, |s, _| s.playout.phase(s.project.rundown[0].id, 10.0));
     // Cmd-U while still typing.
     cx.simulate_keystrokes(&secondary("u"));
     cx.run_until_parked();
     assert!(shows(&view, cx, "Grace"), "Update puts it on air");
-    assert_eq!(view.read_with(cx, |s, _| s.show.playout.phase(s.show.project.rundown[0].id, 10.0)), taken, "in place, not played in again");
+    assert_eq!(view.read_with(cx, |s, _| s.playout.phase(s.project.rundown[0].id, 10.0)), taken, "in place, not played in again");
     assert!(!view.read_with(cx, |s, _| s.can_update(0)), "nothing left to update");
-    assert_eq!(view.read_with(cx, |s, _| s.show.project.rundown[0].fields["Name"].clone()), "Grace", "and the item keeps it");
+    assert_eq!(view.read_with(cx, |s, _| s.project.rundown[0].fields["Name"].clone()), "Grace", "and the item keeps it");
 }
 
 
@@ -1406,10 +1406,10 @@ fn out_after_steps_between_stays_on_and_seconds_and_zero_means_stays_on(cx: &mut
     view.update(cx, |s, cx| s.new_template(crate::graphic::presets::Preset::LowerThird, cx));
     cx.simulate_keystrokes("secondary-2");
     view.update(cx, |s, cx| {
-        let id = s.show.project.templates[0].id.clone();
+        let id = s.project.templates[0].id.clone();
         s.add_item(&id, cx);
     });
-    let hold = |view: &gpui::Entity<Studio>, cx: &mut VisualTestContext| view.read_with(cx, |s, _| (s.show.project.rundown[0].hold, s.field_text(Field::ItemHold)));
+    let hold = |view: &gpui::Entity<Studio>, cx: &mut VisualTestContext| view.read_with(cx, |s, _| (s.project.rundown[0].hold, s.field_text(Field::ItemHold)));
     click(cx, "field-ItemHold");
     cx.simulate_keystrokes("down");
     assert_eq!(hold(&view, cx), (None, String::new()), "down from Stays on stays there, never -1");
@@ -1428,7 +1428,7 @@ fn out_after_steps_between_stays_on_and_seconds_and_zero_means_stays_on(cx: &mut
     // Steppers elsewhere stop at their range too: the layer stays at 1.
     click(cx, "field-ItemLayer");
     cx.simulate_keystrokes("down");
-    assert_eq!(view.read_with(cx, |s, _| (s.show.project.rundown[0].layer, s.field_text(Field::ItemLayer), s.invalid)), (1, "1".into(), None));
+    assert_eq!(view.read_with(cx, |s, _| (s.project.rundown[0].layer, s.field_text(Field::ItemLayer), s.invalid)), (1, "1".into(), None));
 }
 
 
@@ -1438,12 +1438,12 @@ fn a_name_layer_or_out_time_typed_is_kept_when_another_item_is_cued_or_taken(cx:
     view.update(cx, |s, cx| s.new_template(crate::graphic::presets::Preset::LowerThird, cx));
     cx.simulate_keystrokes("secondary-2");
     view.update(cx, |s, cx| {
-        let id = s.show.project.templates[0].id.clone();
+        let id = s.project.templates[0].id.clone();
         s.add_item(&id, cx);
         s.add_item(&id, cx);
         s.select_item(Some(0), cx);
     });
-    let names = |view: &gpui::Entity<Studio>, cx: &mut VisualTestContext| view.read_with(cx, |s, _| s.show.project.rundown.iter().map(|i| i.name.clone()).collect::<Vec<_>>());
+    let names = |view: &gpui::Entity<Studio>, cx: &mut VisualTestContext| view.read_with(cx, |s, _| s.project.rundown.iter().map(|i| i.name.clone()).collect::<Vec<_>>());
     let before = names(&view, cx);
     // Typed, then another row clicked: no Enter, and rows take no focus.
     type_into(cx, "field-ItemName", "Guest");
@@ -1453,9 +1453,9 @@ fn a_name_layer_or_out_time_typed_is_kept_when_another_item_is_cued_or_taken(cx:
     type_into(cx, "field-ItemName", "Host");
     type_into(cx, "field-ItemLayer", "3");
     click(cx, "take");
-    let (names, layer) = view.read_with(cx, |s, _| (s.show.project.rundown.iter().map(|i| i.name.clone()).collect::<Vec<_>>(), s.show.project.rundown[1].layer));
+    let (names, layer) = view.read_with(cx, |s, _| (s.project.rundown.iter().map(|i| i.name.clone()).collect::<Vec<_>>(), s.project.rundown[1].layer));
     assert_eq!((names, layer), (vec!["Guest".to_string(), "Host".to_string()], 3));
-    assert_eq!(view.read_with(cx, |s, _| s.show.playout.on_air()), vec![(3, s_id(&view, cx, 1))], "taken on the layer typed");
+    assert_eq!(view.read_with(cx, |s, _| s.playout.on_air()), vec![(3, s_id(&view, cx, 1))], "taken on the layer typed");
 }
 
 #[gpui::test]
@@ -1524,10 +1524,10 @@ fn an_animation_ends_on_its_last_frame_however_late_the_tick(cx: &mut gpui::Test
         let t = s.current_template().unwrap();
         (t.in_length(), t.id.clone())
     });
-    let ix = view.read_with(cx, |s, _| s.show.project.rundown.iter().position(|i| i.template == id).unwrap());
+    let ix = view.read_with(cx, |s, _| s.project.rundown.iter().position(|i| i.template == id).unwrap());
     assert!(length > 0.0, "{id} comes in");
     view.update(cx, |s, cx| {
-        s.show.clock.set(1.0);
+        s.clock.set(1.0);
         s.take_item(ix, cx);
     });
     // Ticks while it moves, then one long after its end with none between.
@@ -1535,8 +1535,8 @@ fn an_animation_ends_on_its_last_frame_however_late_the_tick(cx: &mut gpui::Test
     let end = 1.0 + length + 3.0;
     let (finished, midway) = view.read_with(cx, |s, _| {
         let mut r = crate::render::Renderer::new();
-        let (w, h) = (s.show.project.width, s.show.project.height);
-        (r.render(&s.show.playout.scene(&s.show.project, &s.feeds, end, 0.0), w, h), r.render(&s.show.playout.scene(&s.show.project, &s.feeds, 1.0 + length / 2.0, 0.0), w, h))
+        let (w, h) = (s.project.width, s.project.height);
+        (r.render(&s.playout.scene(&s.project, &s.feeds, end, 0.0), w, h), r.render(&s.playout.scene(&s.project, &s.feeds, 1.0 + length / 2.0, 0.0), w, h))
     });
     assert!(finished.bgra != midway.bgra, "the end differs from the middle");
     set_time(&view, cx, end);
@@ -1559,7 +1559,7 @@ fn a_remotes_take_goes_to_air_and_is_drawn_with_the_window_never_ticking(cx: &mu
         s.set_motion(Way::In, crate::graphic::Motion::Fade, cx);
         // A remote can only set a field the template has.
         let t = s.template.clone().unwrap();
-        s.show.project.templates.iter_mut().find(|x| x.id == t).unwrap().fields.push(crate::graphic::FieldDef { name: "Name".into(), default: String::new(), other: Default::default() });
+        s.edit_project(cx, |p| p.templates.iter_mut().find(|x| x.id == t).unwrap().fields.push(crate::graphic::FieldDef { name: "Name".into(), default: String::new(), other: Default::default() }));
         let id = s.current_template().unwrap().id.clone();
         s.add_item(&id, cx);
         s.add_item(&id, cx);
@@ -1569,7 +1569,7 @@ fn a_remotes_take_goes_to_air_and_is_drawn_with_the_window_never_ticking(cx: &mu
     // What a listener does with a remote's messages, on its own thread:
     // a value set, the cued entry taken. The window is not told and does
     // not tick; only the clock moves on, to the animation's end.
-    let (stage, clock) = view.read_with(cx, |s, _| (s.show.stage.clone(), s.show.clock.clone()));
+    let (stage, clock) = view.read_with(cx, |s, _| (s.stage.clone(), s.clock.clone()));
     let end = 5.0 + length + 1.0;
     std::thread::spawn(move || {
         clock.set(5.0);
@@ -1579,24 +1579,24 @@ fn a_remotes_take_goes_to_air_and_is_drawn_with_the_window_never_ticking(cx: &mu
     })
     .join()
     .unwrap();
-    assert!(view.read_with(cx, |s, _| s.show.playout.is_empty() && s.item == Some(0)), "the window has not looked yet");
+    assert!(view.read_with(cx, |s, _| s.playout.is_empty() && s.item == Some(0)), "the window has not looked yet");
     // The picture as it is once the shape is fully in reaches the engine.
     let finished = view.read_with(cx, |s, _| {
         let mut on_air = Playout::default();
-        on_air.take(&s.show.project, 0, 5.0);
-        crate::render::Renderer::new().render(&on_air.scene(&s.show.project, &s.feeds, end, 0.0), s.show.project.width, s.show.project.height)
+        on_air.take(&s.project, 0, 5.0);
+        crate::render::Renderer::new().render(&on_air.scene(&s.project, &s.feeds, end, 0.0), s.project.width, s.project.height)
     });
     assert!(finished.bgra.iter().any(|b| *b != 0), "something is drawn");
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while view.read_with(cx, |s, _| s.show.engine.latest().is_none_or(|p| p.bgra != finished.bgra)) {
+    while view.read_with(cx, |s, _| s.engine.latest().is_none_or(|p| p.bgra != finished.bgra)) {
         assert!(std::time::Instant::now() < deadline, "the take was never drawn");
         std::thread::sleep(Duration::from_millis(10));
     }
-    assert!(view.read_with(cx, |s, _| s.show.playout.is_empty() && s.program.as_ref().is_none_or(|(p, _)| p.bgra != finished.bgra)), "and the window still has not looked");
+    assert!(view.read_with(cx, |s, _| s.playout.is_empty() && s.program.as_ref().is_none_or(|(p, _)| p.bgra != finished.bgra)), "and the window still has not looked");
     // At its next tick the window catches up: what is on air, the next
     // entry cued, and the value the remote set, in the project.
     set_time(&view, cx, end);
-    let (on_air, cued, name, dirty) = view.read_with(cx, |s, _| (s.show.playout.on_air(), s.item, s.show.project.rundown[0].fields.get("Name").cloned(), s.doc.dirty));
+    let (on_air, cued, name, dirty) = view.read_with(cx, |s, _| (s.playout.on_air(), s.item, s.project.rundown[0].fields.get("Name").cloned(), s.doc.dirty));
     assert_eq!((on_air.len(), cued, name.as_deref(), dirty), (1, Some(1), Some("Ada"), true));
     assert!(view.read_with(cx, |s, _| s.program.as_ref().is_some_and(|(p, _)| p.bgra == finished.bgra)), "and its program monitor shows the picture");
 }
@@ -1614,7 +1614,7 @@ fn kept_files_that_were_set_aside_are_said_in_the_status_bar(cx: &mut gpui::Test
     assert!(text.starts_with("The project kept from last time was not opened (") && text.contains("; it is set aside as working.rejected.json. This computer's settings file was not opened (") && text.ends_with("; it is set aside as settings.rejected.json"), "{text}");
     // The window starts from an empty project, and the file it could not
     // read is beside where it was.
-    assert!(view.read_with(cx, |s, _| *s.show.project == crate::graphic::Project::default() && s.doc.file.is_none()));
+    assert!(view.read_with(cx, |s, _| *s.project == crate::graphic::Project::default() && s.doc.file.is_none()));
     assert!(dir.join("working.rejected.json").exists() && dir.join("settings.rejected.json").exists());
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -1634,18 +1634,18 @@ fn the_preview_and_the_designer_are_the_picture_that_goes_to_air(cx: &mut gpui::
     cx.simulate_keystrokes(&secondary("2"));
     view.update(cx, |s, cx| s.select_item(Some(ix), cx));
     settle(&view, cx, 1.0);
-    let preview = view.read_with(cx, |s, _| s.show.engine.shown(Shown::Preview).map(|(_, p)| p)).expect("a preview");
+    let preview = view.read_with(cx, |s, _| s.engine.shown(Shown::Preview).map(|(_, p)| p)).expect("a preview");
     // Taken, and long past its animation: the picture air gets. The clock
     // stands, so once nothing moves nothing more is drawn: the picture
     // that stays is the one at 30 s.
     view.update(cx, |s, cx| s.take_item(ix, cx));
-    view.update(cx, |s, _| s.show.clock.set(30.0));
+    view.update(cx, |s, _| s.clock.set(30.0));
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     let mut last: Option<(Arc<Picture>, std::time::Instant)> = None;
     let on_air = loop {
         assert!(std::time::Instant::now() < deadline, "air never settled");
         std::thread::sleep(Duration::from_millis(5));
-        let Some(p) = view.read_with(cx, |s, _| s.show.engine.latest()) else { continue };
+        let Some(p) = view.read_with(cx, |s, _| s.engine.latest()) else { continue };
         match &last {
             Some((q, since)) if Arc::ptr_eq(q, &p) => {
                 if since.elapsed() > Duration::from_millis(200) {
@@ -1661,6 +1661,6 @@ fn the_preview_and_the_designer_are_the_picture_that_goes_to_air(cx: &mut gpui::
     // values in.
     cx.simulate_keystrokes(&secondary("1"));
     settle(&view, cx, 30.0);
-    let design = view.read_with(cx, |s, _| s.show.engine.shown(Shown::Design).map(|(_, p)| p)).expect("the designer's picture");
+    let design = view.read_with(cx, |s, _| s.engine.shown(Shown::Design).map(|(_, p)| p)).expect("the designer's picture");
     assert!(design.bgra == on_air.bgra, "the designer and air differ");
 }

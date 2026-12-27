@@ -12,7 +12,7 @@ use super::*;
 
 impl Studio {
     pub(in crate::ui) fn current_template(&self) -> Option<&Template> {
-        self.template.as_deref().and_then(|id| self.show.project.template(id))
+        self.template.as_deref().and_then(|id| self.project.template(id))
     }
 
     pub(in crate::ui) fn current_layer(&self) -> Option<&Layer> {
@@ -22,10 +22,16 @@ impl Studio {
     /// Change the template in the designer.
     pub(in crate::ui) fn edit_template(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Template)) {
         let Some(id) = self.template.clone() else { return };
-        let Some(t) = self.show.project.templates.iter_mut().find(|t| t.id == id) else { return };
-        f(t);
-        sync_fields(t);
-        self.layer = self.layer.filter(|l| *l < t.layers.len());
+        if self.project.template(&id).is_none() {
+            return;
+        }
+        let layers = self.edit_project(cx, |p| {
+            let t = p.templates.iter_mut().find(|t| t.id == id)?;
+            f(t);
+            sync_fields(t);
+            Some(t.layers.len())
+        });
+        self.layer = self.layer.filter(|l| *l < layers.unwrap_or(0));
         self.changed(cx);
     }
 
@@ -65,7 +71,7 @@ impl Studio {
         let mut out = std::collections::BTreeMap::new();
         let Some(t) = self.current_template() else { return out };
         out.extend(t.fields.iter().map(|f| (f.name.clone(), f.default.clone())));
-        if let Some(i) = self.item.and_then(|i| self.show.project.rundown.get(i)).filter(|i| i.template == t.id) {
+        if let Some(i) = self.item.and_then(|i| self.project.rundown.get(i)).filter(|i| i.template == t.id) {
             out.extend(i.fields.iter().map(|(k, v)| (k.clone(), v.clone())));
         }
         out
@@ -82,16 +88,16 @@ impl Studio {
 
     pub(in crate::ui) fn new_template(&mut self, preset: Preset, cx: &mut Context<Self>) {
         self.commit_editing(cx);
-        let id = self.show.project.next_template_id();
-        let mut t = presets::template(preset, id.clone(), self.show.project.width, self.show.project.height);
+        let id = self.project.next_template_id();
+        let mut t = presets::template(preset, id.clone(), self.project.width, self.project.height);
         // Names stay unique: "Lower third 2".
         let base = t.name.clone();
         let mut n = 1;
-        while self.show.project.templates.iter().any(|o| o.name == t.name) {
+        while self.project.templates.iter().any(|o| o.name == t.name) {
             n += 1;
             t.name = format!("{base} {n}");
         }
-        self.show.project.templates.push(t);
+        self.edit_project(cx, |p| p.templates.push(t));
         self.template = Some(id);
         self.select_only(None);
         self.changed(cx);
@@ -102,10 +108,12 @@ impl Studio {
         if name.is_empty() {
             return;
         }
-        if let Some(t) = self.show.project.templates.iter_mut().find(|t| t.id == id)
-            && t.name != name
-        {
-            t.name = name.to_string();
+        if self.project.template(id).is_some_and(|t| t.name != name) {
+            self.edit_project(cx, |p| {
+                if let Some(t) = p.templates.iter_mut().find(|t| t.id == id) {
+                    t.name = name.to_string();
+                }
+            });
             self.changed(cx);
         }
     }
@@ -120,10 +128,10 @@ impl Studio {
     pub(in crate::ui) fn duplicate_template(&mut self, cx: &mut Context<Self>) {
         self.commit_editing(cx);
         let Some(mut t) = self.current_template().cloned() else { return };
-        t.id = self.show.project.next_template_id();
+        t.id = self.project.next_template_id();
         t.name = format!("{} copy", t.name);
         self.template = Some(t.id.clone());
-        self.show.project.templates.push(t);
+        self.edit_project(cx, |p| p.templates.push(t));
         self.changed(cx);
     }
 
@@ -131,15 +139,15 @@ impl Studio {
     /// it.
     pub(in crate::ui) fn delete_template(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.template.clone() else { return };
-        let used = self.show.project.rundown.iter().filter(|i| i.template == id).count();
+        let used = self.project.rundown.iter().filter(|i| i.template == id).count();
         if used > 0 {
             self.set_notice(format!("{used} rundown {} this template; remove {} first", if used == 1 { "item uses" } else { "items use" }, if used == 1 { "it" } else { "them" }), true);
             cx.notify();
             return;
         }
-        let at = self.show.project.templates.iter().position(|t| t.id == id).unwrap_or(0);
-        self.show.project.templates.retain(|t| t.id != id);
-        self.template = self.show.project.templates.get(at.min(self.show.project.templates.len().saturating_sub(1))).map(|t| t.id.clone());
+        let at = self.project.templates.iter().position(|t| t.id == id).unwrap_or(0);
+        self.edit_project(cx, |p| p.templates.retain(|t| t.id != id));
+        self.template = self.project.templates.get(at.min(self.project.templates.len().saturating_sub(1))).map(|t| t.id.clone());
         self.select_only(None);
         self.changed(cx);
     }
@@ -147,7 +155,7 @@ impl Studio {
     /// Add a layer of `kind` ("text", "shape", "image", "ticker", "clock")
     /// on top, and select it.
     pub(in crate::ui) fn add_layer(&mut self, kind: &str, cx: &mut Context<Self>) {
-        let layer = presets::new_layer(kind, self.show.project.width, self.show.project.height);
+        let layer = presets::new_layer(kind, self.project.width, self.project.height);
         self.add_layer_value(layer, cx);
     }
 
@@ -312,7 +320,7 @@ impl Studio {
         let Some(t) = self.current_template() else { return };
         // Each layer as it shows: text sized to itself by its text.
         let boxes: Vec<(usize, crate::graphic::Frame)> = sel.iter().filter_map(|i| t.layers.get(*i).map(|l| (*i, self.box_of(*i, l)))).collect();
-        let area = if boxes.len() > 1 { canvas::bounds(boxes.iter().map(|(_, f)| *f)) } else { Some(crate::graphic::Frame { x: 0.0, y: 0.0, w: self.show.project.width as f32, h: self.show.project.height as f32 }) };
+        let area = if boxes.len() > 1 { canvas::bounds(boxes.iter().map(|(_, f)| *f)) } else { Some(crate::graphic::Frame { x: 0.0, y: 0.0, w: self.project.width as f32, h: self.project.height as f32 }) };
         let Some(b) = area else { return };
         self.edit_template(cx, |t| {
             for (i, f) in &boxes {
@@ -536,7 +544,7 @@ impl Studio {
 
     /// A ticker's items typed in, or from a feed.
     pub(in crate::ui) fn set_ticker_from_feed(&mut self, feed: bool, cx: &mut Context<Self>) {
-        let first_feed = self.show.project.feeds.first().map(|f| format!("{}:A", f.name)).unwrap_or_default();
+        let first_feed = self.project.feeds.first().map(|f| format!("{}:A", f.name)).unwrap_or_default();
         self.edit_layer(cx, |l| {
             if let LayerKind::Ticker { items, .. } = &mut l.kind {
                 *items = match (items.clone(), feed) {

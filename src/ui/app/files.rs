@@ -48,33 +48,33 @@ impl Samples {
 
 impl Studio {
     fn is_empty(&self) -> bool {
-        self.show.project.templates.is_empty() && self.show.project.rundown.is_empty()
+        self.project.templates.is_empty() && self.project.rundown.is_empty()
     }
 
     /// Put `project` in place, with nothing on air.
-    pub(super) fn load_project(&mut self, project: Project, file: Option<PathBuf>) {
-        self.show.load(project);
+    pub(super) fn load_project(&mut self, project: Project, file: Option<PathBuf>, cx: &mut Context<Self>) {
+        self.with_show(cx, |s| s.load(project));
         self.doc.file = file;
         self.doc.dirty = false;
         self.doc.edits += 1;
         self.doc.generation += 1;
-        self.template = self.show.project.templates.first().map(|t| t.id.clone());
+        self.template = self.project.templates.first().map(|t| t.id.clone());
         self.layer = None;
         self.item = None;
         self.editing = None;
         self.reload_feeds();
-        self.show.project_stale = true;
-        self.publish();
+        self.with_show(cx, |s| s.project_stale = true);
+        self.publish(cx);
         self.design_stale = true;
     }
 
     /// Replace the project, asking first unless there is nothing to lose.
     fn replace_project(&mut self, project: Project, file: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         // Loading takes everything off air, which is a loss too, saved or not.
-        let on_air = !self.show.stage.on_air().0.is_empty();
+        let on_air = !self.stage.on_air().0.is_empty();
         let unsaved = !self.is_empty() && self.doc.dirty;
         if !on_air && !unsaved {
-            self.load_project(project, file);
+            self.load_project(project, file, cx);
             self.apply_settings(cx);
             cx.notify();
             return;
@@ -94,7 +94,7 @@ impl Studio {
         cx.spawn_in(window, async move |this, cx| {
             if answer.await == Ok(0) {
                 let _ = this.update(cx, |this, cx| {
-                    this.load_project(project, file);
+                    this.load_project(project, file, cx);
                     this.apply_settings(cx);
                     cx.notify();
                 });
@@ -139,7 +139,7 @@ impl Studio {
     fn chosen_samples(&self) -> Option<(Project, String)> {
         let s = self.samples.as_ref()?;
         let theme = &THEMES[s.theme];
-        Some((samples::sample(s.set, theme, self.show.project.width, self.show.project.height), format!("{} in {}", s.set.label(), theme.name)))
+        Some((samples::sample(s.set, theme, self.project.width, self.project.height), format!("{} in {}", s.set.label(), theme.name)))
     }
 
     /// Open the chosen samples as a new, unsaved project.
@@ -154,22 +154,22 @@ impl Studio {
         let Some((samples, what)) = self.chosen_samples() else { return };
         let mut ids = std::collections::BTreeMap::new();
         for mut t in samples.templates {
-            let id = self.show.project.next_template_id();
+            let id = self.project.next_template_id();
             ids.insert(t.id.clone(), id.clone());
             t.id = id;
             // Names stay unique: "Name strap 2".
             let base = t.name.clone();
             let mut n = 1;
-            while self.show.project.templates.iter().any(|o| o.name == t.name) {
+            while self.project.templates.iter().any(|o| o.name == t.name) {
                 n += 1;
                 t.name = format!("{base} {n}");
             }
-            self.show.project.templates.push(t);
+            self.edit_project(cx, |p| p.templates.push(t));
         }
         for mut item in samples.rundown {
-            item.id = self.show.project.next_item_id();
+            item.id = self.project.next_item_id();
             item.template = ids.get(&item.template).cloned().unwrap_or(item.template);
-            self.show.project.rundown.push(item);
+            self.edit_project(cx, |p| p.rundown.push(item));
         }
         self.close_samples(cx);
         self.template = ids.values().next().cloned().or(self.template.take());
@@ -184,7 +184,7 @@ impl Studio {
     pub(super) fn draw_sample_previews(&mut self, window: &mut Window) -> bool {
         if self.samples_closing {
             self.samples_closing = false;
-            self.show.engine.forget(|s| matches!(s, Shown::Sample(_)));
+            self.engine.forget(|s| matches!(s, Shown::Sample(_)));
             if let Some(s) = self.samples.take() {
                 for old in s.previews {
                     let _ = window.drop_image(old);
@@ -193,7 +193,7 @@ impl Studio {
             return true;
         }
         let Some(s) = self.samples.as_ref() else { return false };
-        let want = (s.set, s.theme, self.show.project.width, self.show.project.height);
+        let want = (s.set, s.theme, self.project.width, self.project.height);
         if s.drawn == Some(want) {
             return false;
         }
@@ -204,7 +204,7 @@ impl Studio {
                 .templates
                 .iter()
                 .enumerate()
-                .map(|(i, t)| self.show.engine.ask(Shown::Sample(i), Playout::still(&project, &t.id, None, &crate::graphic::text::NoData, local), project.width, project.height))
+                .map(|(i, t)| self.engine.ask(Shown::Sample(i), Playout::still(&project, &t.id, None, &crate::graphic::text::NoData, local), project.width, project.height))
                 .collect();
             if let Some(s) = self.samples.as_mut() {
                 s.asked = Some((want, counts));
@@ -212,7 +212,7 @@ impl Studio {
             return false;
         }
         let Some((_, counts)) = s.asked.as_ref() else { return false };
-        let drawn: Option<Vec<_>> = counts.iter().enumerate().map(|(i, n)| self.show.engine.shown(Shown::Sample(i)).filter(|(m, _)| m == n).map(|(_, p)| p)).collect();
+        let drawn: Option<Vec<_>> = counts.iter().enumerate().map(|(i, n)| self.engine.shown(Shown::Sample(i)).filter(|(m, _)| m == n).map(|(_, p)| p)).collect();
         let Some(drawn) = drawn else { return false };
         let previews = drawn.iter().map(|p| super::to_render_image(p)).collect();
         if let Some(s) = self.samples.as_mut() {
@@ -313,8 +313,8 @@ impl Studio {
         let path = project::with_extension(path);
         let from = self.doc.file.as_deref().and_then(Path::parent);
         let project = match path.parent() {
-            Some(to) => self.show.project.moved(from, to).into_owned(),
-            None => self.show.project.clone(),
+            Some(to) => self.project.moved(from, to).into_owned(),
+            None => (*self.project).clone(),
         };
         self.save_queue.push_back(SaveJob { project, path, edits: self.doc.edits, generation: self.doc.generation });
         self.start_save(cx);
@@ -363,7 +363,7 @@ impl Studio {
                 if generation == self.doc.generation {
                     let moved = self.doc.file.as_deref() != Some(path.as_path());
                     if moved && let Some(to) = path.parent() {
-                        self.moved_to_folder(to);
+                        self.moved_to_folder(to, cx);
                     }
                     self.doc.file = Some(path);
                     // Edits made while it was written are not in the file.
@@ -378,8 +378,8 @@ impl Studio {
             Err(e) => self.set_notice(format!("Not saved: {e:#}"), true),
         }
         // Kept again, with its file and whether it is saved as they are now.
-        self.show.project_stale = true;
-        self.publish();
+        self.with_show(cx, |s| s.project_stale = true);
+        self.publish(cx);
         cx.notify();
     }
 
@@ -387,23 +387,25 @@ impl Studio {
     /// project and in every state undo and redo can put back, are made
     /// for it, so they find the same pictures. Not an edit: the project
     /// shows as it did.
-    fn moved_to_folder(&mut self, to: &Path) {
+    fn moved_to_folder(&mut self, to: &Path, cx: &mut Context<Self>) {
         let from = self.doc.file.as_deref().and_then(Path::parent).map(Path::to_path_buf);
-        let from = from.as_deref();
-        if let std::borrow::Cow::Owned(p) = self.show.project.moved(from, to) {
-            *self.show.project = p;
-        }
-        self.show.history.map(|p| match p.moved(from, to) {
-            std::borrow::Cow::Owned(p) => Some(Arc::new(p)),
-            std::borrow::Cow::Borrowed(_) => None,
+        self.with_show(cx, |s| {
+            let from = from.as_deref();
+            if let std::borrow::Cow::Owned(p) = s.project.moved(from, to) {
+                *s.project_mut() = p;
+            }
+            s.history.map(|p| match p.moved(from, to) {
+                std::borrow::Cow::Owned(p) => Some(Arc::new(p)),
+                std::borrow::Cow::Borrowed(_) => None,
+            });
         });
     }
 
     /// Read the feeds again, as the project lists them.
     pub(in crate::ui) fn reload_feeds(&mut self) {
-        self.feeds = crate::data::Live::new(&self.show.project.feeds, self.doc.file.as_deref().and_then(Path::parent));
+        self.feeds = crate::data::Live::new(&self.project.feeds, self.doc.file.as_deref().and_then(Path::parent));
         self.feeds_seen = self.feeds.version();
-        self.show.stage.set_feeds(self.feeds.reader());
+        self.stage.set_feeds(self.feeds.reader());
         self.design_stale = true;
         self.preview_stale = true;
     }
@@ -424,19 +426,19 @@ impl Studio {
             let stem = path.file_stem().map_or("Feed".into(), |s| s.to_string_lossy().replace([':', '{', '}'], " "));
             let mut name = stem.clone();
             let mut n = 1;
-            while self.show.project.feeds.iter().any(|f| f.name == name) {
+            while self.project.feeds.iter().any(|f| f.name == name) {
                 n += 1;
                 name = format!("{stem} {n}");
             }
-            self.show.project.feeds.push(Feed { name, path: path.clone(), sheet: String::new(), other: Default::default() });
+            self.edit_project(cx, |p| p.feeds.push(Feed { name, path: path.clone(), sheet: String::new(), other: Default::default() }));
         }
         self.reload_feeds();
         self.changed(cx);
     }
 
     pub(in crate::ui) fn remove_feed(&mut self, ix: usize, cx: &mut Context<Self>) {
-        if ix < self.show.project.feeds.len() {
-            self.show.project.feeds.remove(ix);
+        if ix < self.project.feeds.len() {
+            self.edit_project(cx, |p| p.feeds.remove(ix));
             self.editing = None;
             self.reload_feeds();
             self.changed(cx);
@@ -445,8 +447,7 @@ impl Studio {
 
     /// Change the canvas size; templates keep their layout in pixels.
     pub(in crate::ui) fn set_canvas(&mut self, (w, h): (u32, u32), cx: &mut Context<Self>) {
-        self.show.project.width = w;
-        self.show.project.height = h;
+        self.edit_project(cx, |p| (p.width, p.height) = (w, h));
         self.changed(cx);
     }
 }

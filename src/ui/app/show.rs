@@ -17,15 +17,18 @@ use crate::time::Clock;
 
 pub struct Show {
     /// Counted, so handing it to the stage at each tick knows whether it
-    /// changed without comparing the whole of it.
-    pub project: Counted<Project>,
+    /// changed without comparing the whole of it; shared, so the window,
+    /// history and the stage hold the same copy until it is changed
+    /// (`project_mut`).
+    pub project: Counted<Arc<Project>>,
     /// Changes to the project, to undo and redo.
     pub history: History,
     /// What is on air, as the stage last had it: for the window to show.
     pub playout: Playout,
     /// What is on air: playout, moved on and drawn by the render thread.
     pub stage: Stage,
-    pub engine: Engine,
+    /// Shared with the window, which shows its pictures.
+    pub engine: Arc<Engine>,
     /// The clock everything on air is timed by (in tests, one that stands
     /// where the test sets it).
     pub clock: Clock,
@@ -37,9 +40,6 @@ pub struct Show {
     pub project_stale: bool,
     /// The project's count of changes when the stage was last handed it.
     sent: Option<u64>,
-    /// The copy a change has just made for history, for `publish` to hand
-    /// over rather than make another.
-    pub(super) fresh: Option<Arc<Project>>,
     /// The cued item as the stage last had it from here, or here from it.
     pub(super) cue_sent: Option<usize>,
     /// The last of the remotes' sets put in the project.
@@ -56,9 +56,10 @@ impl Show {
     /// opens outputs with `opener`, timed by `clock`.
     pub fn new(project: Project, opener: Opener, clock: Clock) -> Self {
         let stage = Stage::new(clock.clone());
-        let engine = Engine::start(opener, clock.clone(), stage.clone());
+        let engine = Arc::new(Engine::start(opener, clock.clone(), stage.clone()));
+        let project = Arc::new(project);
         Show {
-            history: History::new(&Arc::new(project.clone())),
+            history: History::new(&project),
             project: Counted::new(project),
             playout: Playout::default(),
             stage,
@@ -68,7 +69,6 @@ impl Show {
             on_air_changed: false,
             project_stale: false,
             sent: None,
-            fresh: None,
             cue_sent: None,
             sets_through: 0,
             fed: BTreeMap::new(),
@@ -84,6 +84,12 @@ impl Show {
         self.on_air(on_air);
     }
 
+    /// The project, to change: copied first if the window, history or the
+    /// stage holds it.
+    pub fn project_mut(&mut self) -> &mut Project {
+        Arc::make_mut(&mut self.project)
+    }
+
     /// Seconds on the show's clock.
     pub fn now(&self) -> f64 {
         self.clock.now()
@@ -92,22 +98,20 @@ impl Show {
     /// The user changed the project: one step to undo, and the copy made
     /// for it is the one handed to the stage and kept.
     pub fn changed(&mut self) {
-        let now = Arc::new((*self.project).clone());
+        let now = Arc::clone(&self.project);
         // A fed value the user has changed is no longer the remote's.
         self.fed.retain(|(item, field), value| now.rundown.iter().find(|i| i.id == *item).is_none_or(|i| i.fields.get(field) == Some(value)));
         self.history.changed(&now);
-        self.fresh = Some(now);
     }
 
     /// Put `project` in place, with nothing on air and nothing to undo.
     pub fn load(&mut self, project: Project) {
         let now = self.now();
         self.act(now, |p| p.clear());
-        let first = Arc::new(project.clone());
+        let first = Arc::new(project);
         self.history = History::new(&first);
         self.fed.clear();
-        self.fresh = Some(first);
-        *self.project = project;
+        *self.project = first;
         self.project_stale = true;
     }
 
@@ -127,8 +131,7 @@ impl Show {
         // whenever it may have changed, whatever changed it. (Counted, not
         // compared: this runs at every tick.)
         let keep = std::mem::take(&mut self.project_stale);
-        let fresh = self.fresh.take();
-        let project = (keep || self.sent != Some(self.project.changes())).then(|| fresh.unwrap_or_else(|| Arc::new((*self.project).clone())));
+        let project = (keep || self.sent != Some(self.project.changes())).then(|| Arc::clone(&self.project));
         let handed = project.is_some();
         if let Some(p) = &project {
             if keep {
@@ -169,13 +172,14 @@ impl Show {
     /// them back. Whether any changed the project.
     pub fn put_sets(&mut self, sets: &[Set]) -> bool {
         let mut set = false;
-        for s in sets.iter().filter(|s| s.seq > self.sets_through) {
+        let through = self.sets_through;
+        for s in sets.iter().filter(|s| s.seq > through) {
             let has = |p: &Project, i: &Item| i.id == s.item && p.template(&i.template).is_some_and(|t| t.fields.iter().any(|f| f.name == s.field));
-            let project = &*self.project;
-            if let Some(ix) = project.rundown.iter().position(|i| has(project, i))
+            let project = Arc::clone(&self.project);
+            if let Some(ix) = project.rundown.iter().position(|i| has(&project, i))
                 && project.rundown[ix].fields.get(&s.field) != Some(&s.value)
             {
-                self.project.rundown[ix].fields.insert(s.field.clone(), s.value.clone());
+                self.project_mut().rundown[ix].fields.insert(s.field.clone(), s.value.clone());
                 self.fed.insert((s.item, s.field.clone()), s.value.clone());
                 set = true;
             }
@@ -184,9 +188,8 @@ impl Show {
         if set {
             // The copy the stage is handed is the one the next change is
             // measured from.
-            let now = Arc::new((*self.project).clone());
+            let now = Arc::clone(&self.project);
             self.history.moved_to(&now);
-            self.fresh = Some(now);
             self.project_stale = true;
         }
         set
@@ -196,7 +199,7 @@ impl Show {
     /// changed since its last state.
     fn project_arc(&self) -> Arc<Project> {
         let last = self.history.current();
-        if **last == *self.project { last.clone() } else { Arc::new((*self.project).clone()) }
+        if Arc::ptr_eq(last, &self.project) || **last == **self.project { last.clone() } else { Arc::clone(&self.project) }
     }
 
     /// Undo the last change; whether there was one.
@@ -218,22 +221,19 @@ impl Show {
     /// Put an earlier (or later) state of the project in place, with what
     /// remotes have set since laid over it.
     fn restore(&mut self, project: Arc<Project>) {
-        *self.project = (*project).clone();
-        let mut fed = false;
+        *self.project = project;
         for ((item, field), value) in &self.fed {
             let known = |p: &Project, i: &Item| p.template(&i.template).is_some_and(|t| t.fields.iter().any(|f| f.name == *field));
             let project = &*self.project;
             if let Some(ix) = project.rundown.iter().position(|i| i.id == *item && known(project, i))
                 && project.rundown[ix].fields.get(field) != Some(value)
             {
-                self.project.rundown[ix].fields.insert(field.clone(), value.clone());
-                fed = true;
+                Arc::make_mut(&mut *self.project).rundown[ix].fields.insert(field.clone(), value.clone());
             }
         }
         // The state history holds is the one handed to the stage.
-        let project = if fed { Arc::new((*self.project).clone()) } else { project };
-        self.history.moved_to(&project);
-        self.fresh = Some(project);
+        let now = Arc::clone(&self.project);
+        self.history.moved_to(&now);
         // Items no longer in the rundown go from air at once.
         self.project_stale = true;
     }
@@ -269,7 +269,7 @@ mod tests {
         show.start(false);
         // An edit is a step to undo, and the stage has it.
         let name = show.project.rundown[0].name.clone();
-        show.project.rundown[0].name = "Renamed".into();
+        show.project_mut().rundown[0].name = "Renamed".into();
         show.changed();
         assert!(show.publish(&doc, None, false, None));
         assert_eq!(show.stage.project().rundown[0].name, "Renamed");

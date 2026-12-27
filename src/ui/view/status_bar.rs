@@ -9,10 +9,10 @@ impl Studio {
     /// running (and when it is tried again), or what is on.
     pub(in crate::ui) fn output_status(&self) -> (String, bool) {
         let outputs: Vec<&str> = crate::output::Kind::available().into_iter().filter(|k| self.output_on(*k)).map(|k| k.label()).collect();
-        let problems = self.show.engine.problems();
+        let problems = self.engine.problems();
         let screen = self.screen_problems.values().next();
         match problems.iter().next() {
-            _ if self.show.engine.fault().is_some() => (format!("Not drawing: {}", self.show.engine.fault().unwrap_or_default()), true),
+            _ if self.engine.fault().is_some() => (format!("Not drawing: {}", self.engine.fault().unwrap_or_default()), true),
             Some((k, e)) => (format!("{}: {e}", k.label()), true),
             None if screen.is_some() => (format!("Display: {}", screen.map(|r| r.text(std::time::Instant::now())).unwrap_or_default()), true),
             None if outputs.is_empty() => ("No outputs".to_string(), false),
@@ -35,7 +35,7 @@ impl Studio {
             .border_t_1()
             .border_color(Theme::border_variant())
             .text_xs()
-            .child(item(format!("{} × {}", self.show.project.width, self.show.project.height), false))
+            .child(item(format!("{} × {}", self.project.width, self.project.height), false))
             .child(item(output.0, output.1))
             .children(feeds.iter().next().map(|(name, e)| item(format!("{name}: {e}"), true)))
             .children(self.remote_status().map(|s| item(s, false)))

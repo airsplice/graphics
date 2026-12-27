@@ -24,7 +24,6 @@ impl Studio {
         let now = self.now();
         let me = cx.entity();
         let rows = self
-            .show
             .project
             .rundown
             .clone()
@@ -32,10 +31,10 @@ impl Studio {
             .enumerate()
             .map(|(i, item)| {
                 let on = self.item == Some(i);
-                let phase = self.show.playout.phase(item.id, now);
+                let phase = self.playout.phase(item.id, now);
                 let changed = self.can_update(i);
                 let cued = on;
-                let template = self.show.project.template(&item.template).map_or("Template missing".to_string(), |t| t.name.clone());
+                let template = self.project.template(&item.template).map_or("Template missing".to_string(), |t| t.name.clone());
                 let (state_color, state_tip) = match phase {
                     Some(Phase::In | Phase::On) => (Some(Theme::error()), "On air"),
                     Some(Phase::Out) => (Some(Theme::warning()), "Going out"),
@@ -109,7 +108,7 @@ impl Studio {
                     .into_any_element()
             })
             .collect::<Vec<_>>();
-        let templates: Vec<(String, String)> = self.show.project.templates.iter().map(|t| (t.id.clone(), t.name.clone())).collect();
+        let templates: Vec<(String, String)> = self.project.templates.iter().map(|t| (t.id.clone(), t.name.clone())).collect();
         let me = cx.entity();
         let add = tool_button("item-add", Icon::Plus, "Add an item").disabled(templates.is_empty()).debug_selector(|| "item-add".into()).dropdown_menu(move |menu: PopupMenu, _, _| {
             let mut menu = menu;
@@ -124,7 +123,7 @@ impl Studio {
             .pb(px(8.))
             .flex()
             .flex_col()
-            .when(self.show.project.rundown.is_empty(), |el| el.child(div().px(px(4.)).py(px(8.)).text_sm().text_color(Theme::text_placeholder()).child("Empty")))
+            .when(self.project.rundown.is_empty(), |el| el.child(div().px(px(4.)).py(px(8.)).text_sm().text_color(Theme::text_placeholder()).child("Empty")))
             .children(rows);
         div()
             .relative()
@@ -150,7 +149,7 @@ impl Studio {
     }
 
     fn render_program(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let (cw, ch) = (self.show.project.width as f32, self.show.project.height as f32);
+        let (cw, ch) = (self.project.width as f32, self.project.height as f32);
         let room_w = (f32::from(window.viewport_size().width) - self.pane(Pane::Rundown) - self.pane(Pane::Item) - 64.0).max(160.0);
         let room_h = (f32::from(window.viewport_size().height) - 34.0 - 24.0 - 64.0 - 140.0).max(90.0);
         // Preview and program side by side, or one above the other when
@@ -164,12 +163,12 @@ impl Studio {
             Monitors::Automatic => (stacked, false),
         };
         let k = k.max(0.02);
-        let on_air = self.show.playout.on_air();
+        let on_air = self.playout.on_air();
         let layers = on_air
             .iter()
             .map(|(layer, id)| {
                 let layer = *layer;
-                let name = self.show.project.item(*id).map_or(String::new(), |i| i.name.clone());
+                let name = self.project.item(*id).map_or(String::new(), |i| i.name.clone());
                 div()
                     .flex()
                     .items_center()
@@ -184,7 +183,7 @@ impl Studio {
             .collect::<Vec<_>>();
         let can_take = self.item.is_some();
         let live = !on_air.is_empty();
-        let selected = self.item.and_then(|i| self.show.project.rundown.get(i)).map(|i| i.name.clone());
+        let selected = self.item.and_then(|i| self.project.rundown.get(i)).map(|i| i.name.clone());
         let monitor = |id: &'static str, title: String, dot: Option<gpui::Hsla>, edge: gpui::Hsla, image: Option<std::sync::Arc<gpui::RenderImage>>, extra: Option<AnyElement>| {
             div()
                 .flex()
@@ -249,7 +248,7 @@ impl Studio {
                     .gap(px(8.))
                     .child(Button::new("take").label("Take").icon(glyph(Icon::Play)).primary().disabled(!can_take).tooltip("Take the cued item (Enter or Space)").debug_selector(|| "take".into()).on_click(cx.listener(|this, _, window, cx| this.take(&Take, window, cx))))
                     .child(Button::new("take-out").label("Out").icon(glyph(Icon::Stop)).disabled(!live).tooltip("Take out what was taken last (Shift-Enter)").debug_selector(|| "take-out".into()).on_click(cx.listener(|this, _, window, cx| this.take_out(&TakeOut, window, cx))))
-                    .child(Button::new("skip").label("Skip").icon(glyph(Icon::Next)).disabled(self.show.project.rundown.is_empty()).tooltip("Cue the next item without taking it (Down)").debug_selector(|| "skip".into()).on_click(cx.listener(|this, _, window, cx| this.select_down(&SelectDown, window, cx))))
+                    .child(Button::new("skip").label("Skip").icon(glyph(Icon::Next)).disabled(self.project.rundown.is_empty()).tooltip("Cue the next item without taking it (Down)").debug_selector(|| "skip".into()).on_click(cx.listener(|this, _, window, cx| this.select_down(&SelectDown, window, cx))))
                     .child(Button::new("all-out").label("All out").danger().disabled(!live).tooltip("Take everything out (Cmd-Backspace)").debug_selector(|| "all-out".into()).on_click(cx.listener(|this, _, window, cx| this.all_out(&AllOut, window, cx)))),
             )
             .child(div().w(px((cw * k).clamp(320., 520.))).flex().flex_col().children(layers))
@@ -257,8 +256,8 @@ impl Studio {
     }
 
     fn render_item(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let item = self.item.and_then(|i| self.show.project.rundown.get(i)).cloned();
-        let fields = item.as_ref().and_then(|i| self.show.project.template(&i.template)).map(|t| t.fields.clone()).unwrap_or_default();
+        let item = self.item.and_then(|i| self.project.rundown.get(i)).cloned();
+        let fields = item.as_ref().and_then(|i| self.project.template(&i.template)).map(|t| t.fields.clone()).unwrap_or_default();
         let mut body: Vec<AnyElement> = Vec::new();
         if item.is_some() {
             body.push(section("Item", Vec::new()).into_any_element());

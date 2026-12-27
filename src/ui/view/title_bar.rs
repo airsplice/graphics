@@ -23,8 +23,11 @@ impl Studio {
             }
         }));
         // What is on air, at a glance from any view.
-        let on_air = self.show.playout.on_air().len();
-        let (can_undo, can_redo) = (self.show.history.can_undo() || self.editing.is_some(), self.show.history.can_redo());
+        let on_air = self.playout.on_air().len();
+        let (can_undo, can_redo) = {
+            let h = &self.show.read(cx).history;
+            (h.can_undo() || self.editing.is_some(), h.can_redo())
+        };
         div()
             .id("title-bar")
             .h(px(38.))

@@ -35,10 +35,10 @@ impl Studio {
                 Kind::Spout => s.spout,
             })
             .collect();
-        self.show.engine.configure(OutputSettings { on, split: s.split, name: self.output_name() });
+        self.engine.configure(OutputSettings { on, split: s.split, name: self.output_name() });
         self.apply_remote(cx);
         self.doc.keep_settings(&self.settings);
-        self.show.stage.redraw();
+        self.stage.redraw();
         cx.notify();
     }
 
@@ -215,7 +215,7 @@ impl Studio {
         self.remote_wanted = Some(config.clone());
         // Commands go to the stage from the listener's own thread, timed
         // from then; the window takes in what they did at its next tick.
-        let events = self.show.stage.listener(self.remote_tx.clone());
+        let events = self.stage.listener(self.remote_tx.clone());
         let before = self.remote_job.take();
         let executor = cx.background_executor().clone();
         self.remote_job = Some(cx.spawn(async move |this, cx| {
@@ -252,7 +252,7 @@ impl Studio {
         use crate::remote::Event;
         match event {
             Event::Command(c) => {
-                self.show.stage.command(c);
+                self.stage.command(c);
                 self.take_in(cx);
             }
             Event::Receiving(source, on) => {

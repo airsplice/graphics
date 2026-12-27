@@ -46,8 +46,8 @@ impl Studio {
             LayerKind::Text { style, .. } | LayerKind::Ticker { style, .. } | LayerKind::Clock { style, .. } => Some(style),
             _ => None,
         });
-        let item = self.item.and_then(|i| self.show.project.rundown.get(i));
-        let item_template = item.and_then(|i| self.show.project.template(&i.template));
+        let item = self.item.and_then(|i| self.project.rundown.get(i));
+        let item_template = item.and_then(|i| self.project.template(&i.template));
         let anim = |w: Way| layer.map(|l| if w == Way::In { l.animate_in } else { l.animate_out });
         match field {
             Field::TemplateName => self.current_template().map(|t| t.name.clone()).unwrap_or_default(),
@@ -116,8 +116,8 @@ impl Studio {
                 (Some(i), Some(def)) => i.fields.get(&def.name).cloned().unwrap_or_else(|| def.default.clone()),
                 _ => String::new(),
             },
-            Field::FeedName(i) => self.show.project.feeds.get(i).map(|f| f.name.clone()).unwrap_or_default(),
-            Field::FeedSheet(i) => self.show.project.feeds.get(i).map(|f| f.sheet.clone()).unwrap_or_default(),
+            Field::FeedName(i) => self.project.feeds.get(i).map(|f| f.name.clone()).unwrap_or_default(),
+            Field::FeedSheet(i) => self.project.feeds.get(i).map(|f| f.sheet.clone()).unwrap_or_default(),
             Field::OutputName => self.settings.name.clone(),
             Field::OscPort => self.settings.osc_port.to_string(),
             Field::OscAddress => self.settings.osc_address.clone(),
@@ -355,12 +355,12 @@ impl Studio {
             self.apply_settings(cx);
             return Ok(());
         }
-        let mut p = self.show.project.clone();
+        let mut p = (*self.project).clone();
         let applied = self.set_field(&mut p, field, text)?;
-        if p == *self.show.project {
+        if p == *self.project {
             return Ok(());
         }
-        *self.show.project = p;
+        self.edit_project(cx, |q| *q = p);
         if applied == Applied::Feeds {
             self.reload_feeds();
         }
@@ -376,13 +376,13 @@ impl Studio {
     pub(in crate::ui) fn design_project(&self) -> std::borrow::Cow<'_, Project> {
         let mut out: Option<Project> = None;
         if let Some((field, text)) = &self.preview {
-            let mut p = self.show.project.clone();
+            let mut p = (*self.project).clone();
             if self.set_field(&mut p, *field, text).is_ok() {
                 out = Some(p);
             }
         }
         if let Some(e) = &self.editing {
-            let p = out.get_or_insert_with(|| self.show.project.clone());
+            let p = out.get_or_insert_with(|| (*self.project).clone());
             let raw = escape(&e.text);
             self.layer_in(p, |l| {
                 if let LayerKind::Text { text, .. } = &mut l.kind {
@@ -392,7 +392,7 @@ impl Studio {
         }
         match out {
             Some(p) => std::borrow::Cow::Owned(p),
-            None => std::borrow::Cow::Borrowed(&self.show.project),
+            None => std::borrow::Cow::Borrowed(&self.project),
         }
     }
 

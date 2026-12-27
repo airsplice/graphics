@@ -347,15 +347,15 @@ impl Studio {
             Pick::Easing(_) => [(Easing::EaseOut, "Ease out"), (Easing::EaseIn, "Ease in"), (Easing::EaseInOut, "Ease in and out"), (Easing::Linear, "Linear")].iter().map(|(e, l)| Choice::new(*l, format!("{e:?}"))).collect(),
             Pick::Clock => vec![Choice::new("Time of day", "0"), Choice::new("Countdown", "1"), Choice::new("Count up", "2")],
             Pick::Fit => vec![Choice::new("Fit", "Contain"), Choice::new("Fill", "Cover"), Choice::new("Stretch", "Stretch")],
-            Pick::TickerFeed => self.show.project.feeds.iter().map(|f| Choice::new(f.name.clone(), f.name.clone())).collect(),
+            Pick::TickerFeed => self.project.feeds.iter().map(|f| Choice::new(f.name.clone(), f.name.clone())).collect(),
             Pick::OnTake => {
-                let layer = self.item.and_then(|i| self.show.project.rundown.get(i)).map_or(1, |i| i.layer);
+                let layer = self.item.and_then(|i| self.project.rundown.get(i)).map_or(1, |i| i.layer);
                 vec![Choice::new(format!("Replace layer {layer}"), "Replace"), Choice::new("Clear all", "Clear")]
             }
             Pick::Canvas => SIZES.iter().map(|(w, h)| Choice::new(format!("{w} × {h}"), format!("{w}x{h}"))).collect(),
             Pick::FeedSheet(i) => {
                 let mut out = vec![Choice::new("First sheet", "")];
-                if let Some(f) = self.show.project.feeds.get(i) {
+                if let Some(f) = self.project.feeds.get(i) {
                     out.extend(self.feeds.contents().sheets(&f.name).into_iter().map(|n| Choice::new(n.clone(), n)));
                     // A sheet asked for that the file does not have, shown as it is.
                     if !f.sheet.is_empty() && !out.iter().any(|c| c.value.as_ref() == f.sheet) {
@@ -401,9 +401,9 @@ impl Studio {
                 Some(LayerKind::Ticker { items: TickerItems::Feed(f), .. }) => f.split_once(':').map_or(f.clone(), |(n, _)| n.to_string()),
                 _ => String::new(),
             },
-            Pick::Canvas => format!("{}x{}", self.show.project.width, self.show.project.height),
-            Pick::OnTake => self.item.and_then(|i| self.show.project.rundown.get(i)).map(|i| format!("{:?}", i.on_take)).unwrap_or_default(),
-            Pick::FeedSheet(i) => self.show.project.feeds.get(i).map(|f| f.sheet.clone()).unwrap_or_default(),
+            Pick::Canvas => format!("{}x{}", self.project.width, self.project.height),
+            Pick::OnTake => self.item.and_then(|i| self.project.rundown.get(i)).map(|i| format!("{:?}", i.on_take)).unwrap_or_default(),
+            Pick::FeedSheet(i) => self.project.feeds.get(i).map(|f| f.sheet.clone()).unwrap_or_default(),
         }
     }
 
@@ -455,10 +455,8 @@ impl Studio {
             }
             Pick::OnTake => {
                 let on_take = if value == "Clear" { crate::graphic::OnTake::Clear } else { crate::graphic::OnTake::Replace };
-                if let Some(item) = self.item.and_then(|i| self.show.project.rundown.get_mut(i))
-                    && item.on_take != on_take
-                {
-                    item.on_take = on_take;
+                if let Some(i) = self.item.filter(|i| self.project.rundown.get(*i).is_some_and(|item| item.on_take != on_take)) {
+                    self.edit_project(cx, |p| p.rundown[i].on_take = on_take);
                     self.changed(cx);
                 }
             }
