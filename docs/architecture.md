@@ -56,7 +56,8 @@ rayon's pool, which draws a layer's pixels in parallel, is used from the
 render thread and from the UI thread (the designer's canvas and
 previews); it is not one of this app's threads.
 
-Saving a project to its file is written on GPUI's background executor.
+Saving a project to its file is written on GPUI's background executor,
+and opening one is read there.
 
 ### The stage
 

@@ -224,14 +224,26 @@ impl Studio {
         .detach();
     }
 
+    /// Read the project at `path` on the background executor (a big file,
+    /// or one on a slow disk, does not hold the window up), then put it in
+    /// place as Open does.
     pub(in crate::ui) fn open_path(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        match project::load(path) {
-            Ok(p) => self.replace_project(p, Some(path.to_path_buf()), window, cx),
-            Err(e) => {
-                self.set_notice(format!("Not opened: {e:#}"), true);
-                cx.notify();
-            }
-        }
+        let path = path.to_path_buf();
+        let read = cx.background_executor().spawn({
+            let path = path.clone();
+            async move { project::load(&path) }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let loaded = read.await;
+            let _ = this.update_in(cx, |this, window, cx| match loaded {
+                Ok(p) => this.replace_project(p, Some(path), window, cx),
+                Err(e) => {
+                    this.set_notice(format!("Not opened: {e:#}"), true);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     pub(in crate::ui) fn save_project(&mut self, _: &SaveProject, window: &mut Window, cx: &mut Context<Self>) {

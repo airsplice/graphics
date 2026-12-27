@@ -506,7 +506,10 @@ fn fields_read_data_feeds_and_projects_save(cx: &mut gpui::TestAppContext) {
     view.update_in(cx, |s, window, cx| {
         s.doc.dirty = false;
         s.open_path(&file, window, cx);
+        // Read in the background: nothing has changed yet.
+        assert_eq!(s.project.width, 1280);
     });
+    cx.run_until_parked();
     assert_eq!(view.read_with(cx, |s, _| s.project.clone()), saved);
     let _ = std::fs::remove_dir_all(dir);
 }
