@@ -443,62 +443,6 @@ fn remotes_take_cue_and_fill_in_entries(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
-fn a_remote_set_of_a_field_the_template_lacks_is_ignored_and_a_set_is_not_an_undo_step(cx: &mut gpui::TestAppContext) {
-    use crate::remote::{Command, Event};
-    let (view, cx) = studio(cx, no_outputs);
-    view.update(cx, |s, cx| {
-        s.new_template(crate::graphic::presets::Preset::LowerThird, cx);
-        let id = s.template.clone().unwrap();
-        s.add_item(&id, cx);
-    });
-    let set = |field: &str, value: &str| Event::Command(Command::Set { entry: 1, field: field.into(), value: value.into() });
-    view.update(cx, |s, cx| s.remote_event(set("Nonsense", "x"), cx));
-    assert!(view.read_with(cx, |s, _| !s.project.rundown[0].fields.contains_key("Nonsense")), "not stored");
-    // A user's change, then a remote's sets, then undo: the user's change
-    // goes, the remote's value stays, and the sets took no undo steps.
-    view.update(cx, |s, cx| {
-        s.rename_item(0, "Renamed", cx);
-        s.doc.dirty = false;
-    });
-    for i in 0..300 {
-        view.update(cx, |s, cx| s.remote_event(set("Name", &format!("v{i}")), cx));
-    }
-    assert!(view.read_with(cx, |s, _| s.doc.dirty && *s.stage.project() == *s.project), "kept and saved with the project");
-    view.update_in(cx, |s, window, cx| s.undo(&Undo, window, cx));
-    let (name, set_to) = view.read_with(cx, |s, _| (s.project.rundown[0].name.clone(), s.project.rundown[0].fields["Name"].clone()));
-    assert_eq!((name.as_str(), set_to.as_str()), ("Lower third", "v299"), "undo took back the rename, not the set");
-    view.update_in(cx, |s, window, cx| s.redo(&Redo, window, cx));
-    assert_eq!(view.read_with(cx, |s, _| (s.project.rundown[0].name.clone(), s.project.rundown[0].fields["Name"].clone())), ("Renamed".to_string(), "v299".to_string()));
-}
-
-#[gpui::test]
-fn a_value_typed_over_a_remotes_is_the_users_and_undo_and_redo_treat_it_so(cx: &mut gpui::TestAppContext) {
-    use crate::remote::{Command, Event};
-    let (view, cx) = studio(cx, no_outputs);
-    view.update(cx, |s, cx| {
-        s.new_template(crate::graphic::presets::Preset::LowerThird, cx);
-        let id = s.template.clone().unwrap();
-        s.add_item(&id, cx);
-        s.item = Some(0);
-    });
-    let name = |cx: &mut VisualTestContext| view.read_with(cx, |s, _| s.project.rundown[0].fields["Name"].clone());
-    let set = |value: &str| Event::Command(Command::Set { entry: 1, field: "Name".into(), value: value.into() });
-    view.update(cx, |s, cx| s.remote_event(set("fed"), cx));
-    let at = view.read_with(cx, |s, _| s.project.template(&s.project.rundown[0].template).unwrap().fields.iter().position(|f| f.name == "Name").unwrap());
-    view.update(cx, |s, cx| s.apply_field(Field::ItemField(at), "typed", cx).unwrap());
-    assert_eq!(name(cx), "typed");
-    view.update_in(cx, |s, window, cx| s.undo(&Undo, window, cx));
-    assert_eq!(name(cx), "fed", "undo takes the typing back to what the remote had set");
-    view.update_in(cx, |s, window, cx| s.redo(&Redo, window, cx));
-    assert_eq!(name(cx), "typed", "and redo brings the typing back: the remote's value does not cover it");
-    // A set after the typing is the remote's again, and outlasts an undo.
-    view.update(cx, |s, cx| s.remote_event(set("fed again"), cx));
-    view.update_in(cx, |s, window, cx| s.undo(&Undo, window, cx));
-    assert_eq!(name(cx), "fed again");
-    assert!(view.read_with(cx, |s, cx| Arc::ptr_eq(&s.stage.project(), s.show.read(cx).history.current()) && *s.stage.project() == *s.project), "the copy handed to the stage is the one history holds");
-}
-
-#[gpui::test]
 fn fields_read_data_feeds_and_projects_save(cx: &mut gpui::TestAppContext) {
     let dir = std::env::temp_dir().join(format!("airsplice-graphics-ui-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -887,37 +831,6 @@ fn opening_or_creating_a_project_with_something_on_air_asks_first(cx: &mut gpui:
     view.update_in(cx, |s, window, cx| s.new_project(&NewProject, window, cx));
     cx.run_until_parked();
     assert!(!cx.has_pending_prompt());
-}
-
-#[gpui::test]
-fn an_edit_makes_one_copy_that_history_the_stage_and_the_kept_project_share(cx: &mut gpui::TestAppContext) {
-    let (view, cx) = studio(cx, no_outputs);
-    view.update(cx, |s, cx| {
-        s.new_template(crate::graphic::presets::Preset::Blank, cx);
-        let id = s.template.clone().unwrap();
-        s.add_item(&id, cx);
-        s.rename_item(0, "Renamed", cx);
-    });
-    assert!(view.read_with(cx, |s, cx| Arc::ptr_eq(&s.stage.project(), s.show.read(cx).history.current())), "the copy handed to the stage is the one history holds");
-    view.update_in(cx, |s, window, cx| s.undo(&Undo, window, cx));
-    assert!(view.read_with(cx, |s, cx| s.project.rundown[0].name != "Renamed" && Arc::ptr_eq(&s.stage.project(), s.show.read(cx).history.current()) && *s.stage.project() == *s.project));
-}
-
-#[gpui::test]
-fn the_stage_is_handed_the_project_when_it_is_changed_however_and_not_at_an_idle_tick(cx: &mut gpui::TestAppContext) {
-    let (view, cx) = studio(cx, no_outputs);
-    view.update(cx, |s, cx| s.new_template(crate::graphic::presets::Preset::Blank, cx));
-    set_time(&view, cx, 1.0);
-    let handed = view.read_with(cx, |s, _| s.stage.project());
-    // Ticks with nothing changed hand nothing over.
-    set_time(&view, cx, 2.0);
-    set_time(&view, cx, 3.0);
-    assert!(view.read_with(cx, |s, _| Arc::ptr_eq(&s.stage.project(), &handed)));
-    // Changed without an edit (a layer while it is dragged): handed over
-    // at the next tick all the same.
-    view.update(cx, |s, cx| s.edit_project(cx, |p| p.width = 1280));
-    set_time(&view, cx, 4.0);
-    assert_eq!(view.read_with(cx, |s, _| s.stage.project().width), 1280);
 }
 
 #[test]

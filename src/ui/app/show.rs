@@ -302,4 +302,95 @@ mod tests {
         show.publish(&doc, None, false, None);
         assert!(show.playout.is_empty());
     }
+
+    /// A show with no window, started, and the document it publishes for.
+    fn show() -> (Show, Document) {
+        let (doc, ..) = Document::open(None);
+        let mut show = Show::new(project(), no_outputs, Clock::standing(0.0));
+        show.start(false);
+        (show, doc)
+    }
+
+    /// What a remote's set does: the set handed to the stage, then taken in.
+    fn remote_set(show: &mut Show, field: &str, value: &str) -> bool {
+        show.stage.command(Command::Set { entry: 1, field: field.into(), value: value.into() });
+        let sets = show.stage.news().sets;
+        show.put_sets(&sets)
+    }
+
+    /// A user's edit of the item's `Name` field, as typing into it makes.
+    fn type_name(show: &mut Show, value: &str) {
+        show.project_mut().rundown[0].fields.insert("Name".into(), value.into());
+        show.changed();
+    }
+
+    #[test]
+    fn a_remote_set_of_a_field_the_template_lacks_is_ignored_and_a_set_is_not_an_undo_step() {
+        let (mut show, doc) = show();
+        assert!(!remote_set(&mut show, "Nonsense", "x"));
+        assert!(!show.project.rundown[0].fields.contains_key("Nonsense"), "not stored");
+        // A user's change, then a remote's sets, then undo: the user's change
+        // goes, the remote's value stays, and the sets took no undo steps.
+        let name = show.project.rundown[0].name.clone();
+        show.project_mut().rundown[0].name = "Renamed".into();
+        show.changed();
+        for i in 0..300 {
+            remote_set(&mut show, "Name", &format!("v{i}"));
+            show.publish(&doc, None, false, None);
+        }
+        assert_eq!(*show.stage.project(), **show.project, "handed to the stage with the project");
+        assert!(show.undo());
+        let item = &show.project.rundown[0];
+        assert_eq!((item.name.as_str(), item.fields["Name"].as_str()), (name.as_str(), "v299"), "undo took back the rename, not the set");
+        assert!(!show.undo());
+        assert!(show.redo());
+        let item = &show.project.rundown[0];
+        assert_eq!((item.name.as_str(), item.fields["Name"].as_str()), ("Renamed", "v299"));
+    }
+
+    #[test]
+    fn a_value_typed_over_a_remotes_is_the_users_and_undo_and_redo_treat_it_so() {
+        let (mut show, doc) = show();
+        let name = |show: &Show| show.project.rundown[0].fields["Name"].clone();
+        remote_set(&mut show, "Name", "fed");
+        type_name(&mut show, "typed");
+        assert!(show.undo());
+        assert_eq!(name(&show), "fed", "undo takes the typing back to what the remote had set");
+        assert!(show.redo());
+        assert_eq!(name(&show), "typed", "and redo brings the typing back: the remote's value does not cover it");
+        // A set after the typing is the remote's again, and outlasts an undo.
+        remote_set(&mut show, "Name", "fed again");
+        assert!(show.undo());
+        assert_eq!(name(&show), "fed again");
+        show.publish(&doc, None, false, None);
+        assert!(Arc::ptr_eq(&show.stage.project(), show.history.current()) && *show.stage.project() == **show.project, "the copy handed to the stage is the one history holds");
+    }
+
+    #[test]
+    fn an_edit_makes_one_copy_that_history_the_stage_and_the_project_share() {
+        let (mut show, doc) = show();
+        show.project_mut().rundown[0].name = "Renamed".into();
+        show.changed();
+        show.publish(&doc, None, false, None);
+        assert!(Arc::ptr_eq(&show.stage.project(), show.history.current()) && Arc::ptr_eq(show.history.current(), &show.project), "the copy handed to the stage is the one history holds");
+        assert!(show.undo());
+        show.publish(&doc, None, false, None);
+        assert!(show.project.rundown[0].name != "Renamed" && Arc::ptr_eq(&show.stage.project(), show.history.current()) && Arc::ptr_eq(show.history.current(), &show.project));
+    }
+
+    #[test]
+    fn the_stage_is_handed_the_project_when_it_is_changed_however_and_not_when_idle() {
+        let (mut show, doc) = show();
+        show.publish(&doc, None, false, None);
+        let handed = show.stage.project();
+        // Publishing with nothing changed hands nothing over.
+        assert!(!show.publish(&doc, None, false, None));
+        assert!(!show.publish(&doc, None, false, None));
+        assert!(Arc::ptr_eq(&show.stage.project(), &handed));
+        // Changed without an edit (a layer while it is dragged): handed over
+        // all the same.
+        show.project_mut().width = 1280;
+        assert!(show.publish(&doc, None, false, None));
+        assert_eq!(show.stage.project().width, 1280);
+    }
 }
