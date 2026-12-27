@@ -62,7 +62,7 @@ impl Studio {
         self.layer = None;
         self.item = None;
         self.editing = None;
-        self.reload_feeds();
+        self.reload_feeds(cx);
         self.with_show(cx, |s| s.project_stale = true);
         self.publish(cx);
         self.design_stale = true;
@@ -370,7 +370,7 @@ impl Studio {
                     self.doc.dirty = self.doc.edits != edits;
                     // Relative feed paths follow the file; outputs its name.
                     if moved {
-                        self.reload_feeds();
+                        self.reload_feeds(cx);
                         self.apply_settings(cx);
                     }
                 }
@@ -402,10 +402,10 @@ impl Studio {
     }
 
     /// Read the feeds again, as the project lists them.
-    pub(in crate::ui) fn reload_feeds(&mut self) {
-        self.feeds = crate::data::Live::new(&self.project.feeds, self.doc.file.as_deref().and_then(Path::parent));
+    pub(in crate::ui) fn reload_feeds(&mut self, cx: &mut Context<Self>) {
+        let folder = self.doc.file.as_deref().and_then(Path::parent).map(Path::to_path_buf);
+        self.feeds = self.with_show(cx, |s| s.reload_feeds(folder.as_deref()));
         self.feeds_seen = self.feeds.version();
-        self.stage.set_feeds(self.feeds.reader());
         self.design_stale = true;
         self.preview_stale = true;
     }
@@ -432,7 +432,7 @@ impl Studio {
             }
             self.edit_project(cx, |p| p.feeds.push(Feed { name, path: path.clone(), sheet: String::new(), other: Default::default() }));
         }
-        self.reload_feeds();
+        self.reload_feeds(cx);
         self.changed(cx);
     }
 
@@ -440,7 +440,7 @@ impl Studio {
         if ix < self.project.feeds.len() {
             self.edit_project(cx, |p| p.feeds.remove(ix));
             self.editing = None;
-            self.reload_feeds();
+            self.reload_feeds(cx);
             self.changed(cx);
         }
     }

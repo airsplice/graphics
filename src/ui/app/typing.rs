@@ -362,7 +362,7 @@ impl Studio {
         }
         self.edit_project(cx, |q| *q = p);
         if applied == Applied::Feeds {
-            self.reload_feeds();
+            self.reload_feeds(cx);
         }
         let layers = self.current_template().map_or(0, |t| t.layers.len());
         self.layer = self.layer.filter(|l| *l < layers);

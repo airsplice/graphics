@@ -4,11 +4,13 @@
 //! tests drive it with no window at all.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::Arc;
 
 use super::Counted;
 use super::document::Document;
 use super::history::History;
+use crate::data::{Live, Reader};
 use crate::graphic::{Item, Project};
 use crate::output::{Engine, Opener};
 use crate::playout::Playout;
@@ -49,13 +51,19 @@ pub struct Show {
     /// them undo or redo puts back. A value the user has since changed is
     /// theirs, and leaves.
     pub(super) fed: BTreeMap<(u32, String), String>,
+    /// The data feeds the project lists, read on their own thread, for the
+    /// stage and the window.
+    feeds: Live,
 }
 
 impl Show {
     /// `project` with nothing on air, drawn and sent by an engine that
-    /// opens outputs with `opener`, timed by `clock`.
-    pub fn new(project: Project, opener: Opener, clock: Clock) -> Self {
+    /// opens outputs with `opener`, timed by `clock`; its feeds' relative
+    /// paths are from `folder`.
+    pub fn new(project: Project, folder: Option<&Path>, opener: Opener, clock: Clock) -> Self {
+        let feeds = Live::new(&project.feeds, folder);
         let stage = Stage::new(clock.clone());
+        stage.set_feeds(feeds.reader());
         let engine = Arc::new(Engine::start(opener, clock.clone(), stage.clone()));
         let project = Arc::new(project);
         Show {
@@ -72,7 +80,21 @@ impl Show {
             cue_sent: None,
             sets_through: 0,
             fed: BTreeMap::new(),
+            feeds,
         }
+    }
+
+    /// The feeds' contents, for the window to draw with.
+    pub fn feeds(&self) -> Reader {
+        self.feeds.reader()
+    }
+
+    /// Read the feeds again, as the project lists them now, with relative
+    /// paths from `folder`; the stage reads the new ones from then.
+    pub fn reload_feeds(&mut self, folder: Option<&Path>) -> Reader {
+        self.feeds = Live::new(&self.project.feeds, folder);
+        self.stage.set_feeds(self.feeds.reader());
+        self.feeds.reader()
     }
 
     /// Hand the stage the project as it was kept (not kept again: it has
@@ -265,7 +287,7 @@ mod tests {
     fn a_show_is_edited_undone_set_by_remotes_and_played_with_no_window() {
         let clock = Clock::standing(0.0);
         let (doc, ..) = Document::open(None);
-        let mut show = Show::new(project(), no_outputs, clock.clone());
+        let mut show = Show::new(project(), None, no_outputs, clock.clone());
         show.start(false);
         // An edit is a step to undo, and the stage has it.
         let name = show.project.rundown[0].name.clone();
@@ -306,7 +328,7 @@ mod tests {
     /// A show with no window, started, and the document it publishes for.
     fn show() -> (Show, Document) {
         let (doc, ..) = Document::open(None);
-        let mut show = Show::new(project(), no_outputs, Clock::standing(0.0));
+        let mut show = Show::new(project(), None, no_outputs, Clock::standing(0.0));
         show.start(false);
         (show, doc)
     }
@@ -392,5 +414,27 @@ mod tests {
         show.project_mut().width = 1280;
         assert!(show.publish(&doc, None, false, None));
         assert_eq!(show.stage.project().width, 1280);
+    }
+
+    #[test]
+    fn feeds_are_read_from_the_projects_folder_for_the_stage_and_again_when_changed() {
+        use crate::graphic::text::Data as _;
+        let dir = std::env::temp_dir().join(format!("airsplice-show-feeds-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        std::fs::write(dir.join("data/scores.csv"), "Team,Score\nHome,3\n").unwrap();
+        std::fs::write(dir.join("data/other.csv"), "Team,Score\nAway,1\n").unwrap();
+        let feed = |path: &str| crate::graphic::Feed { name: "Scores".into(), path: path.into(), sheet: String::new(), other: Default::default() };
+        let mut p = project();
+        p.feeds.push(feed("data/scores.csv"));
+        let mut show = Show::new(p, Some(&dir), no_outputs, Clock::standing(0.0));
+        assert_eq!(show.feeds().value("Scores", "B2").as_deref(), Some("3"), "read from the folder given");
+        let reader = show.reload_feeds(Some(&dir));
+        assert_eq!(reader.value("Scores", "A2").as_deref(), Some("Home"));
+        show.project_mut().feeds[0] = feed("data/other.csv");
+        let reader = show.reload_feeds(Some(&dir));
+        assert_eq!(reader.value("Scores", "A2").as_deref(), Some("Away"), "read again as the project lists them now");
+        assert_eq!(show.feeds().version(), reader.version(), "the window and the stage read the same");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

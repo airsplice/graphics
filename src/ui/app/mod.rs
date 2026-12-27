@@ -50,7 +50,6 @@ pub use design::{Arrange, LineUp};
 pub use field::{CanvasText, Drag, Editing, Field, Held, Hue, PaintOf, Typed, Unit, Way};
 pub use forms::{Choice, Pick, Picker, weight_name};
 
-use crate::data::Live;
 use crate::graphic::Item;
 use crate::output::{self, Opener, Shown};
 use crate::playout::Playout;
@@ -261,7 +260,8 @@ pub struct Studio {
     /// has it, and what it was made for.
     typed: Option<Item>,
     typed_for: Option<(Field, String, Option<usize>)>,
-    pub(super) feeds: Live,
+    /// The show's feeds, as the window reads them.
+    pub(super) feeds: crate::data::Reader,
     /// The feeds' contents shown, by their count of changes.
     feeds_seen: u64,
     /// Measures text with the fonts air is drawn in (the render thread's
@@ -396,9 +396,8 @@ impl Studio {
             }
         });
         let clock = if cfg!(test) { Clock::standing(0.0) } else { Clock::new() };
-        let feeds = Live::new(&project.feeds, doc.file.as_deref().and_then(|f| f.parent()));
-        let show = show::Show::new(project, opener, clock.clone());
-        show.stage.set_feeds(feeds.reader());
+        let show = show::Show::new(project, doc.file.as_deref().and_then(|f| f.parent()), opener, clock.clone());
+        let feeds = show.feeds();
         let (project, stage, engine) = (show.project.clone(), show.stage.clone(), show.engine.clone());
         let show = cx.new(|_| show);
         let observe_show = cx.observe(&show, |this, _, cx| this.sync(cx));
@@ -988,7 +987,7 @@ impl Studio {
         self.also.retain(|l| *l < layers);
         self.item = self.item.filter(|i| *i < self.project.rundown.len());
         if feeds_changed {
-            self.reload_feeds();
+            self.reload_feeds(cx);
         }
         self.doc.dirty = true;
         self.doc.edits += 1;

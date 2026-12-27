@@ -516,6 +516,20 @@ impl Live {
     }
 }
 
+impl Data for Reader {
+    fn folder(&self) -> Option<PathBuf> {
+        self.contents().folder()
+    }
+
+    fn value(&self, feed: &str, reference: &str) -> Option<String> {
+        self.contents().value(feed, reference)
+    }
+
+    fn values(&self, feed: &str, reference: &str) -> Vec<String> {
+        self.contents().values(feed, reference)
+    }
+}
+
 impl Data for Live {
     fn folder(&self) -> Option<PathBuf> {
         self.contents().folder()
