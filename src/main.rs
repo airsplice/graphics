@@ -38,7 +38,7 @@ fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     // The project being worked on and this computer's settings are kept
     // here between launches.
-    let store = dirs::config_dir().map(|d| d.join("airsplice-graphics"));
+    let store = airsplice_file::store::config_dir(dirs::config_dir()).map(|d| d.join("airsplice-graphics"));
 
     Application::new().with_assets(Assets).run(move |cx: &mut App| {
         #[cfg(target_os = "macos")]

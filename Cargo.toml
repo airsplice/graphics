@@ -40,14 +40,14 @@ chrono = { version = "0.4.45", default-features = false, features = ["clock", "s
 # Projects are saved in .airsplice files, the documents Airsplice tools
 # share, under a `graphics` section. The crate is in airsplice-common,
 # fetched by tag.
-airsplice-file = { git = "https://github.com/airsplice/common", tag = "v0.3.0" }
+airsplice-file = { git = "https://github.com/airsplice/common", tag = "v0.3.1" }
 # The palette and small components the apps share, the macOS screen
 # covering, and the allocator setting.
-airsplice-ui = { git = "https://github.com/airsplice/common", tag = "v0.3.0" }
-airsplice-memory = { git = "https://github.com/airsplice/common", tag = "v0.3.0" }
+airsplice-ui = { git = "https://github.com/airsplice/common", tag = "v0.3.1" }
+airsplice-memory = { git = "https://github.com/airsplice/common", tag = "v0.3.1" }
 serde_norway = "0.9.42"
 # Outputs: OMT, shared with airsplice-player and airsplice-display.
-airsplice-omt = { git = "https://github.com/airsplice/common", tag = "v0.3.0" }
+airsplice-omt = { git = "https://github.com/airsplice/common", tag = "v0.3.1" }
 # Data feeds: CSV, and XLSX and ODS spreadsheets (pure Rust); files are
 # watched for changes.
 csv = "1.4.0"
@@ -55,8 +55,8 @@ calamine = "0.38.0"
 notify = "8"
 # Remote control: OSC and MIDI Show Control read (airsplice-remote), MIDI
 # in (airsplice-midi), and sockets shared with other show software.
-airsplice-remote = { git = "https://github.com/airsplice/common", tag = "v0.3.0" }
-airsplice-midi = { git = "https://github.com/airsplice/common", tag = "v0.3.0" }
+airsplice-remote = { git = "https://github.com/airsplice/common", tag = "v0.3.1" }
+airsplice-midi = { git = "https://github.com/airsplice/common", tag = "v0.3.1" }
 socket2 = { version = "0.6.5", features = ["all"] }
 async-channel = "2.5.0"
 
@@ -67,12 +67,12 @@ winresource = "0.1"
 [target.'cfg(target_os = "macos")'.dependencies]
 # Compile GPUI's Metal shaders at launch (no separate Metal Toolchain).
 gpui = { version = "0.2.2", features = ["runtime_shaders"] }
-airsplice-syphon = { git = "https://github.com/airsplice/common", tag = "v0.3.0" }
+airsplice-syphon = { git = "https://github.com/airsplice/common", tag = "v0.3.1" }
 # The Dock icon when run with `cargo run`.
 objc2 = "0.6"
 
 [target.'cfg(target_os = "windows")'.dependencies]
-airsplice-spout = { git = "https://github.com/airsplice/common", tag = "v0.3.0" }
+airsplice-spout = { git = "https://github.com/airsplice/common", tag = "v0.3.1" }
 raw-window-handle = "0.6"
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
@@ -99,6 +99,6 @@ lto = "thin"
 # 4:2:0 video on the GPU on Linux) and the blade-graphics it needs; see
 # vendor/gpui/PATCHED.md there. xattr (via GPUI) no longer builds on Linux
 # with current libc; that is patched there too.
-gpui = { git = "https://github.com/airsplice/common", tag = "v0.3.0" }
-blade-graphics = { git = "https://github.com/airsplice/common", tag = "v0.3.0" }
-xattr = { git = "https://github.com/airsplice/common", tag = "v0.3.0" }
+gpui = { git = "https://github.com/airsplice/common", tag = "v0.3.1" }
+blade-graphics = { git = "https://github.com/airsplice/common", tag = "v0.3.1" }
+xattr = { git = "https://github.com/airsplice/common", tag = "v0.3.1" }
