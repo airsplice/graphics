@@ -337,7 +337,7 @@ impl Studio {
             }
             Pick::Weight => {
                 let family = self.current_style().map(|s| s.font.clone()).unwrap_or_default();
-                let mut weights = if family.trim().is_empty() { Vec::new() } else { self.renderer.weights(family.trim()) };
+                let mut weights = if family.trim().is_empty() { Vec::new() } else { self.measure.weights(family.trim()) };
                 if weights.is_empty() {
                     weights = (1..=9).map(|w| w * 100).collect();
                 }
@@ -455,10 +455,8 @@ impl Studio {
             }
             Pick::OnTake => {
                 let on_take = if value == "Clear" { crate::graphic::OnTake::Clear } else { crate::graphic::OnTake::Replace };
-                if let Some(item) = self.item.and_then(|i| self.project.rundown.get_mut(i))
-                    && item.on_take != on_take
-                {
-                    item.on_take = on_take;
+                if let Some(i) = self.item.filter(|i| self.project.rundown.get(*i).is_some_and(|item| item.on_take != on_take)) {
+                    self.edit_project(cx, |p| p.rundown[i].on_take = on_take);
                     self.changed(cx);
                 }
             }

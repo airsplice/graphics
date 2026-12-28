@@ -1,7 +1,7 @@
 //! The window's state and what the user can do to it. `Studio` is the
-//! root: it owns the project, the stage (what is on air), the render
-//! thread and outputs, the data feeds and remote control, and the models
-//! below.
+//! root: it holds the show (`show::Show`: the project, its history, what
+//! remotes set, the stage and the render engine), the data feeds and
+//! remote control, and the models below.
 //!
 //! What is on air does not wait for the window. Playout is on the stage
 //! (`crate::stage`), moved on and drawn by the render thread at every
@@ -31,6 +31,8 @@ mod files;
 pub mod forms;
 pub mod history;
 mod rundown;
+pub mod remotes;
+pub mod show;
 mod settings;
 mod typing;
 
@@ -38,7 +40,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use gpui::{App, Context, FocusHandle, KeyBinding, RenderImage, Task, Window, actions};
+use gpui::{App, AppContext as _, Context, FocusHandle, KeyBinding, RenderImage, Task, Window, actions};
 
 pub use document::{Document, Monitors, Pane, Panes, Screen, Settings};
 pub use settings::Display;
@@ -48,12 +50,10 @@ pub use design::{Arrange, LineUp};
 pub use field::{CanvasText, Drag, Editing, Field, Held, Hue, PaintOf, Typed, Unit, Way};
 pub use forms::{Choice, Pick, Picker, weight_name};
 
-use crate::data::Live;
-use crate::graphic::{Item, Project};
-use crate::output::{self, Engine, Opener};
+use crate::graphic::Item;
+use crate::output::{self, Opener, Shown};
 use crate::playout::Playout;
-use crate::render::{Picture, Renderer};
-use crate::stage::{Desk, Stage};
+use crate::render::{Measure, Picture};
 use crate::time::Clock;
 
 actions!(
@@ -206,50 +206,74 @@ pub enum View {
     Data,
 }
 
+/// A value that counts the times it is reached to be changed, so whether
+/// it may have changed is known without comparing it: every `&mut` to it,
+/// however it is taken, counts.
+#[derive(Default)]
+pub struct Counted<T> {
+    value: T,
+    changes: u64,
+}
+
+impl<T> Counted<T> {
+    pub fn new(value: T) -> Self {
+        Counted { value, changes: 0 }
+    }
+
+    /// How many times it has been reached to be changed.
+    pub fn changes(&self) -> u64 {
+        self.changes
+    }
+}
+
+impl<T> std::ops::Deref for Counted<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.value
+    }
+}
+
+impl<T> std::ops::DerefMut for Counted<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        self.changes = self.changes.wrapping_add(1);
+        &mut self.value
+    }
+}
+
 pub struct Studio {
-    pub(super) project: Project,
-    pub(super) doc: Document,
-    /// Changes to the project, to undo and redo.
-    pub(super) history: history::History,
-    pub(super) settings: Settings,
-    /// What is on air, as the stage last had it: for the window to show.
+    /// The project, its history, what remotes set and what is on air: the
+    /// model this window draws.
+    pub(super) show: gpui::Entity<show::Show>,
+    /// What the window draws of the show, as it last was: the project and
+    /// what is on air. Taken again whenever the show changes (`sync`, from
+    /// the observer, and at once after the window changes it itself).
+    pub(super) project: Arc<crate::graphic::Project>,
     pub(super) playout: Playout,
-    /// What is on air: playout, moved on and drawn by the render thread.
-    pub(super) stage: Stage,
-    /// The stage's count of changes to what is on air, as last seen, and
-    /// whether it has changed since the last tick.
-    on_air_seen: u64,
-    on_air_changed: bool,
-    /// The project has changed and is to be kept as the working project.
-    project_stale: bool,
-    /// The project as the stage was last handed it.
-    sent: Option<Arc<Project>>,
-    /// The copy a change has just made for history, for `publish` to hand
-    /// over rather than make another.
-    fresh: Option<Arc<Project>>,
-    /// The cued item as the stage last had it from here, or here from it.
-    cue_sent: Option<usize>,
+    /// Handles to the show's stage, engine and clock, which are shared.
+    pub(super) stage: crate::stage::Stage,
+    pub(super) engine: Arc<crate::output::Engine>,
+    pub(super) clock: Clock,
+    _observe_show: gpui::Subscription,
+    /// The show's settings, as it last had them (shared, not copied):
+    /// changed only through the show (`set_settings`).
+    pub(super) settings: Arc<Settings>,
     /// The cued item with what is being typed in its fields, as the stage
     /// has it, and what it was made for.
     typed: Option<Item>,
     typed_for: Option<(Field, String, Option<usize>)>,
-    /// The last of the remotes' sets put in the project.
-    sets_through: u64,
-    /// The field values remotes have set, by item and field: live data,
-    /// kept apart from the states undo holds and laid over whichever of
-    /// them undo or redo puts back. A value the user has since changed is
-    /// theirs, and leaves.
-    fed: BTreeMap<(u32, String), String>,
-    pub(super) engine: Engine,
-    pub(super) feeds: Live,
+    /// The show's feeds, as the window reads them.
+    pub(super) feeds: crate::data::Reader,
     /// The feeds' contents shown, by their count of changes.
     feeds_seen: u64,
-    /// Draws the designer's canvas and the samples' previews, on the
-    /// window's thread.
-    renderer: Renderer,
-    /// The clock everything on air is timed by (in tests, one that stands
-    /// where the test sets it).
-    pub(super) clock: Clock,
+    /// Measures text with the fonts air is drawn in (the render thread's
+    /// renderer, which also draws the window's pictures).
+    measure: Measure,
+    /// The count the designer's picture and preview were last asked for
+    /// at (none: nothing to show), and the count of the picture shown.
+    design_asked: Option<u64>,
+    design_seen: u64,
+    preview_asked: Option<u64>,
+    preview_seen: u64,
     pub(super) focus: FocusHandle,
     pub(super) view: View,
     /// The template shown in the designer, by id.
@@ -333,16 +357,19 @@ pub struct Studio {
     /// The full-screen windows, by display id.
     #[cfg_attr(test, allow(dead_code))]
     pub(super) screens: Vec<(String, gpui::AnyWindowHandle)>,
-    /// Remote control running, as configured.
-    pub(super) remote: Option<(crate::remote::Config, crate::remote::Remote)>,
+    /// Displays whose full-screen window would not open, by display id,
+    /// until it is tried again.
+    pub(super) screen_problems: BTreeMap<String, output::Retry>,
+    /// What the status bar last said of the outputs, to draw it again when
+    /// that changes.
+    problems_shown: Option<String>,
+    /// Remote control: the listeners, and what the status bar says of them.
+    pub(super) remotes: gpui::Entity<remotes::Remotes>,
+    _observe_remotes: gpui::Subscription,
     remote_tx: async_channel::Sender<crate::remote::Event>,
-    /// Sources sending now.
-    receiving: std::collections::BTreeSet<String>,
-    /// Saves to the project file asked for and not yet started, in order.
-    save_queue: std::collections::VecDeque<files::SaveJob>,
-    /// Closed when the save writing now has finished; none when no save is
-    /// writing.
-    save_running: Option<async_channel::Receiver<()>>,
+    /// A save or open dialog is showing: another is not opened over it.
+    pub(super) dialog_open: bool,
+    _show_saved: gpui::Subscription,
     _remote_events: Task<()>,
     _ticker: Task<()>,
     _on_quit: gpui::Subscription,
@@ -368,9 +395,15 @@ impl Studio {
             }
         });
         let clock = if cfg!(test) { Clock::standing(0.0) } else { Clock::new() };
-        let stage = Stage::new(clock.clone());
-        let feeds = Live::new(&project.feeds, doc.file.as_deref().and_then(|f| f.parent()));
-        stage.set_feeds(feeds.reader());
+        let show = show::Show::new(project, doc, settings, opener, clock.clone());
+        let feeds = show.feeds();
+        let settings = show.settings.clone();
+        let (project, stage, engine) = (show.project.clone(), show.stage.clone(), show.engine.clone());
+        let show = cx.new(|_| show);
+        let observe_show = cx.observe(&show, |this, _, cx| this.sync(cx));
+        let show_saved = cx.subscribe(&show, |this, _, saved: &show::Saved, cx| this.saved(saved, cx));
+        let remotes = cx.new(|_| remotes::Remotes::default());
+        let observe_remotes = cx.observe(&remotes, |_, _, cx| cx.notify());
         // What remotes ask for is carried out on the stage as it arrives;
         // only what they say of themselves comes here, for the status bar.
         let (remote_tx, remote_rx) = async_channel::unbounded();
@@ -382,27 +415,23 @@ impl Studio {
             }
         });
         let mut studio = Studio {
-            history: history::History::new(&Arc::new(project.clone())),
+            measure: engine.measure(),
+            show,
             project,
-            doc,
-            settings,
             playout: Playout::default(),
-            engine: Engine::start(opener, clock.clone(), stage.clone()),
             stage,
-            on_air_seen: 0,
-            on_air_changed: false,
-            project_stale: false,
-            sent: None,
-            fresh: None,
-            cue_sent: None,
+            engine,
+            clock,
+            _observe_show: observe_show,
+            settings,
             typed: None,
             typed_for: None,
-            sets_through: 0,
-            fed: BTreeMap::new(),
             feeds_seen: feeds.version(),
             feeds,
-            renderer: Renderer::new(),
-            clock,
+            design_asked: None,
+            design_seen: 0,
+            preview_asked: None,
+            preview_seen: 0,
             focus,
             view: View::Design,
             template: None,
@@ -446,20 +475,23 @@ impl Studio {
             drag: None,
             canvas_bounds: Default::default(),
             screens: Vec::new(),
-            remote: None,
+            screen_problems: BTreeMap::new(),
+            problems_shown: None,
+            remotes,
+            _observe_remotes: observe_remotes,
             remote_tx,
-            receiving: Default::default(),
-            save_queue: Default::default(),
-            save_running: None,
+            dialog_open: false,
+            _show_saved: show_saved,
             _remote_events: remote_events,
             _ticker: ticker,
             // The working project and settings still waiting are written
             // before the app goes. A save that has started gets the moment
             // the app allows on quitting to finish.
-            _on_quit: cx.on_app_quit(|this, _| {
-                this.publish();
-                this.doc.flush();
-                let running = this.save_running.clone();
+            _on_quit: cx.on_app_quit(|this, cx| {
+                this.publish(cx);
+                let show = this.show.read(cx);
+                show.doc.flush();
+                let running = show.save_running.clone();
                 async move {
                     if let Some(running) = running {
                         let _ = running.recv().await;
@@ -468,14 +500,11 @@ impl Studio {
             }),
         };
         studio.template = studio.project.templates.first().map(|t| t.id.clone());
-        studio.families = studio.renderer.families();
+        studio.families = studio.measure.families();
         studio.apply_settings(cx);
-        // The stage is handed the project as it was kept. (Not kept again:
-        // it has not changed.)
-        let project = studio.history.current().clone();
-        studio.sent = Some(project.clone());
-        let on_air = studio.stage.publish(Desk { project: Some(project), auto_advance: studio.settings.auto_advance, ..Desk::default() });
-        studio.on_air(on_air);
+        // The stage is handed the project as it was kept.
+        let auto_advance = studio.settings.auto_advance;
+        studio.with_show(cx, |s| s.start(auto_advance));
         studio
     }
 
@@ -494,11 +523,7 @@ impl Studio {
     pub(super) fn changed(&mut self, cx: &mut Context<Self>) {
         // The one copy an edit makes: kept in history, and then handed to
         // the stage and kept as the working project.
-        let now = Arc::new(self.project.clone());
-        // A fed value the user has changed is no longer the remote's.
-        self.fed.retain(|(item, field), value| now.rundown.iter().find(|i| i.id == *item).is_none_or(|i| i.fields.get(field) == Some(value)));
-        self.history.changed(&now);
-        self.fresh = Some(now);
+        self.with_show(cx, |s| s.changed());
         self.touched(cx);
     }
 
@@ -506,10 +531,8 @@ impl Studio {
     /// stage and redraw. (A change the user made also goes in history; see
     /// `changed`.)
     pub(super) fn touched(&mut self, cx: &mut Context<Self>) {
-        self.doc.dirty = true;
-        self.doc.edits += 1;
-        self.project_stale = true;
-        self.publish();
+        self.with_show(cx, |s| s.touched());
+        self.publish(cx);
         self.design_stale = true;
         self.preview_stale = true;
         cx.notify();
@@ -519,25 +542,14 @@ impl Studio {
     /// project (kept as the working project too, from the same copy), the
     /// cued item, and what is being typed in its fields. The window's copy
     /// of what is on air is brought up to date.
-    pub(super) fn publish(&mut self) {
-        // The stage's project is never other than the window's: handed
-        // over whenever it differs, whatever changed it.
-        let keep = std::mem::take(&mut self.project_stale);
-        let fresh = self.fresh.take();
-        let project = (keep || self.sent.as_deref() != Some(&self.project)).then(|| fresh.unwrap_or_else(|| Arc::new(self.project.clone())));
-        if let Some(p) = &project {
-            if keep {
-                self.doc.keep(p.clone());
-            }
-            self.sent = Some(p.clone());
-        }
+    pub(super) fn publish(&mut self, cx: &mut Context<Self>) {
         // The cued item as a take would find it once what is typed is
         // kept; made again only when what is typed, or the project, has
         // changed.
         let typing = self.preview.clone().filter(|(f, _)| f.of_item()).map(|(f, text)| (f, text, self.item));
-        if typing != self.typed_for || (typing.is_some() && project.is_some()) {
+        if typing != self.typed_for || (typing.is_some() && self.show.read(cx).will_hand()) {
             self.typed = typing.as_ref().and_then(|(field, text, ix)| {
-                let mut p = self.project.clone();
+                let mut p = (*self.project).clone();
                 self.set_field(&mut p, *field, text).ok()?;
                 p.rundown.get((*ix)?).cloned()
             });
@@ -545,33 +557,71 @@ impl Studio {
         }
         // The cue is handed over only when it was changed here: one a
         // remote moved meanwhile is still to be taken in.
-        let cued = (self.item != self.cue_sent).then_some(self.item);
-        self.cue_sent = self.item;
-        let on_air = self.stage.publish(Desk { project, cued, auto_advance: self.settings.auto_advance, typed: self.typed.clone(), through: self.sets_through });
-        self.on_air(on_air);
-    }
-
-    /// The project as it is now, shared with history when nothing has
-    /// changed since its last state.
-    fn project_arc(&self) -> Arc<Project> {
-        let last = self.history.current();
-        if **last == self.project { last.clone() } else { Arc::new(self.project.clone()) }
-    }
-
-    /// What is on air, from the stage: the window's copy.
-    fn on_air(&mut self, (playout, revision): (Playout, u64)) {
-        self.playout = playout;
-        if revision != self.on_air_seen {
-            self.on_air_seen = revision;
-            self.on_air_changed = true;
-        }
+        let (item, auto_advance, typed) = (self.item, self.settings.auto_advance, self.typed.clone());
+        self.show.update(cx, |s, cx| {
+            let cued = (item != s.cue_sent).then_some(item);
+            s.cue_sent = item;
+            // Said only when something was handed over or came back: this
+            // runs at every tick, and the window is drawn again whenever
+            // the show says it changed.
+            if s.publish(cued, auto_advance, typed) || cued.is_some() || s.on_air_news() {
+                cx.notify();
+            }
+        });
+        self.sync(cx);
     }
 
     /// Change what is on air, as of `now`: the window's own takes and
     /// outs.
-    pub(super) fn act(&mut self, now: f64, f: impl FnOnce(&mut Playout)) {
-        let on_air = self.stage.act(now, f);
-        self.on_air(on_air);
+    pub(super) fn act(&mut self, now: f64, f: impl FnOnce(&mut Playout), cx: &mut Context<Self>) {
+        self.with_show(cx, |s| s.act(now, f));
+    }
+
+    /// Change the show, and take what the window draws of it again at
+    /// once (the observer would, but only once this call is over).
+    pub(super) fn with_show<R>(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut show::Show) -> R) -> R {
+        let r = self.show.update(cx, |s, cx| {
+            let r = f(s);
+            cx.notify();
+            r
+        });
+        self.sync(cx);
+        r
+    }
+
+    /// Take what the window draws of the show again: the project and what
+    /// is on air, shared, not copied.
+    pub(super) fn sync(&mut self, cx: &App) {
+        let s = self.show.read(cx);
+        if !Arc::ptr_eq(&self.project, &s.project) {
+            self.project = Arc::clone(&s.project);
+        }
+        if !Arc::ptr_eq(&self.settings, &s.settings) {
+            self.settings = Arc::clone(&s.settings);
+        }
+        self.playout = s.playout.clone();
+    }
+
+    /// Change the settings, through the show. Not kept by itself:
+    /// `apply_settings` or `keep_settings` write them.
+    pub(super) fn set_settings<R>(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Settings) -> R) -> R {
+        self.with_show(cx, |s| f(s.settings_mut()))
+    }
+
+    /// Write the settings where they are kept, off this thread.
+    pub(super) fn keep_settings(&self, cx: &App) {
+        self.show.read(cx).keep_settings();
+    }
+
+    /// The document: the project's file and whether it is saved.
+    pub(super) fn doc<'a>(&self, cx: &'a App) -> &'a Document {
+        &self.show.read(cx).doc
+    }
+
+    /// Change the project: copied first if anything else holds it. Not an
+    /// edit by itself: `changed` or `touched` say what it was.
+    pub(super) fn edit_project<R>(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut crate::graphic::Project) -> R) -> R {
+        self.with_show(cx, |s| f(s.project_mut()))
     }
 
     /// Take in what remotes did on the stage without the window: what is
@@ -586,40 +636,27 @@ impl Studio {
         }
         // Unless another was selected here since: that is the later choice.
         if let Some(cued) = news.cued
-            && self.item == self.cue_sent
+            && self.item == self.show.read(cx).cue_sent
         {
-            self.cue_sent = cued;
+            self.show.update(cx, |s, _| s.cue_sent = cued);
             self.item = cued.filter(|i| *i < self.project.rundown.len());
             self.design_stale = true;
             self.preview_stale = true;
             cx.notify();
         }
-        // Put in the project, and kept and saved with it, but not as an
-        // undo step: a score feed would push the designer's own steps out.
-        // They are remembered apart (`fed`), so an undo or redo, which
-        // puts a whole older state back, does not take them back.
-        let mut set = false;
-        for s in news.sets.iter().filter(|s| s.seq > self.sets_through) {
-            let has = |p: &Project, i: &crate::graphic::Item| i.id == s.item && p.template(&i.template).is_some_and(|t| t.fields.iter().any(|f| f.name == s.field));
-            let project = &self.project;
-            if let Some(ix) = self.project.rundown.iter().position(|i| has(project, i))
-                && self.project.rundown[ix].fields.get(&s.field) != Some(&s.value)
-            {
-                self.project.rundown[ix].fields.insert(s.field.clone(), s.value.clone());
-                self.fed.insert((s.item, s.field.clone()), s.value.clone());
-                set = true;
+        // At every tick, and mostly with nothing to put in: said only when there was.
+        let set = self.show.update(cx, |s, cx| {
+            let set = s.put_sets(&news.sets);
+            if set {
+                cx.notify();
             }
-        }
-        self.sets_through = news.sets.iter().map(|s| s.seq).fold(self.sets_through, u64::max);
+            set
+        });
         if set {
-            // The copy the stage is handed is the one the next change is
-            // measured from.
-            let now = Arc::new(self.project.clone());
-            self.history.moved_to(&now);
-            self.fresh = Some(now);
+            self.sync(cx);
             self.touched(cx);
         } else {
-            self.publish();
+            self.publish(cx);
         }
     }
 
@@ -628,9 +665,9 @@ impl Studio {
     }
 
     /// The name outputs are listed as.
-    pub(super) fn output_name(&self) -> String {
+    pub(super) fn output_name(&self, cx: &App) -> String {
         match self.settings.name.trim() {
-            "" if self.doc.file.is_some() => self.doc.name(),
+            "" if self.doc(cx).file.is_some() => self.doc(cx).name(),
             "" => output::NAME.to_string(),
             n => n.to_string(),
         }
@@ -654,7 +691,7 @@ impl Studio {
         // Preview is program with the next take in it: drawn while program
         // moves, once more when it stops, and when what is on air changed.
         let moving = self.playout.is_moving(&self.project, now);
-        let changed = std::mem::take(&mut self.on_air_changed);
+        let changed = self.show.update(cx, |s, _| s.take_on_air_changed());
         if moving || self.was_moving || changed {
             self.was_moving = moving;
             self.preview_stale = true;
@@ -697,7 +734,18 @@ impl Studio {
         if self.draw_sample_previews(window) {
             redraw = true;
         }
+        // The render thread draws the window's pictures: the ones it has
+        // drawn since are shown.
+        if self.take_pictures(window) {
+            redraw = true;
+        }
         self.sync_screens(window, cx);
+        // An output that failed says when it is tried again, counting down.
+        let problems = Some(self.output_status(cx)).filter(|(_, problem)| *problem).map(|(text, _)| text);
+        if problems != self.problems_shown {
+            self.problems_shown = problems;
+            redraw = true;
+        }
         if redraw {
             cx.notify();
         }
@@ -716,17 +764,63 @@ impl Studio {
     }
 
     /// Playout's preview: program as it will be once the cued item is
-    /// taken, what Take puts on air; or the cued item alone.
+    /// taken, what Take puts on air; or the cued item alone. Drawn by the
+    /// render thread, with the renderer that draws air.
     fn draw_preview(&mut self, window: &mut Window) {
-        let image = self.item.filter(|i| *i < self.project.rundown.len()).map(|ix| {
+        let scene = self.item.filter(|i| *i < self.project.rundown.len()).map(|ix| {
             let base = if self.settings.preview_over_program { self.playout.clone() } else { Playout::default() };
             // With what is being typed in the cued item's fields.
-            let scene = base.after_take(&self.design_project(), ix, &self.feeds, self.now(), Self::local_time());
-            to_render_image(&self.renderer.render(&scene, self.project.width, self.project.height))
+            base.after_take(&self.design_project(), ix, &self.feeds, self.now(), Self::local_time())
         });
-        if let Some(old) = std::mem::replace(&mut self.preview_image, image) {
-            let _ = window.drop_image(old);
+        match scene {
+            Some(scene) => self.preview_asked = Some(self.engine.ask(Shown::Preview, scene, self.project.width, self.project.height)),
+            None => {
+                self.preview_asked = None;
+                self.engine.forget(|s| s == Shown::Preview);
+                if let Some(old) = self.preview_image.take() {
+                    let _ = window.drop_image(old);
+                }
+            }
         }
+    }
+
+    /// Whether every picture the window asked the render thread for is
+    /// drawn and shown (for tests).
+    #[cfg(test)]
+    pub(super) fn pictures_shown(&self) -> bool {
+        let samples = self.samples.as_ref().is_none_or(|s| s.shown());
+        // Feeds read again are in, and taken in by a tick.
+        let feeds = self.feeds.current() && self.feeds_seen == self.feeds.version();
+        feeds && !self.engine.drawing() && self.design_asked.is_none_or(|a| self.design_seen >= a) && self.preview_asked.is_none_or(|a| self.preview_seen >= a) && samples
+    }
+
+    /// Show the designer's picture and preview the render thread has drawn
+    /// since they were last shown. Whether either changed.
+    fn take_pictures(&mut self, window: &mut Window) -> bool {
+        let mut changed = false;
+        if let Some(asked) = self.design_asked
+            && let Some((n, p)) = self.engine.shown(Shown::Design)
+            && n > self.design_seen
+            && n <= asked
+        {
+            self.design_seen = n;
+            if let Some(old) = self.design.replace(to_render_image(&p)) {
+                let _ = window.drop_image(old);
+            }
+            changed = true;
+        }
+        if let Some(asked) = self.preview_asked
+            && let Some((n, p)) = self.engine.shown(Shown::Preview)
+            && n > self.preview_seen
+            && n <= asked
+        {
+            self.preview_seen = n;
+            if let Some(old) = self.preview_image.replace(to_render_image(&p)) {
+                let _ = window.drop_image(old);
+            }
+            changed = true;
+        }
+        changed
     }
 
     /// A still's tickers as they will be a few seconds in, moving on.
@@ -738,8 +832,12 @@ impl Studio {
         }
     }
 
+    /// The designer's picture, asked of the render thread, and the marks
+    /// over it.
     fn draw_design(&mut self, window: &mut Window) {
         let Some(t) = self.template.clone() else {
+            self.design_asked = None;
+            self.engine.forget(|s| s == Shown::Design);
             if let Some(old) = self.design.take() {
                 let _ = window.drop_image(old);
             }
@@ -765,10 +863,7 @@ impl Studio {
             self.ticker_running(&mut scene);
         }
         self.measure_boxes(&project);
-        let picture = self.renderer.render(&scene, project.width, project.height);
-        if let Some(old) = self.design.replace(to_render_image(&picture)) {
-            let _ = window.drop_image(old);
-        }
+        self.design_asked = Some(self.engine.ask(Shown::Design, scene, project.width, project.height));
         self.marks = self.field_marks();
     }
 
@@ -788,7 +883,7 @@ impl Studio {
                 continue;
             }
             let bx = self.box_of(i, layer);
-            let g = self.renderer.text_geometry(&filled, style, bx.w, bx.h);
+            let g = self.measure.text_geometry(&filled, style, bx.w, bx.h);
             let l = CanvasText { geometry: g, scale: 1.0, origin: gpui::Point::default() };
             for s in spans.iter().filter(|s| !s.out.is_empty()) {
                 for line in l.geometry.lines.iter().filter(|line| line.start < s.out.end && s.out.start < line.end) {
@@ -891,9 +986,10 @@ impl Studio {
             // Nothing typed to take back: let the field go, as it was.
             self.editing = None;
         }
-        let now = self.project_arc();
-        let Some(before) = self.history.undo(&now) else { return };
-        self.restore(before, cx);
+        let feeds = self.project.feeds.clone();
+        if self.with_show(cx, |s| s.undo()) {
+            self.restored(feeds, cx);
+        }
     }
 
     pub(super) fn redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
@@ -904,33 +1000,16 @@ impl Studio {
             }
             self.editing = None;
         }
-        let now = self.project_arc();
-        let Some(after) = self.history.redo(&now) else { return };
-        self.restore(after, cx);
+        let feeds = self.project.feeds.clone();
+        if self.with_show(cx, |s| s.redo()) {
+            self.restored(feeds, cx);
+        }
     }
 
-    /// Put an earlier (or later) state of the project in place, keeping
-    /// what is selected where it still exists.
-    fn restore(&mut self, project: Arc<Project>, cx: &mut Context<Self>) {
-        let feeds_changed = project.feeds != self.project.feeds;
-        self.project = (*project).clone();
-        // What remotes have set since that state was kept stays as they
-        // set it.
-        let mut fed = false;
-        for ((item, field), value) in &self.fed {
-            let known = |p: &Project, i: &crate::graphic::Item| p.template(&i.template).is_some_and(|t| t.fields.iter().any(|f| f.name == *field));
-            let project = &self.project;
-            if let Some(ix) = project.rundown.iter().position(|i| i.id == *item && known(project, i))
-                && self.project.rundown[ix].fields.get(field) != Some(value)
-            {
-                self.project.rundown[ix].fields.insert(field.clone(), value.clone());
-                fed = true;
-            }
-        }
-        // The state history holds is the one handed to the stage.
-        let project = if fed { Arc::new(self.project.clone()) } else { project };
-        self.history.moved_to(&project);
-        self.fresh = Some(project);
+    /// An earlier (or later) state of the project was put in place (the
+    /// feeds were `feeds`): what is selected is kept where it still exists.
+    fn restored(&mut self, feeds: Vec<crate::graphic::Feed>, cx: &mut Context<Self>) {
+        let feeds_changed = feeds != self.project.feeds;
         if self.template.as_deref().is_none_or(|id| self.project.template(id).is_none()) {
             self.template = self.project.templates.first().map(|t| t.id.clone());
             self.select_only(None);
@@ -940,13 +1019,11 @@ impl Studio {
         self.also.retain(|l| *l < layers);
         self.item = self.item.filter(|i| *i < self.project.rundown.len());
         if feeds_changed {
-            self.reload_feeds();
+            // Read again by the show; drawn when they are in.
+            self.design_stale = true;
+            self.preview_stale = true;
         }
-        self.doc.dirty = true;
-        self.doc.edits += 1;
-        // Items no longer in the rundown go from air at once.
-        self.project_stale = true;
-        self.publish();
+        self.publish(cx);
         self.design_stale = true;
         self.preview_stale = true;
         cx.notify();

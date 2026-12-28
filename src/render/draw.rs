@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use rayon::prelude::*;
 use tiny_skia::{FillRule, FilterQuality, GradientStop, IntSize, LinearGradient, Mask, Paint, PathBuilder, Pattern, Pixmap, Point, Rect, Shader, SpreadMode, Transform};
@@ -24,7 +25,10 @@ const RECHECK: Duration = Duration::from_secs(1);
 const FAR: f32 = 1e7;
 
 pub struct Renderer {
-    text: Text,
+    /// The fonts and the text laid out, shared with [`Measure`] so the
+    /// window measures text with the very fonts it is drawn in. Locked for
+    /// one text at a time.
+    text: Arc<Mutex<Text>>,
     images: HashMap<PathBuf, Image>,
     canvas: Option<Pixmap>,
     mask: Option<Mask>,
@@ -67,30 +71,37 @@ fn fitted(w: f32, h: f32, f: Frame, fit: Fit) -> (f32, f32) {
     }
 }
 
-impl Renderer {
-    pub fn new() -> Self {
-        Renderer { text: Text::new(), images: HashMap::new(), canvas: None, mask: None, inside: None, frame: 0, recheck: RECHECK }
+/// Measures text as a [`Renderer`] draws it, with its fonts: where each
+/// character goes, and the box text sized to itself takes. Cloning gives
+/// another handle to the same fonts.
+#[derive(Clone)]
+pub struct Measure(Arc<Mutex<Text>>);
+
+impl Measure {
+    fn text(&self) -> MutexGuard<'_, Text> {
+        // A panic while drawing leaves only caches half done.
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// The font families text can be drawn in.
     pub fn families(&self) -> Vec<String> {
-        self.text.families()
+        self.text().families()
     }
 
     /// The weights `family` comes in, lightest first.
     pub fn weights(&self, family: &str) -> Vec<u16> {
-        self.text.weights(family)
+        self.text().weights(family)
     }
 
     /// Where `text` in `style`, drawn in a `w` by `h` box, puts each
     /// character.
-    pub fn text_geometry(&mut self, text: &str, style: &crate::graphic::TextStyle, w: f32, h: f32) -> text::Geometry {
-        self.text.geometry(text, style, w, h)
+    pub fn text_geometry(&self, text: &str, style: &crate::graphic::TextStyle, w: f32, h: f32) -> text::Geometry {
+        self.text().geometry(text, style, w, h)
     }
 
     /// The box `text` takes in `frame` as its style sizes it: the frame
     /// itself unless it is sized to the text.
-    pub fn text_frame(&mut self, text: &str, style: &TextStyle, frame: Frame) -> Frame {
+    pub fn text_frame(&self, text: &str, style: &TextStyle, frame: Frame) -> Frame {
         match self.text_size(text, style, frame.w) {
             Some(measured) => graphic::text_box(frame, style, measured),
             None => frame,
@@ -99,18 +110,68 @@ impl Renderer {
 
     /// The size text sized to itself needs (`w` the frame's width, for
     /// text wrapped to it); none for text in a fixed box.
-    pub fn text_size(&mut self, text: &str, style: &TextStyle, w: f32) -> Option<(f32, f32)> {
+    pub fn text_size(&self, text: &str, style: &TextStyle, w: f32) -> Option<(f32, f32)> {
         match style.sizing {
             Sizing::Fixed => None,
-            Sizing::AutoWidth => Some(self.text.measure(text, style, None)),
-            Sizing::AutoHeight => Some(self.text.measure(text, style, Some(w))),
+            Sizing::AutoWidth => Some(self.text().measure(text, style, None)),
+            Sizing::AutoHeight => Some(self.text().measure(text, style, Some(w))),
         }
+    }
+}
+
+impl Renderer {
+    pub fn new() -> Self {
+        Renderer { text: Arc::new(Mutex::new(Text::new())), images: HashMap::new(), canvas: None, mask: None, inside: None, frame: 0, recheck: RECHECK }
+    }
+
+    /// Measures text with this renderer's fonts, from any thread.
+    pub fn measure(&self) -> Measure {
+        Measure(self.text.clone())
+    }
+
+    /// Start again from nothing, after a panic part way through drawing,
+    /// keeping the fonts' handle: what measures with it goes on doing so.
+    pub fn reset(&mut self) {
+        *self.measure().text() = Text::new();
+        *self = Renderer { text: self.text.clone(), recheck: self.recheck, ..Renderer::new() };
+    }
+
+    /// The font families text can be drawn in.
+    pub fn families(&self) -> Vec<String> {
+        self.measure().families()
+    }
+
+    /// The weights `family` comes in, lightest first.
+    pub fn weights(&self, family: &str) -> Vec<u16> {
+        self.measure().weights(family)
+    }
+
+    /// Where `text` in `style`, drawn in a `w` by `h` box, puts each
+    /// character.
+    pub fn text_geometry(&mut self, text: &str, style: &crate::graphic::TextStyle, w: f32, h: f32) -> text::Geometry {
+        self.measure().text_geometry(text, style, w, h)
+    }
+
+    /// The box `text` takes in `frame` as its style sizes it: the frame
+    /// itself unless it is sized to the text.
+    pub fn text_frame(&mut self, text: &str, style: &TextStyle, frame: Frame) -> Frame {
+        self.measure().text_frame(text, style, frame)
+    }
+
+    /// The size text sized to itself needs (`w` the frame's width, for
+    /// text wrapped to it); none for text in a fixed box.
+    pub fn text_size(&mut self, text: &str, style: &TextStyle, w: f32) -> Option<(f32, f32)> {
+        self.measure().text_size(text, style, w)
+    }
+
+    fn text(&self) -> MutexGuard<'_, Text> {
+        self.text.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn render(&mut self, scene: &Scene, width: u32, height: u32) -> Picture {
         self.frame += 1;
         let picture = self.draw(scene, width, height).unwrap_or_else(|| Picture::clear(width, height));
-        self.text.end_frame();
+        self.text().end_frame();
         let frame = self.frame;
         self.images.retain(|_, i| i.used + KEEP_FRAMES >= frame);
         picture
@@ -197,14 +258,15 @@ impl Renderer {
                 }
             }
             Content::Text { text, style } => {
-                if let Some(r) = self.text.block(text, style, f.w, f.h, max) {
+                let mut t = self.text.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(r) = t.block(text, style, f.w, f.h, max) {
                     // The text is cut at its box already; the shadow may
                     // fall outside it.
                     let (x, y) = (f.x + r.x as f32, f.y + r.y as f32);
                     blit.draw(canvas, &r.pixmap, x, y, Frame { x, y, w: r.pixmap.width() as f32, h: r.pixmap.height() as f32 });
                 }
             }
-            Content::Ticker { items, separator, style, speed, elapsed } => ticker(canvas, &mut self.text, f, items, separator, style, *speed, *elapsed, max, &blit),
+            Content::Ticker { items, separator, style, speed, elapsed } => ticker(canvas, &mut self.text.lock().unwrap_or_else(|e| e.into_inner()), f, items, separator, style, *speed, *elapsed, max, &blit),
         }
         true
     }
@@ -627,7 +689,7 @@ mod tests {
     }
 
     fn has_fonts() -> bool {
-        let ok = renderer().text.has_fonts();
+        let ok = renderer().text().has_fonts();
         if !ok {
             println!("no system font found: text test skipped");
         }
@@ -1071,10 +1133,12 @@ mod tests {
         if !has_fonts() {
             return;
         }
-        let mut r = renderer();
+        let r = renderer();
         let st = style(20.0, Align::Left, VAlign::Middle);
         let max = (600, 100);
-        let cycle = ["One", "Two"].iter().map(|i| r.text.width(i, &st, 30.0, max)).sum::<f32>() + 2.0 * separator_width(&mut r.text, " | ", &st, 30.0, max);
+        let mut t = r.text();
+        let cycle = ["One", "Two"].iter().map(|i| t.width(i, &st, 30.0, max)).sum::<f32>() + 2.0 * separator_width(&mut t, " | ", &st, 30.0, max);
+        drop(t);
         drop(r);
         // A whole number of cycles later, after it has filled the frame,
         // the picture is the same.

@@ -6,7 +6,7 @@ use super::*;
 
 impl Studio {
     pub(super) fn render_title_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let title = format!("{} - Airsplice Graphics", self.doc.name());
+        let title = format!("{} - Airsplice Graphics", self.doc(cx).name());
         if self.window_title != title {
             window.set_window_title(&title);
             self.window_title = title;
@@ -24,7 +24,10 @@ impl Studio {
         }));
         // What is on air, at a glance from any view.
         let on_air = self.playout.on_air().len();
-        let (can_undo, can_redo) = (self.history.can_undo() || self.editing.is_some(), self.history.can_redo());
+        let (can_undo, can_redo) = {
+            let h = &self.show.read(cx).history;
+            (h.can_undo() || self.editing.is_some(), h.can_redo())
+        };
         div()
             .id("title-bar")
             .h(px(38.))
@@ -51,8 +54,8 @@ impl Studio {
                     .min_w_0()
                     .child(div().debug_selector(|| "title-bar-name".into()).text_color(Theme::text()).font_weight(FontWeight::MEDIUM).whitespace_nowrap().flex_none().child("Airsplice Graphics"))
                     .child(gpui_component::Icon::new(gpui_component::IconName::ChevronRight).xsmall().text_color(Theme::text_placeholder()).flex_none())
-                    .child(div().debug_selector(|| "project-name".into()).text_color(Theme::text_muted()).overflow_hidden().whitespace_nowrap().child(self.doc.name()))
-                    .when(self.doc.dirty, |el| el.child(div().debug_selector(|| "unsaved".into()).text_xs().text_color(Theme::text_placeholder()).child("Edited")))
+                    .child(div().debug_selector(|| "project-name".into()).text_color(Theme::text_muted()).overflow_hidden().whitespace_nowrap().child(self.doc(cx).name()))
+                    .when(self.doc(cx).dirty, |el| el.child(div().debug_selector(|| "unsaved".into()).text_xs().text_color(Theme::text_placeholder()).child("Edited")))
                     .child(tool_button("tb-undo", Icon::Undo, "Undo").disabled(!can_undo).on_click(cx.listener(|this, _, window, cx| this.undo(&Undo, window, cx))))
                     .child(tool_button("tb-redo", Icon::Redo, "Redo").disabled(!can_redo).on_click(cx.listener(|this, _, window, cx| this.redo(&Redo, window, cx)))),
             )

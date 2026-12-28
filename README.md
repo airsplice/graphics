@@ -188,8 +188,12 @@ Set in Settings (Cmd-,):
 
 Each output carries the graphics with their alpha, or as two sources,
 "Name Fill" (the color on black) and "Name Key" (the alpha as grey), for
-switchers that key from a pair. Outputs are listed under the project's
-name, or a name set in Settings. The canvas is 1280×720, 1920×1080 or
+switchers that key from a pair; the two always go out together, frame
+for frame. Outputs are listed under the project's
+name, or a name set in Settings. An output that will not open or stops,
+or a display window that will not open, is said in the status bar and
+tried again, after a wait that doubles each time from a second to half
+a minute. The canvas is 1280×720, 1920×1080 or
 3840×2160.
 
 ## Remote control
@@ -206,6 +210,10 @@ the rundown, from 1.
 | All out | `/airsplice/graphics/out` | STOP or GO OFF with no cue, ALL OFF, RESET | note 0, or controller 120 or 123 |
 | Set a field | `/airsplice/graphics/set/<n>/<field>` with the value | | |
 | Update entry n on air | `/airsplice/graphics/update/<n>`, or `/update` for the cued entry | | |
+
+OSC is heard on every address of this computer unless Settings names one
+(`127.0.0.1` for this computer alone, or the address it has on the show
+network).
 
 Control surfaces send 1 when a button is pressed and 0 when it is
 released; the 0 is ignored. MIDI Show Control answers its device ID (0 to

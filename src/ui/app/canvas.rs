@@ -611,17 +611,16 @@ impl Studio {
     /// Layers' frames while dragging: drawn now, kept when the drag ends.
     fn set_frames(&mut self, frames: impl IntoIterator<Item = (usize, Frame)>, cx: &mut Context<Self>) {
         let Some(id) = self.template.clone() else { return };
-        let Some(t) = self.project.templates.iter_mut().find(|t| t.id == id) else { return };
-        let mut changed = false;
-        for (i, f) in frames {
-            if let Some(l) = t.layers.get_mut(i)
-                && l.frame != f
-            {
-                l.frame = f;
-                changed = true;
-            }
-        }
-        if changed {
+        let Some(t) = self.project.template(&id) else { return };
+        let frames: Vec<(usize, Frame)> = frames.into_iter().filter(|(i, f)| t.layers.get(*i).is_some_and(|l| l.frame != *f)).collect();
+        if !frames.is_empty() {
+            self.edit_project(cx, |p| {
+                if let Some(t) = p.templates.iter_mut().find(|t| t.id == id) {
+                    for (i, f) in frames {
+                        t.layers[i].frame = f;
+                    }
+                }
+            });
             self.design_stale = true;
             cx.notify();
         }
@@ -630,9 +629,13 @@ impl Studio {
     /// A layer while it is resized: drawn now, kept when the drag ends.
     fn set_layer(&mut self, ix: usize, layer: Layer, cx: &mut Context<Self>) {
         let Some(id) = self.template.clone() else { return };
-        let Some(l) = self.project.templates.iter_mut().find(|t| t.id == id).and_then(|t| t.layers.get_mut(ix)) else { return };
+        let Some(l) = self.project.template(&id).and_then(|t| t.layers.get(ix)) else { return };
         if *l != layer {
-            *l = layer;
+            self.edit_project(cx, |p| {
+                if let Some(l) = p.templates.iter_mut().find(|t| t.id == id).and_then(|t| t.layers.get_mut(ix)) {
+                    *l = layer;
+                }
+            });
             self.design_stale = true;
             cx.notify();
         }
@@ -770,7 +773,7 @@ impl Studio {
         let LayerKind::Text { style, .. } = &layer.kind else { return None };
         let (filled, _) = self.layer_fill(&layer);
         let b = self.box_of(ix, &layer);
-        let g = self.renderer.text_geometry(&filled, style, b.w, b.h);
+        let g = self.measure.text_geometry(&filled, style, b.w, b.h);
         let l = CanvasText { geometry: g, scale: 1.0, origin: Point::default() };
         let p = gpui::point(Pixels::from(at.0 - b.x), Pixels::from(at.1 - b.y));
         Some(l.index_at(p, filled.len()).0)

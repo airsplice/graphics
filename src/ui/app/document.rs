@@ -139,8 +139,6 @@ pub struct Document {
     pub file: Option<PathBuf>,
     /// Changed since last saved to its file.
     pub dirty: bool,
-    /// A save or open dialog is showing: another is not opened over it.
-    pub dialog_open: bool,
     /// Counts changes to the project, so a save that finishes later can
     /// tell whether more was changed after what it wrote.
     pub edits: u64,
@@ -174,6 +172,9 @@ pub struct Settings {
     pub screens: Vec<(String, Screen)>,
     pub osc: bool,
     pub osc_port: u16,
+    /// The address of this computer OSC is heard on; empty for every one.
+    /// (Settings from before it was asked for have none: every one.)
+    pub osc_address: String,
     /// MIDI notes and MIDI Show Control.
     pub midi: bool,
     pub msc_device: u8,
@@ -278,6 +279,7 @@ impl Default for Settings {
             screens: Vec::new(),
             osc: false,
             osc_port: 8100,
+            osc_address: String::new(),
             midi: false,
             msc_device: 1,
             msc_any_format: true,
@@ -317,12 +319,12 @@ impl Document {
     pub fn open(dir: Option<PathBuf>) -> (Document, Project, Settings, Vec<String>) {
         let mut notices = Vec::new();
         let Some(dir) = dir else {
-            return (Document { keeper: None, file: None, dirty: false, dialog_open: false, edits: 0, generation: 0 }, Project::default(), Settings::default(), notices);
+            return (Document { keeper: None, file: None, dirty: false, edits: 0, generation: 0 }, Project::default(), Settings::default(), notices);
         };
         let (working_store, settings_store) = (Store::new(dir.join("working.json"), VERSION), Store::new(dir.join("settings.json"), VERSION));
         let working: Working = read(&working_store, "The project kept from last time", &mut notices);
         let settings: Settings = read(&settings_store, "This computer's settings file", &mut notices);
-        (Document { keeper: Some(Keeper::start(working_store, settings_store)), file: working.file, dirty: working.dirty, dialog_open: false, edits: 0, generation: 0 }, working.project, settings, notices)
+        (Document { keeper: Some(Keeper::start(working_store, settings_store)), file: working.file, dirty: working.dirty, edits: 0, generation: 0 }, working.project, settings, notices)
     }
 
     /// Keep `project` as the working project, with the file it is from
@@ -412,6 +414,7 @@ mod tests {
         assert_eq!(notices, Vec::<String>::new());
         assert_eq!((opened, doc.dirty, doc.name()), (project, true, "Election".to_string()));
         assert_eq!((settings.omt, settings.osc_port, settings.screens.clone(), settings.panes.layers), (true, 9000, vec![("d1".to_string(), Screen::FillAndKey)], 300.0));
+        assert_eq!(settings.osc_address, "", "from before the address was asked for: every one");
         // Nothing was set aside.
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
         drop(doc);

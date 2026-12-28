@@ -76,7 +76,10 @@ pub struct FieldDef {
     pub other: Other,
 }
 
+// `remote = "Self"` derives the plain (de)serializers as functions, which
+// the impls below wrap to keep unknown keys inside the layer's objects.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
 pub struct Layer {
     pub name: String,
     #[serde(flatten)]
@@ -94,9 +97,142 @@ pub struct Layer {
     /// Not picked or moved on the canvas.
     #[serde(default, skip_serializing_if = "is_false")]
     pub locked: bool,
-    /// Keys this version does not know, kept.
+    /// Keys this version does not know, kept: the layer's own, and those
+    /// in its frame, its animations, its style, its paints and the rest of
+    /// what it holds.
     #[serde(flatten)]
-    pub other: Other,
+    pub other: Kept,
+}
+
+/// A layer's keys this version does not know. Its own are a map, as in
+/// every other part of the project; those inside the objects it holds
+/// (`frame`, `in`, `out`, a text's `style`, a gradient) are found by
+/// reading the layer and writing it back, and are what did not come back.
+/// That keeps the small value types (`Frame`, `Animation`, `Paint`) plain
+/// and `Copy`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Kept {
+    /// The layer's own unknown keys.
+    pub keys: Other,
+    /// Keys inside objects the layer still writes, by the path to them.
+    inner: Other,
+    /// Objects the layer did not write back as they were read (an
+    /// animation that is a cut), whole: written again while it still
+    /// does not write them, and their unknown keys kept if it does.
+    whole: Other,
+}
+
+impl std::ops::Deref for Kept {
+    type Target = Other;
+    fn deref(&self) -> &Other {
+        &self.keys
+    }
+}
+
+impl std::ops::DerefMut for Kept {
+    fn deref_mut(&mut self) -> &mut Other {
+        &mut self.keys
+    }
+}
+
+impl Serialize for Kept {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        self.keys.serialize(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for Kept {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(Kept { keys: Other::deserialize(d)?, ..Kept::default() })
+    }
+}
+
+type Object = serde_json::Map<String, serde_json::Value>;
+
+/// The keys in `read` that are not in `written`, and inside objects in
+/// both: what reading dropped.
+fn dropped(read: &Object, written: &Object) -> Object {
+    let mut out = Object::new();
+    for (k, v) in read {
+        match (v, written.get(k)) {
+            (_, None) => {
+                out.insert(k.clone(), v.clone());
+            }
+            (serde_json::Value::Object(r), Some(serde_json::Value::Object(w))) => {
+                let inner = dropped(r, w);
+                if !inner.is_empty() {
+                    out.insert(k.clone(), serde_json::Value::Object(inner));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Put `kept` back into `into`: a key it already has stays as written.
+fn put_back(into: &mut Object, kept: &Object) {
+    for (k, v) in kept {
+        match (into.get_mut(k), v) {
+            (None, _) => {
+                into.insert(k.clone(), v.clone());
+            }
+            (Some(serde_json::Value::Object(w)), serde_json::Value::Object(r)) => put_back(w, r),
+            _ => {}
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Layer {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let read = serde_json::Value::deserialize(d)?;
+        let mut layer = Layer::deserialize(&read).map_err(D::Error::custom)?;
+        let written = Layer::serialize(&layer, serde_json::value::Serializer).map_err(D::Error::custom)?;
+        if let (serde_json::Value::Object(read), serde_json::Value::Object(written)) = (&read, &written) {
+            // The layer's own unknown keys are in `keys` already, and one it
+            // knows but did not write (a default) is not kept: only what is
+            // inside its objects.
+            for (k, v) in read {
+                let serde_json::Value::Object(r) = v else { continue };
+                match written.get(k) {
+                    Some(serde_json::Value::Object(w)) => {
+                        let inner = dropped(r, w);
+                        if !inner.is_empty() {
+                            layer.other.inner.insert(k.clone(), serde_json::Value::Object(inner));
+                        }
+                    }
+                    None if !layer.other.keys.contains_key(k) => {
+                        layer.other.whole.insert(k.clone(), v.clone());
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(layer)
+    }
+}
+
+impl Serialize for Layer {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        if self.other.inner.is_empty() && self.other.whole.is_empty() {
+            return Layer::serialize(self, s);
+        }
+        use serde::ser::Error;
+        let mut written = Layer::serialize(self, serde_json::value::Serializer).map_err(S::Error::custom)?;
+        if let serde_json::Value::Object(w) = &mut written {
+            // Only inside an object the layer writes: never a new one at
+            // its top, where it could be another kind of layer's.
+            for (k, v) in &self.other.inner {
+                if let (Some(serde_json::Value::Object(into)), serde_json::Value::Object(kept)) = (w.get_mut(k), v) {
+                    put_back(into, kept);
+                }
+            }
+            let whole: Object = self.other.whole.clone().into_iter().collect();
+            put_back(w, &whole);
+        }
+        written.serialize(s)
+    }
 }
 
 fn is_false(b: &bool) -> bool {
@@ -746,6 +882,29 @@ impl Project {
             if let LayerKind::Image { path, .. } = &mut l.kind {
                 *path = stored(folder, path);
             }
+        }
+        std::borrow::Cow::Owned(p)
+    }
+
+    /// This project for a file in `to`, when it was in `from` (none: no
+    /// file yet), when any picture's or feed's path would change: a
+    /// relative path is read from `from` and stored for `to`, so a project
+    /// saved to another folder still finds its pictures and data.
+    pub fn moved(&self, from: Option<&std::path::Path>, to: &std::path::Path) -> std::borrow::Cow<'_, Project> {
+        let path = |p: &PathBuf| if p.is_relative() { stored(to, &resolve(from, p)) } else { p.clone() };
+        let changes = |l: &Layer| matches!(&l.kind, LayerKind::Image { path: p, .. } if path(p) != *p);
+        let feed_changes = |f: &Feed| path(&f.path) != f.path;
+        if from == Some(to) || !(self.templates.iter().any(|t| t.layers.iter().any(changes)) || self.feeds.iter().any(feed_changes)) {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        let mut p = self.clone();
+        for l in p.templates.iter_mut().flat_map(|t| t.layers.iter_mut()) {
+            if let LayerKind::Image { path: at, .. } = &mut l.kind {
+                *at = path(at);
+            }
+        }
+        for f in &mut p.feeds {
+            f.path = path(&f.path);
         }
         std::borrow::Cow::Owned(p)
     }

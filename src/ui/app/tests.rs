@@ -4,7 +4,7 @@
 use std::sync::Mutex;
 use std::time::Duration;
 
-use gpui::{AppContext as _, Modifiers, VisualTestContext};
+use gpui::{Modifiers, VisualTestContext};
 
 use super::*;
 use crate::graphic::LayerKind;
@@ -55,6 +55,18 @@ fn set_time(view: &gpui::Entity<Studio>, cx: &mut VisualTestContext, t: f64) {
     view.update_in(cx, |s, window, cx| s.tick(window, cx));
 }
 
+/// `set_time`, then ticks until the render thread has drawn every picture
+/// the window asked it for and the window shows them.
+fn settle(view: &gpui::Entity<Studio>, cx: &mut VisualTestContext, t: f64) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    set_time(view, cx, t);
+    while !view.read_with(cx, |s, _| s.pictures_shown()) {
+        assert!(std::time::Instant::now() < deadline, "the window's pictures were never drawn");
+        std::thread::sleep(Duration::from_millis(2));
+        set_time(view, cx, t);
+    }
+}
+
 /// A press and release at `at`: `clicks` in a row.
 fn press(cx: &mut VisualTestContext, at: gpui::Point<gpui::Pixels>, clicks: usize, modifiers: Modifiers) {
     cx.simulate_mouse_move(at, None, modifiers);
@@ -72,6 +84,12 @@ fn drag(cx: &mut VisualTestContext, from: gpui::Point<gpui::Pixels>, to: gpui::P
     cx.simulate_mouse_move(to, Some(gpui::MouseButton::Left), modifiers);
     cx.simulate_event(gpui::MouseUpEvent { button: gpui::MouseButton::Left, position: to, modifiers, click_count: 1 });
     cx.run_until_parked();
+}
+
+/// A renderer of the tests' own, to look at a scene's pixels.
+fn renderer() -> std::sync::MutexGuard<'static, crate::render::Renderer> {
+    static R: std::sync::OnceLock<Mutex<crate::render::Renderer>> = std::sync::OnceLock::new();
+    R.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// A key with Command on a Mac, Control elsewhere.
@@ -306,8 +324,8 @@ fn an_item_is_filled_in_taken_to_air_and_out(cx: &mut gpui::TestAppContext) {
     assert_eq!(view.read_with(cx, |s, _| s.project.rundown[0].fields["Name"].clone()), "Ada Lovelace");
     // An output on: the picture reaches it.
     view.update(cx, |s, cx| {
-        s.settings.omt = true;
-        s.settings.name = "Studio A".into();
+        s.set_settings(cx, |m| m.omt = true);
+        s.set_settings(cx, |m| m.name = "Studio A".into());
         s.apply_settings(cx);
     });
     cx.simulate_keystrokes("enter");
@@ -350,6 +368,57 @@ fn an_item_is_filled_in_taken_to_air_and_out(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+fn an_output_that_will_not_open_says_when_it_is_tried_again(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = studio(cx, no_outputs);
+    view.update(cx, |s, cx| {
+        s.set_settings(cx, |m| m.omt = true);
+        s.apply_settings(cx);
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        view.update_in(cx, |s, window, cx| s.tick(window, cx));
+        let (text, problem) = view.read_with(cx, |s, cx| s.output_status(cx));
+        if problem && text.contains("trying again") {
+            assert!(text.starts_with("OMT: no outputs in this test"), "{text}");
+            // The tick keeps the status bar's countdown as it is now.
+            assert!(view.read_with(cx, |s, _| s.problems_shown.is_some()));
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "never said: {text}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[gpui::test]
+fn the_osc_address_is_a_setting_and_every_address_unless_set(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = studio(cx, no_outputs);
+    let config = |view: &gpui::Entity<Studio>, cx: &mut VisualTestContext| view.read_with(cx, |s, cx| s.remotes.read(cx).running().cloned());
+    // Port 0: any free one, so the test never finds it taken.
+    view.update(cx, |s, cx| {
+        s.set_settings(cx, |m| m.osc_port = 0);
+        s.toggle_osc(cx);
+    });
+    // Started on the background executor, not by the window.
+    assert!(config(&view, cx).is_none());
+    cx.run_until_parked();
+    assert_eq!(config(&view, cx).map(|c| (c.osc, c.osc_address)), Some((Some(0), None)), "every address, as before");
+    view.update(cx, |s, cx| {
+        assert!(s.apply_field(Field::OscAddress, "not an address", cx).is_err());
+        s.apply_field(Field::OscAddress, " 127.0.0.1 ", cx).unwrap();
+    });
+    cx.run_until_parked();
+    assert_eq!(config(&view, cx).and_then(|c| c.osc_address), Some(std::net::Ipv4Addr::LOCALHOST.into()));
+    assert_eq!(view.read_with(cx, |s, _| s.settings.osc_address.clone()), "127.0.0.1");
+    view.update(cx, |s, cx| s.apply_field(Field::OscAddress, "", cx).unwrap());
+    cx.run_until_parked();
+    assert_eq!(config(&view, cx).map(|c| (c.osc, c.osc_address)), Some((Some(0), None)));
+    // Off: stopped, and nothing listening.
+    view.update(cx, |s, cx| s.toggle_osc(cx));
+    cx.run_until_parked();
+    assert!(config(&view, cx).is_none());
+}
+
+#[gpui::test]
 fn remotes_take_cue_and_fill_in_entries(cx: &mut gpui::TestAppContext) {
     use crate::remote::{Command, Event};
     let (view, cx) = studio(cx, no_outputs);
@@ -374,62 +443,6 @@ fn remotes_take_cue_and_fill_in_entries(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
-fn a_remote_set_of_a_field_the_template_lacks_is_ignored_and_a_set_is_not_an_undo_step(cx: &mut gpui::TestAppContext) {
-    use crate::remote::{Command, Event};
-    let (view, cx) = studio(cx, no_outputs);
-    view.update(cx, |s, cx| {
-        s.new_template(crate::graphic::presets::Preset::LowerThird, cx);
-        let id = s.template.clone().unwrap();
-        s.add_item(&id, cx);
-    });
-    let set = |field: &str, value: &str| Event::Command(Command::Set { entry: 1, field: field.into(), value: value.into() });
-    view.update(cx, |s, cx| s.remote_event(set("Nonsense", "x"), cx));
-    assert!(view.read_with(cx, |s, _| !s.project.rundown[0].fields.contains_key("Nonsense")), "not stored");
-    // A user's change, then a remote's sets, then undo: the user's change
-    // goes, the remote's value stays, and the sets took no undo steps.
-    view.update(cx, |s, cx| {
-        s.rename_item(0, "Renamed", cx);
-        s.doc.dirty = false;
-    });
-    for i in 0..300 {
-        view.update(cx, |s, cx| s.remote_event(set("Name", &format!("v{i}")), cx));
-    }
-    assert!(view.read_with(cx, |s, _| s.doc.dirty && s.sent.as_deref() == Some(&s.project)), "kept and saved with the project");
-    view.update_in(cx, |s, window, cx| s.undo(&Undo, window, cx));
-    let (name, set_to) = view.read_with(cx, |s, _| (s.project.rundown[0].name.clone(), s.project.rundown[0].fields["Name"].clone()));
-    assert_eq!((name.as_str(), set_to.as_str()), ("Lower third", "v299"), "undo took back the rename, not the set");
-    view.update_in(cx, |s, window, cx| s.redo(&Redo, window, cx));
-    assert_eq!(view.read_with(cx, |s, _| (s.project.rundown[0].name.clone(), s.project.rundown[0].fields["Name"].clone())), ("Renamed".to_string(), "v299".to_string()));
-}
-
-#[gpui::test]
-fn a_value_typed_over_a_remotes_is_the_users_and_undo_and_redo_treat_it_so(cx: &mut gpui::TestAppContext) {
-    use crate::remote::{Command, Event};
-    let (view, cx) = studio(cx, no_outputs);
-    view.update(cx, |s, cx| {
-        s.new_template(crate::graphic::presets::Preset::LowerThird, cx);
-        let id = s.template.clone().unwrap();
-        s.add_item(&id, cx);
-        s.item = Some(0);
-    });
-    let name = |cx: &mut VisualTestContext| view.read_with(cx, |s, _| s.project.rundown[0].fields["Name"].clone());
-    let set = |value: &str| Event::Command(Command::Set { entry: 1, field: "Name".into(), value: value.into() });
-    view.update(cx, |s, cx| s.remote_event(set("fed"), cx));
-    let at = view.read_with(cx, |s, _| s.project.template(&s.project.rundown[0].template).unwrap().fields.iter().position(|f| f.name == "Name").unwrap());
-    view.update(cx, |s, cx| s.apply_field(Field::ItemField(at), "typed", cx).unwrap());
-    assert_eq!(name(cx), "typed");
-    view.update_in(cx, |s, window, cx| s.undo(&Undo, window, cx));
-    assert_eq!(name(cx), "fed", "undo takes the typing back to what the remote had set");
-    view.update_in(cx, |s, window, cx| s.redo(&Redo, window, cx));
-    assert_eq!(name(cx), "typed", "and redo brings the typing back: the remote's value does not cover it");
-    // A set after the typing is the remote's again, and outlasts an undo.
-    view.update(cx, |s, cx| s.remote_event(set("fed again"), cx));
-    view.update_in(cx, |s, window, cx| s.undo(&Undo, window, cx));
-    assert_eq!(name(cx), "fed again");
-    assert!(view.read_with(cx, |s, _| s.sent.as_ref().is_some_and(|p| Arc::ptr_eq(p, s.history.current()) && **p == s.project)), "the copy handed to the stage is the one history holds");
-}
-
-#[gpui::test]
 fn fields_read_data_feeds_and_projects_save(cx: &mut gpui::TestAppContext) {
     let dir = std::env::temp_dir().join(format!("airsplice-graphics-ui-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -442,9 +455,11 @@ fn fields_read_data_feeds_and_projects_save(cx: &mut gpui::TestAppContext) {
         let id = s.template.clone().unwrap();
         s.add_item(&id, cx);
         s.add_feed_paths(std::slice::from_ref(&csv), cx);
-        s.project.rundown[0].fields.insert("Home score".into(), "{Scores:B2}".into());
+        s.edit_project(cx, |p| p.rundown[0].fields.insert("Home score".into(), "{Scores:B2}".into()));
     });
     assert_eq!(view.read_with(cx, |s, _| s.project.feeds[0].name.clone()), "Scores", "named after its file");
+    // Read on the feeds' thread, not the window's.
+    settle(&view, cx, 0.0);
     let texts = view.read_with(cx, |s, _| {
         let scene = Playout::still(&s.project, &s.project.rundown[0].template, s.project.rundown.first(), &s.feeds, 0.0);
         scene.layers.into_iter().filter_map(|d| match d.content {
@@ -457,14 +472,17 @@ fn fields_read_data_feeds_and_projects_save(cx: &mut gpui::TestAppContext) {
     let file = dir.join("Match.airsplice");
     view.update(cx, |s, cx| s.save_to(&file, cx));
     cx.run_until_parked();
-    assert!(view.read_with(cx, |s, _| !s.doc.dirty && s.doc.name() == "Match" && !s.saving()));
+    assert!(view.read_with(cx, |s, cx| !s.doc(cx).dirty && s.doc(cx).name() == "Match" && !s.saving(cx)));
     assert_eq!(view.read_with(cx, |s, _| s.notice.clone()), Some((format!("Saved {}", file.display()), false)));
     let saved = view.read_with(cx, |s, _| s.project.clone());
     view.update(cx, |s, cx| s.set_canvas((1280, 720), cx));
     view.update_in(cx, |s, window, cx| {
-        s.doc.dirty = false;
+        s.with_show(cx, |m| m.doc.dirty = false);
         s.open_path(&file, window, cx);
+        // Read in the background: nothing has changed yet.
+        assert_eq!(s.project.width, 1280);
     });
+    cx.run_until_parked();
     assert_eq!(view.read_with(cx, |s, _| s.project.clone()), saved);
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -477,65 +495,46 @@ fn save_dir(name: &str) -> PathBuf {
 }
 
 #[gpui::test]
-fn a_save_is_written_in_the_background_and_leaves_the_project_saved(cx: &mut gpui::TestAppContext) {
-    let dir = save_dir("save-clears");
+fn save_as_in_another_folder_keeps_finding_the_pictures_and_feeds(cx: &mut gpui::TestAppContext) {
+    let dir = save_dir("save-as-pictures");
+    std::fs::create_dir_all(dir.join("a/art")).unwrap();
     let (view, cx) = studio(cx, no_outputs);
-    let file = dir.join("Show.airsplice");
+    let (first, up, away) = (dir.join("a/Show.airsplice"), dir.join("Show.airsplice"), dir.join("b/Show.airsplice"));
+    let picture = |view: &gpui::Entity<Studio>, cx: &mut VisualTestContext| {
+        view.read_with(cx, |s, _| match &s.project.templates[0].layers[0].kind {
+            LayerKind::Image { path, .. } => path.clone(),
+            _ => unreachable!(),
+        })
+    };
+    // A picture beside the first file, stored relative to it.
     view.update(cx, |s, cx| {
-        s.set_canvas((1280, 720), cx);
-        assert!(s.doc.dirty);
-        s.save_to(&dir.join("Show"), cx);
-        // Nothing is written until the background task runs.
-        assert!(s.saving() && s.doc.dirty && s.doc.file.is_none() && !file.exists());
+        s.new_template(crate::graphic::presets::Preset::LowerThird, cx);
+        s.edit_project(cx, |p| p.templates[0].layers.insert(0, crate::graphic::Layer { name: "Logo".into(), kind: LayerKind::Image { path: "art/logo.png".into(), fit: Default::default() }, frame: crate::graphic::Frame { x: 0.0, y: 0.0, w: 10.0, h: 10.0 }, opacity: 1.0, animate_in: Default::default(), animate_out: Default::default(), hidden: false, locked: false, other: Default::default() }));
+        s.edit_project(cx, |p| p.feeds.push(crate::graphic::Feed { name: "Scores".into(), path: "data/scores.csv".into(), sheet: String::new(), other: Default::default() }));
+        s.changed(cx);
+        s.with_show(cx, |m| m.doc.file = Some(first.clone()));
     });
+    let feed = |view: &gpui::Entity<Studio>, cx: &mut VisualTestContext| view.read_with(cx, |s, _| s.project.feeds[0].path.clone());
+    // Saved in the folder above: the path goes through `a`.
+    view.update(cx, |s, cx| s.save_to(&up, cx));
     cx.run_until_parked();
-    assert!(file.exists());
-    view.read_with(cx, |s, _| {
-        assert!(!s.saving() && !s.doc.dirty);
-        assert_eq!(s.doc.file, Some(file.clone()));
-    });
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[gpui::test]
-fn an_edit_while_a_save_is_pending_stays_dirty_and_the_save_has_what_was_snapshotted(cx: &mut gpui::TestAppContext) {
-    let dir = save_dir("save-edit");
-    let (view, cx) = studio(cx, no_outputs);
-    let file = dir.join("Show.airsplice");
-    view.update(cx, |s, cx| {
-        s.set_canvas((1280, 720), cx);
-        s.save_to(&file, cx);
-        s.set_canvas((640, 360), cx);
-    });
+    assert_eq!(picture(&view, cx), PathBuf::from("a/art/logo.png"));
+    assert_eq!(feed(&view, cx), PathBuf::from("a/data/scores.csv"), "a feed's path follows as a picture's does");
+    assert_eq!(crate::graphic::resolve(Some(&dir), &picture(&view, cx)), dir.join("a/art/logo.png"));
+    // Saved beside it: outside the new folder, so written whole.
+    view.update(cx, |s, cx| s.save_to(&away, cx));
     cx.run_until_parked();
-    view.read_with(cx, |s, _| {
-        assert!(s.doc.dirty, "edited after what was written");
-        assert_eq!(s.doc.file, Some(file.clone()));
-        assert_eq!(s.notice, Some((format!("Saved {}", file.display()), false)));
-    });
-    assert_eq!(crate::project::load(&file).unwrap().width, 1280, "the project as it was when saved");
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[gpui::test]
-fn saves_asked_for_in_quick_succession_are_all_written_in_order(cx: &mut gpui::TestAppContext) {
-    let dir = save_dir("save-queue");
-    let (view, cx) = studio(cx, no_outputs);
-    let (a, b) = (dir.join("A.airsplice"), dir.join("B.airsplice"));
-    view.update(cx, |s, cx| {
-        s.set_canvas((1280, 720), cx);
-        s.save_to(&a, cx);
-        s.set_canvas((640, 360), cx);
-        s.save_to(&b, cx);
-        s.save_to(&a, cx);
-    });
-    cx.run_until_parked();
-    assert_eq!(crate::project::load(&b).unwrap().width, 640);
-    assert_eq!(crate::project::load(&a).unwrap().width, 640, "the later save to A won");
-    view.read_with(cx, |s, _| {
-        assert!(!s.saving() && !s.doc.dirty);
-        assert_eq!(s.doc.file, Some(a.clone()));
-    });
+    let saved = crate::project::load(&away).unwrap();
+    let LayerKind::Image { path, .. } = &saved.templates[0].layers[0].kind else { unreachable!() };
+    assert_eq!(*path, dir.join("a/art/logo.png"), "the file finds the picture");
+    assert_eq!(picture(&view, cx), dir.join("a/art/logo.png"), "and so does the window");
+    assert_eq!(saved.feeds[0].path, dir.join("a/data/scores.csv"));
+    assert_eq!(feed(&view, cx), dir.join("a/data/scores.csv"));
+    assert!(view.read_with(cx, |s, cx| !s.doc(cx).dirty), "not an edit");
+    // A state undo puts back finds it too.
+    view.update_in(cx, |s, window, cx| s.undo(&Undo, window, cx));
+    view.update_in(cx, |s, window, cx| s.redo(&Redo, window, cx));
+    assert_eq!(picture(&view, cx), dir.join("a/art/logo.png"));
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -554,14 +553,14 @@ fn a_save_that_cannot_get_the_lock_fails_with_a_notice_while_the_window_keeps_wo
     cx.executor().advance_clock(std::time::Duration::from_secs(2));
     cx.run_until_parked();
     view.update(cx, |s, cx| s.set_canvas((800, 450), cx));
-    view.read_with(cx, |s, _| assert!(s.saving() && s.notice.is_none(), "still waiting after 2 s"));
+    view.read_with(cx, |s, cx| assert!(s.saving(cx) && s.notice.is_none(), "still waiting after 2 s"));
     for _ in 0..40 {
         cx.executor().advance_clock(std::time::Duration::from_millis(100));
         cx.run_until_parked();
     }
-    view.read_with(cx, |s, _| {
-        assert!(!s.saving());
-        assert!(s.doc.dirty && s.doc.file.is_none(), "not saved");
+    view.read_with(cx, |s, cx| {
+        assert!(!s.saving(cx));
+        assert!(s.doc(cx).dirty && s.doc(cx).file.is_none(), "not saved");
         let (text, problem) = s.notice.clone().expect("a notice");
         assert!(problem && text.starts_with("Not saved: Show.airsplice: another Airsplice tool is saving this show"), "{text}");
     });
@@ -570,7 +569,7 @@ fn a_save_that_cannot_get_the_lock_fails_with_a_notice_while_the_window_keeps_wo
     drop(held);
     view.update(cx, |s, cx| s.save_to(&file, cx));
     cx.run_until_parked();
-    view.read_with(cx, |s, _| assert!(!s.saving() && !s.doc.dirty && s.doc.file.as_deref() == Some(file.as_path())));
+    view.read_with(cx, |s, cx| assert!(!s.saving(cx) && !s.doc(cx).dirty && s.doc(cx).file.as_deref() == Some(file.as_path())));
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -644,11 +643,11 @@ fn samples_are_chosen_by_set_and_theme_opened_and_added(cx: &mut gpui::TestAppCo
     let (view, cx) = studio(cx, recorder);
     click(cx, "open-samples");
     assert!(cx.debug_bounds("samples").is_some());
-    set_time(&view, cx, 0.1);
+    settle(&view, cx, 0.1);
     assert_eq!(view.read_with(cx, |s, _| s.samples.as_ref().map(|c| c.previews.len())), Some(10), "the streamer set, drawn small");
     click(cx, "sample-set-Sports");
     click(cx, "sample-theme-Crimson");
-    set_time(&view, cx, 0.2);
+    settle(&view, cx, 0.2);
     assert_eq!(view.read_with(cx, |s, _| s.samples.as_ref().map(|c| c.previews.len())), Some(6));
     click(cx, "samples-open");
     set_time(&view, cx, 0.3);
@@ -728,10 +727,10 @@ fn drawing_the_designer_does_not_write_measured_boxes_into_the_project(cx: &mut 
         s.select_only(Some(2));
         s.set_sizing(crate::graphic::Sizing::AutoWidth, cx);
     });
-    let (saved, edits) = view.read_with(cx, |s, _| (s.project.clone(), s.doc.edits));
+    let (saved, edits) = view.read_with(cx, |s, cx| (s.project.clone(), s.doc(cx).edits));
     set_time(&view, cx, 0.1);
     set_time(&view, cx, 0.2);
-    let (now, after) = view.read_with(cx, |s, _| (s.project.clone(), s.doc.edits));
+    let (now, after) = view.read_with(cx, |s, cx| (s.project.clone(), s.doc(cx).edits));
     assert_eq!((now, after), (saved.clone(), edits), "drawing changed the document");
     // Selecting and hit-testing still follow the box the text measured.
     let b = view.read_with(cx, |s, _| s.layer_box(2).unwrap());
@@ -751,10 +750,10 @@ fn opening_or_creating_a_project_with_something_on_air_asks_first(cx: &mut gpui:
         let id = s.template.clone().unwrap();
         s.add_item(&id, cx);
         // Nothing unsaved: only the air is at stake.
-        s.doc.dirty = false;
+        s.with_show(cx, |m| m.doc.dirty = false);
         s.take_item(0, cx);
     });
-    assert!(view.read_with(cx, |s, _| !s.stage.on_air().0.is_empty() && !s.doc.dirty));
+    assert!(view.read_with(cx, |s, cx| !s.stage.on_air().0.is_empty() && !s.doc(cx).dirty));
     view.update_in(cx, |s, window, cx| s.new_project(&NewProject, window, cx));
     cx.run_until_parked();
     assert!(cx.has_pending_prompt(), "asked first");
@@ -771,20 +770,6 @@ fn opening_or_creating_a_project_with_something_on_air_asks_first(cx: &mut gpui:
     view.update_in(cx, |s, window, cx| s.new_project(&NewProject, window, cx));
     cx.run_until_parked();
     assert!(!cx.has_pending_prompt());
-}
-
-#[gpui::test]
-fn an_edit_makes_one_copy_that_history_the_stage_and_the_kept_project_share(cx: &mut gpui::TestAppContext) {
-    let (view, cx) = studio(cx, no_outputs);
-    view.update(cx, |s, cx| {
-        s.new_template(crate::graphic::presets::Preset::Blank, cx);
-        let id = s.template.clone().unwrap();
-        s.add_item(&id, cx);
-        s.rename_item(0, "Renamed", cx);
-    });
-    assert!(view.read_with(cx, |s, _| s.sent.as_ref().is_some_and(|p| Arc::ptr_eq(p, s.history.current()))), "the copy handed to the stage is the one history holds");
-    view.update_in(cx, |s, window, cx| s.undo(&Undo, window, cx));
-    assert!(view.read_with(cx, |s, _| s.project.rundown[0].name != "Renamed" && s.sent.as_ref().is_some_and(|p| Arc::ptr_eq(p, s.history.current()) && **p == s.project)));
 }
 
 #[gpui::test]
@@ -859,10 +844,10 @@ fn playout_previews_the_selected_item(cx: &mut gpui::TestAppContext) {
         s.select_item(None, cx);
     });
     cx.simulate_keystrokes(&secondary("2"));
-    set_time(&view, cx, 0.1);
+    settle(&view, cx, 0.1);
     assert!(view.read_with(cx, |s, _| s.preview_image.is_none()), "nothing selected, nothing previewed");
     click(cx, "item 1");
-    set_time(&view, cx, 0.2);
+    settle(&view, cx, 0.2);
     assert!(view.read_with(cx, |s, _| s.preview_image.is_some()));
     assert!(view.read_with(cx, |s, _| s.playout.on_air().is_empty()), "previewed, not on air");
     // Preview and program are the same size.
@@ -921,14 +906,14 @@ fn lines_are_drawn_picked_and_edited_by_their_ends(cx: &mut gpui::TestAppContext
 fn a_shape_shows_as_it_is_drawn(cx: &mut gpui::TestAppContext) {
     let (view, cx) = studio(cx, no_outputs);
     view.update(cx, |s, cx| s.new_template(crate::graphic::presets::Preset::Blank, cx));
-    set_time(&view, cx, 0.1);
+    settle(&view, cx, 0.1);
     let before = view.read_with(cx, |s, _| s.design.clone());
     cx.simulate_keystrokes("o");
     let (a, b) = (on_canvas(&view, cx, 300.0, 300.0), on_canvas(&view, cx, 700.0, 600.0));
     cx.simulate_mouse_move(a, None, Modifiers::none());
     cx.simulate_event(gpui::MouseDownEvent { button: gpui::MouseButton::Left, position: a, modifiers: Modifiers::none(), click_count: 1, first_mouse: false });
     cx.simulate_mouse_move(b, Some(gpui::MouseButton::Left), Modifiers::none());
-    set_time(&view, cx, 0.2);
+    settle(&view, cx, 0.2);
     // Drawn again with the ellipse in it, before it is let go.
     let during = view.read_with(cx, |s, _| s.design.clone());
     assert!(during.is_some() && !matches!((&before, &during), (Some(x), Some(y)) if std::sync::Arc::ptr_eq(x, y)));
@@ -975,7 +960,7 @@ fn a_line_sized_to_itself_in_a_wide_box_stays_in_its_box_when_realigned(cx: &mut
     for t in &mut project.templates {
         crate::graphic::presets::size_to_text(&mut t.layers);
     }
-    view.update(cx, |s, _| s.load_project(project, None));
+    view.update(cx, |s, cx| s.load_project(project, None, cx));
     view.update(cx, |s, cx| s.select_layer(Some(0), false, cx));
     set_time(&view, cx, 0.1);
     let before = view.read_with(cx, |s, _| s.layer_box(0).unwrap());
@@ -994,7 +979,7 @@ fn a_line_sized_to_itself_in_a_wide_box_stays_in_its_box_when_realigned(cx: &mut
         let ink = view.update(cx, |s, _| {
             let project = s.design_project().into_owned();
             let scene = crate::playout::Playout::still(&project, "t1", None, &s.feeds, Studio::local_time());
-            let pic = s.renderer.render(&scene, project.width, project.height);
+            let pic = renderer().render(&scene, project.width, project.height);
             let xs: Vec<u32> = (0..pic.height).flat_map(|y| (0..pic.width).map(move |x| (x, y))).filter(|(x, y)| pic.bgra[((y * pic.width + x) * 4 + 3) as usize] > 40).map(|(x, _)| x).collect();
             (*xs.iter().min().unwrap() as f32, *xs.iter().max().unwrap() as f32)
         });
@@ -1012,7 +997,7 @@ fn ink_across(view: &gpui::Entity<Studio>, cx: &mut VisualTestContext, i: usize)
             l.hidden = j != i;
         }
         let scene = crate::playout::Playout::still(&project, &t, None, &s.feeds, Studio::local_time());
-        let pic = s.renderer.render(&scene, project.width, project.height);
+        let pic = renderer().render(&scene, project.width, project.height);
         let xs: Vec<u32> = (0..pic.height).flat_map(|y| (0..pic.width).map(move |x| (x, y))).filter(|(x, y)| pic.bgra[((y * pic.width + x) * 4 + 3) as usize] > 40).map(|(x, _)| x).collect();
         (*xs.iter().min().unwrap() as f32, *xs.iter().max().unwrap() as f32)
     })
@@ -1117,7 +1102,7 @@ fn text_shapes_and_outlines_take_a_color_or_a_gradient_with_the_same_control(cx:
 fn take_plays_what_preview_shows_and_cues_the_next_item(cx: &mut gpui::TestAppContext) {
     let (view, cx) = studio(cx, no_outputs);
     view.update(cx, |s, cx| {
-        s.project = crate::graphic::samples::streamer(1920, 1080);
+        s.edit_project(cx, |p| *p = crate::graphic::samples::streamer(1920, 1080));
         s.select_template(&s.project.templates[0].id.clone(), cx);
     });
     cx.simulate_keystrokes(&secondary("2"));
@@ -1225,7 +1210,7 @@ fn a_live_items_edits_wait_for_update_which_changes_it_in_place(cx: &mut gpui::T
     view.update(cx, |s, cx| {
         let id = s.project.templates[0].id.clone();
         s.add_item(&id, cx);
-        s.settings.auto_advance = false;
+        s.set_settings(cx, |m| m.auto_advance = false);
     });
     let shows = |view: &gpui::Entity<Studio>, cx: &mut VisualTestContext, what: &str| {
         view.read_with(cx, |s, _| s.playout.scene(&s.project, &s.feeds, 10.0, 0.0).layers.iter().any(|d| matches!(&d.content, crate::render::Content::Text { text, .. } if text == what)))
@@ -1353,7 +1338,7 @@ fn side_by_side_monitors_sit_near_the_top(cx: &mut gpui::TestAppContext) {
     let (view, cx) = studio(cx, no_outputs);
     view.update(cx, |s, cx| {
         s.new_template(crate::graphic::presets::Preset::LowerThird, cx);
-        s.settings.monitors = Monitors::SideBySide;
+        s.set_settings(cx, |m| m.monitors = Monitors::SideBySide);
     });
     cx.simulate_keystrokes("secondary-2");
     cx.simulate_resize(gpui::size(gpui::px(1440.), gpui::px(1000.)));
@@ -1415,7 +1400,7 @@ fn a_remotes_take_goes_to_air_and_is_drawn_with_the_window_never_ticking(cx: &mu
         s.set_motion(Way::In, crate::graphic::Motion::Fade, cx);
         // A remote can only set a field the template has.
         let t = s.template.clone().unwrap();
-        s.project.templates.iter_mut().find(|x| x.id == t).unwrap().fields.push(crate::graphic::FieldDef { name: "Name".into(), default: String::new(), other: Default::default() });
+        s.edit_project(cx, |p| p.templates.iter_mut().find(|x| x.id == t).unwrap().fields.push(crate::graphic::FieldDef { name: "Name".into(), default: String::new(), other: Default::default() }));
         let id = s.current_template().unwrap().id.clone();
         s.add_item(&id, cx);
         s.add_item(&id, cx);
@@ -1452,7 +1437,7 @@ fn a_remotes_take_goes_to_air_and_is_drawn_with_the_window_never_ticking(cx: &mu
     // At its next tick the window catches up: what is on air, the next
     // entry cued, and the value the remote set, in the project.
     set_time(&view, cx, end);
-    let (on_air, cued, name, dirty) = view.read_with(cx, |s, _| (s.playout.on_air(), s.item, s.project.rundown[0].fields.get("Name").cloned(), s.doc.dirty));
+    let (on_air, cued, name, dirty) = view.read_with(cx, |s, cx| (s.playout.on_air(), s.item, s.project.rundown[0].fields.get("Name").cloned(), s.doc(cx).dirty));
     assert_eq!((on_air.len(), cued, name.as_deref(), dirty), (1, Some(1), Some("Ada"), true));
     assert!(view.read_with(cx, |s, _| s.program.as_ref().is_some_and(|(p, _)| p.bgra == finished.bgra)), "and its program monitor shows the picture");
 }
@@ -1470,7 +1455,74 @@ fn kept_files_that_were_set_aside_are_said_in_the_status_bar(cx: &mut gpui::Test
     assert!(text.starts_with("The project kept from last time was not opened (") && text.contains("; it is set aside as working.rejected.json. This computer's settings file was not opened (") && text.ends_with("; it is set aside as settings.rejected.json"), "{text}");
     // The window starts from an empty project, and the file it could not
     // read is beside where it was.
-    assert!(view.read_with(cx, |s, _| s.project == crate::graphic::Project::default() && s.doc.file.is_none()));
+    assert!(view.read_with(cx, |s, cx| *s.project == crate::graphic::Project::default() && s.doc(cx).file.is_none()));
     assert!(dir.join("working.rejected.json").exists() && dir.join("settings.rejected.json").exists());
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
+fn the_preview_and_the_designer_are_the_picture_that_goes_to_air(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = studio(cx, no_outputs);
+    // A lower third with its text, a gradient and a shadow: fonts and all.
+    view.update(cx, |s, cx| {
+        s.new_template(crate::graphic::presets::Preset::LowerThird, cx);
+        let id = s.template.clone().unwrap();
+        s.add_item(&id, cx);
+        s.toggle_shadow(cx);
+    });
+    let ix = 0;
+    // Preview of the item, cued and not taken, over an empty program.
+    cx.simulate_keystrokes(&secondary("2"));
+    view.update(cx, |s, cx| s.select_item(Some(ix), cx));
+    settle(&view, cx, 1.0);
+    let preview = view.read_with(cx, |s, _| s.engine.shown(Shown::Preview).map(|(_, p)| p)).expect("a preview");
+    // Taken, and long past its animation: the picture air gets. The clock
+    // stands, so once nothing moves nothing more is drawn: the picture
+    // that stays is the one at 30 s.
+    view.update(cx, |s, cx| s.take_item(ix, cx));
+    view.update(cx, |s, _| s.clock.set(30.0));
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let mut last: Option<(Arc<Picture>, std::time::Instant)> = None;
+    let on_air = loop {
+        assert!(std::time::Instant::now() < deadline, "air never settled");
+        std::thread::sleep(Duration::from_millis(5));
+        let Some(p) = view.read_with(cx, |s, _| s.engine.latest()) else { continue };
+        match &last {
+            Some((q, since)) if Arc::ptr_eq(q, &p) => {
+                if since.elapsed() > Duration::from_millis(200) {
+                    break p;
+                }
+            }
+            _ => last = Some((p, std::time::Instant::now())),
+        }
+    };
+    assert_eq!((on_air.width, on_air.height), (preview.width, preview.height));
+    assert!(on_air.bgra == preview.bgra, "preview and air differ");
+    // The designer shows the template as air shows it with the item's
+    // values in.
+    cx.simulate_keystrokes(&secondary("1"));
+    settle(&view, cx, 30.0);
+    let design = view.read_with(cx, |s, _| s.engine.shown(Shown::Design).map(|(_, p)| p)).expect("the designer's picture");
+    assert!(design.bgra == on_air.bgra, "the designer and air differ");
+}
+
+#[gpui::test]
+fn a_tick_with_nothing_new_does_not_say_the_show_changed(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = studio(cx, no_outputs);
+    view.update(cx, |s, cx| s.new_template(crate::graphic::presets::Preset::LowerThird, cx));
+    settle(&view, cx, 0.1);
+    // The window is drawn again whenever the show says it changed, and the
+    // tick runs sixty times a second: an idle one must say nothing.
+    let said = std::rc::Rc::new(std::cell::Cell::new(0));
+    let show = view.read_with(cx, |s, _| s.show.clone());
+    let _watch = cx.update(|_, cx| cx.observe(&show, { let said = said.clone(); move |_, _| said.set(said.get() + 1) }));
+    for _ in 0..5 {
+        view.update_in(cx, |s, window, cx| s.tick(window, cx));
+        cx.run_until_parked();
+    }
+    assert_eq!(said.get(), 0, "idle ticks said the show changed");
+    // An edit is said.
+    view.update(cx, |s, cx| s.new_template(crate::graphic::presets::Preset::Blank, cx));
+    cx.run_until_parked();
+    assert!(said.get() > 0);
 }

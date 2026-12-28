@@ -120,6 +120,7 @@ impl Studio {
             Field::FeedSheet(i) => self.project.feeds.get(i).map(|f| f.sheet.clone()).unwrap_or_default(),
             Field::OutputName => self.settings.name.clone(),
             Field::OscPort => self.settings.osc_port.to_string(),
+            Field::OscAddress => self.settings.osc_address.clone(),
             Field::MscDevice => self.settings.msc_device.to_string(),
         }
     }
@@ -325,37 +326,46 @@ impl Studio {
                 if matches!(field, Field::FeedName(_)) { feed.name = line.to_string() } else { feed.sheet = line.to_string() }
                 return Ok(Applied::Feeds);
             }
-            Field::OutputName | Field::OscPort | Field::MscDevice => return Err("not part of the project".into()),
+            Field::OutputName | Field::OscPort | Field::OscAddress | Field::MscDevice => return Err("not part of the project".into()),
         }
         Ok(Applied::Project)
     }
 
     /// Set `field` to `text`: kept, and one step to undo.
     pub(in crate::ui) fn apply_field(&mut self, field: Field, text: &str, cx: &mut Context<Self>) -> Result<(), String> {
-        if matches!(field, Field::OutputName | Field::OscPort | Field::MscDevice) {
+        if matches!(field, Field::OutputName | Field::OscPort | Field::OscAddress | Field::MscDevice) {
             let line = text.trim();
             match field {
-                Field::OutputName => self.settings.name = line.to_string(),
-                Field::OscPort => self.settings.osc_port = number(line, "port", 1.0, 65535.0)? as u16,
+                Field::OutputName => self.set_settings(cx, |s| s.name = line.to_string()),
+                Field::OscPort => {
+                    let port = number(line, "port", 1.0, 65535.0)? as u16;
+                    self.set_settings(cx, |s| s.osc_port = port);
+                }
+                Field::OscAddress => {
+                    if !line.is_empty() && line.parse::<std::net::IpAddr>().is_err() {
+                        return Err("an address of this computer, such as 127.0.0.1, or empty for every one".into());
+                    }
+                    self.set_settings(cx, |s| s.osc_address = line.to_string());
+                }
                 _ => {
                     let d = number(line, "device ID", 0.0, 127.0)? as u8;
                     if (112..127).contains(&d) {
                         return Err("device ID: 0 to 111, or 127 for every device".into());
                     }
-                    self.settings.msc_device = d;
+                    self.set_settings(cx, |s| s.msc_device = d);
                 }
             }
             self.apply_settings(cx);
             return Ok(());
         }
-        let mut p = self.project.clone();
+        let mut p = (*self.project).clone();
         let applied = self.set_field(&mut p, field, text)?;
-        if p == self.project {
+        if p == *self.project {
             return Ok(());
         }
-        self.project = p;
+        self.edit_project(cx, |q| *q = p);
         if applied == Applied::Feeds {
-            self.reload_feeds();
+            self.reload_feeds(cx);
         }
         let layers = self.current_template().map_or(0, |t| t.layers.len());
         self.layer = self.layer.filter(|l| *l < layers);
@@ -369,13 +379,13 @@ impl Studio {
     pub(in crate::ui) fn design_project(&self) -> std::borrow::Cow<'_, Project> {
         let mut out: Option<Project> = None;
         if let Some((field, text)) = &self.preview {
-            let mut p = self.project.clone();
+            let mut p = (*self.project).clone();
             if self.set_field(&mut p, *field, text).is_ok() {
                 out = Some(p);
             }
         }
         if let Some(e) = &self.editing {
-            let p = out.get_or_insert_with(|| self.project.clone());
+            let p = out.get_or_insert_with(|| (*self.project).clone());
             let raw = escape(&e.text);
             self.layer_in(p, |l| {
                 if let LayerKind::Text { text, .. } = &mut l.kind {
@@ -556,7 +566,7 @@ impl Studio {
         let LayerKind::Text { style, .. } = &layer.kind else { return };
         let Some(e) = self.editing.as_ref() else { return };
         let b = self.layer.map_or(layer.frame, |i| self.box_of(i, &layer));
-        let geometry = self.renderer.text_geometry(&e.text, style, b.w, b.h);
+        let geometry = self.measure.text_geometry(&e.text, style, b.w, b.h);
         let origin = origin + point(px(b.x * scale), px(b.y * scale));
         if let Some(e) = self.editing.as_mut() {
             e.layout = Some(Rc::new(CanvasText { geometry, scale, origin }));

@@ -22,10 +22,16 @@ impl Studio {
     /// Change the template in the designer.
     pub(in crate::ui) fn edit_template(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Template)) {
         let Some(id) = self.template.clone() else { return };
-        let Some(t) = self.project.templates.iter_mut().find(|t| t.id == id) else { return };
-        f(t);
-        sync_fields(t);
-        self.layer = self.layer.filter(|l| *l < t.layers.len());
+        if self.project.template(&id).is_none() {
+            return;
+        }
+        let layers = self.edit_project(cx, |p| {
+            let t = p.templates.iter_mut().find(|t| t.id == id)?;
+            f(t);
+            sync_fields(t);
+            Some(t.layers.len())
+        });
+        self.layer = self.layer.filter(|l| *l < layers.unwrap_or(0));
         self.changed(cx);
     }
 
@@ -91,7 +97,7 @@ impl Studio {
             n += 1;
             t.name = format!("{base} {n}");
         }
-        self.project.templates.push(t);
+        self.edit_project(cx, |p| p.templates.push(t));
         self.template = Some(id);
         self.select_only(None);
         self.changed(cx);
@@ -102,10 +108,12 @@ impl Studio {
         if name.is_empty() {
             return;
         }
-        if let Some(t) = self.project.templates.iter_mut().find(|t| t.id == id)
-            && t.name != name
-        {
-            t.name = name.to_string();
+        if self.project.template(id).is_some_and(|t| t.name != name) {
+            self.edit_project(cx, |p| {
+                if let Some(t) = p.templates.iter_mut().find(|t| t.id == id) {
+                    t.name = name.to_string();
+                }
+            });
             self.changed(cx);
         }
     }
@@ -123,7 +131,7 @@ impl Studio {
         t.id = self.project.next_template_id();
         t.name = format!("{} copy", t.name);
         self.template = Some(t.id.clone());
-        self.project.templates.push(t);
+        self.edit_project(cx, |p| p.templates.push(t));
         self.changed(cx);
     }
 
@@ -138,7 +146,7 @@ impl Studio {
             return;
         }
         let at = self.project.templates.iter().position(|t| t.id == id).unwrap_or(0);
-        self.project.templates.retain(|t| t.id != id);
+        self.edit_project(cx, |p| p.templates.retain(|t| t.id != id));
         self.template = self.project.templates.get(at.min(self.project.templates.len().saturating_sub(1))).map(|t| t.id.clone());
         self.select_only(None);
         self.changed(cx);
@@ -587,7 +595,7 @@ impl Studio {
                 let _ = this.update(cx, |this, cx| {
                     // Relative to the project file when it is beside or
                     // under it, so the project's folder can be moved.
-                    let path = match this.doc.file.as_deref().and_then(std::path::Path::parent) {
+                    let path = match this.doc(cx).file.as_deref().and_then(std::path::Path::parent) {
                         Some(folder) => crate::graphic::stored(folder, &path),
                         None => path,
                     };

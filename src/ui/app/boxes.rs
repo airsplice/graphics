@@ -66,7 +66,7 @@ impl Studio {
                 _ => continue,
             };
             let Some(style) = sized_style(l) else { continue };
-            if let Some(m) = self.renderer.text_size(&text, style, l.frame.w) {
+            if let Some(m) = self.measure.text_size(&text, style, l.frame.w) {
                 out.insert(i, m);
             }
         }

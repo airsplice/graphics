@@ -45,18 +45,26 @@ window up and nothing else.
 
 | Thread | Runs | Ends |
 |---|---|---|
-| UI (GPUI's main thread) | the window, and a 16 ms ticker for the window's own pictures: it takes in what happened on the stage without it (what is on air, what remotes cued and set), hands the stage the project when it changes and the cued item, and draws the designer's canvas and playout's preview itself. Takes and outs from keys and buttons go to the stage at once, with the time they were pressed | with the app |
-| `graphics-render` | 60 times a second, by the app's clock (`output::FPS`): moves playout on to that moment (holds run out, graphics that have gone are let go), and while anything moves, when it has just stopped, or after a change, builds the scene and draws it; keeps the latest picture for the window and the displays, and hands it to each output; sends the last picture again once a second while nothing changes. A picture that takes longer than a frame to draw is followed at once by the next, at the time it is by then. A panic in a frame is caught and reported (`Engine::fault`) and the thread goes on | joined when the engine is dropped, which the UI thread waits for |
-| `graphics-output` | one per output source, behind a queue of two: a slow one drops its own frames. One that panics ends; the render thread finds its queue closed, drops it and reports why in `Engine::problems` | detached, never joined: it ends when its queue is dropped, or when the output gives the thread back, so an output stuck inside its send is left behind |
-| remote listeners | `remote-osc`, and one MIDI thread for MSC and notes. Each carries its commands out on the stage itself, as they arrive, timed from then; only what a listener says of itself (receiving, MIDI inputs) is sent to the UI, on a queue with no bound | `remote-osc` is joined when `Remote` is dropped, on the UI thread (it wakes every 50 ms to look); `remote-midi` is started once and never ends |
-| `graphics-feeds` | reads the feeds' files, and reads one again when `notify` says it changed (`data::Live`); the window and the stage read the contents as last read. The file watcher's events reach it on a queue with no bound | detached: it ends within a moment of the `Live` being dropped, and is not waited for |
+| UI (GPUI's main thread) | the window, and a 16 ms ticker for the window's own pictures: it takes in what happened on the stage without it (what is on air, what remotes cued and set), hands the stage the project when it changes and the cued item, and builds the scenes of the designer's canvas, playout's preview and the samples' previews, which the render thread draws. Takes and outs from keys and buttons go to the stage at once, with the time they were pressed | with the app |
+| `graphics-render` | 60 times a second, by the app's clock (`output::FPS`): moves playout on to that moment (holds run out, graphics that have gone are let go), and while anything moves, when it has just stopped, or after a change, builds the scene and draws it; keeps the latest picture for the window and the displays, and hands it to each output; sends the last picture again once a second while nothing changes. A picture that takes longer than a frame to draw is followed at once by the next, at the time it is by then. A panic in a frame is caught and reported (`Engine::fault`) and the thread goes on. In the time air does not need it also draws the pictures the window asks for (`Engine::ask`, `output::Shown`): one in a frame that drew nothing for air, and more while the time left before the next frame is longer than the last took, so air is held up by one of them at most (`output::draw_shown`, whose test runs it on a clock that moves only as pictures are drawn) | joined when the engine is dropped, which the UI thread waits for |
+| `graphics-output` | one per output, behind a queue of two: a slow one drops its own frames. A fill and key pair is one output, so a frame dropped is dropped from both and the two never go out a frame apart. One that panics ends; the render thread finds its queue closed, drops it and reports why in `Engine::problems`. The render thread opens an output that stopped or would not open again, after a wait that doubles each time from a second to half a minute (`output::Retry`), and the status bar says when | detached, never joined: it ends when its queue is dropped, or when the output gives the thread back, so an output stuck inside its send is left behind |
+| remote listeners | `remote-osc`, and one MIDI thread for MSC and notes. Each carries its commands out on the stage itself, as they arrive, timed from then; only what a listener says of itself (receiving, MIDI inputs) is sent to the UI, on a queue with no bound | `remote-osc` is told to stop when `Remote` is dropped and ends within 50 ms on its own; when the settings change, the old listeners are stopped and joined, and the new ones started, on GPUI's background executor, never on the UI thread; `remote-midi` is started once and never ends. The first time MIDI is switched on it is opened on `remote-midi-open`, which waits up to 5 s for it, so the window does not; that thread ends once it has |
+| `graphics-feeds` | reads the feeds' files, and reads one again when `notify` says it changed (`data::Live`); the window and the stage read the contents as last read. The file watcher's events reach it on a queue with no bound. The UI thread waits for the first reading only when the app starts; when the feeds change (one added, removed, renamed or moved, or the project opened or saved elsewhere) `Live::read_again` stops this thread and starts another, without waiting, and the contents read so far stand for the window and air until the new thread has read every file. A thread told to stop is no longer heard, even if it is still reading | detached: it ends within a moment of being told to stop or of the `Live` being dropped, and is not waited for |
 | `graphics-keep` | writes the working project and the settings (`working.json`, `settings.json`), each through an `airsplice_file::store::Store`, which names the file's version and replaces it whole: the newest handed over, and what waits before the app quits. The files are read once, as the window is made; one that cannot be read or is from a newer version is set aside by the store and said in the status bar | joined when the document is dropped, which writes what waits first |
 
 rayon's pool, which draws a layer's pixels in parallel, is used from the
-render thread and from the UI thread (the designer's canvas and
-previews); it is not one of this app's threads.
+render thread; it is not one of this app's threads.
 
-Saving a project to its file is written on GPUI's background executor.
+There is one renderer (`render::Renderer`), the render thread's: it draws
+air, and the designer's canvas, playout's preview and the samples'
+previews, so what the window shows is what goes to air, with the same
+fonts and pictures. The window measures text (where each character is,
+the box of text sized to itself) through `render::Measure`, a handle to
+that renderer's fonts, locked for one text at a time: air waits for a
+measurement, or the window for one text layer being drawn, and no more.
+
+Saving a project to its file is written on GPUI's background executor,
+and opening one is read there.
 
 ### The stage
 
@@ -70,7 +78,7 @@ held for a moment: nobody draws, reads a file or waits with it held.
   `Stage::publish` to hand over the project (an `Arc`, the same copy that
   is kept as the working project), the cued item and what is being typed
   in its fields. Both give back what is on air, which the window keeps a
-  copy of (`Studio::playout`) for its rundown, its title bar and preview.
+  copy of (`Show::playout`) for its rundown, its title bar and preview.
 - A remote listener calls `Stage::command`. A take or an out is in the
   next frame. A set (`/set/<n>/<field>`) is held on the stage, so a take
   or update right behind it uses the new value, until the window has put
@@ -102,18 +110,60 @@ that item uses as it was then.
 
 ## The UI (`src/ui/`)
 
-`Studio` (`ui/app/mod.rs`) is the root entity. It owns the project, the
-stage, the render engine, the feeds and remote control, and these
-models, most with plain unit tests (`forms` has none; the window tests
-cover it):
+`Studio` (`ui/app/mod.rs`) is the root entity: the window. What it shows
+is in two models, each a GPUI entity that `Studio` observes:
+
+- `Show` (`ui/app/show.rs`, `Entity<Show>`): the project, its undo
+  history, the field values remotes have set (`fed`), the data feeds, the
+  document (the file, unsaved changes, the writer of the working project
+  and the settings), this computer's settings, the queue of saves, the
+  stage, the render engine and the clock, with what is handed to the
+  stage. Its methods are what can be done to the show: edits, undo and
+  redo with remotes' values laid over, remotes' sets, takes and outs,
+  loading a project, saving one (on the background executor, one after
+  another; `Saved` is emitted when each ends, after the document is
+  marked and relative paths moved), feeds read again, and handing the
+  stage what changed (`publish`). It needs no window, and its tests
+  drive it with none (the save tests on GPUI's test app).
+- `Remotes` (`ui/app/remotes.rs`, `Entity<Remotes>`): the OSC and MIDI
+  listeners the settings ask for, started, changed and stopped on the
+  background executor in the order asked, and what the status bar says
+  of them. Its test drives it with no window.
+
+`Studio` changes the show only through `Entity::update` (`with_show`,
+`edit_project`, `set_settings`), which notifies; after each change, and
+when the observer fires, it takes again what it draws of it (`sync`):
+the project and the settings, each shared as an `Arc` and not copied,
+and what is on air. It reads the document through the show (`doc`), and
+subscribes to `Saved` for the notice it shows and, when the file moved,
+the outputs' new name. It also holds handles to the stage, the engine
+and the clock, which are shared, and a reader of the feeds. The project
+and the settings in `Show` are `Arc`s changed with `Arc::make_mut`, so
+the window, history and the stage share one copy until the next change.
+Dialogs (open, save, the question before replacing a project) are the
+window's, and call the show with the answer.
+`Studio` still keeps what is selected and being typed in the designer
+and panels (the template, layers, item, text being edited, drags and
+guides, field inputs), the pictures it has asked for and shows, and
+these models, most with plain unit tests (`forms` has none; the window
+tests cover it):
 
 | Model | Holds |
 |---|---|
-| `document` | the project's file, whether it has unsaved changes, and the writer of the working project and this computer's settings (`graphics-keep`); the project and the settings themselves are fields of `Studio` |
+| `show` | the project, its history, what remotes set, the feeds, the stage and the engine (see above) |
+| `remotes` | remote control's listeners and its status (see above) |
+| `document` | the project's file, whether it has unsaved changes, and the writer of the working project and this computer's settings (`graphics-keep`); `Show`'s, as are the project and the settings |
 | `field` | the fields that can be typed in, and text being edited on the canvas: its text, selection, keys, placeholders as tokens and its own undo |
 | `forms` | the panels' gpui-component inputs and dropdowns: one per field or choice shown, kept in step with the project |
 | `color` | the color picker's hue, saturation and value |
-| `history` | the project before each change, to undo, and what was undone, to redo: shared `Arc<Project>` states, the same copy that is handed to the stage and kept as the working project |
+| `history` | the project before each change, to undo, and what was undone, to redo: shared `Arc<Project>` states, the same copy that is handed to the stage and kept as the working project; `Show`'s |
+
+The window is still drawn as one view: `Studio::render` builds every
+panel, and any notify of `Studio` (a tick with something new, an edit, a
+change in either model) draws the whole window again. The panels are
+methods on `Studio` that read its selection, typing and forms state as
+well as the models, so making each a child view that observes only what
+it draws would mean moving that state into entities of its own first.
 
 What acts across them is `impl Studio`, one module per area: `design`
 (templates and layers, arranging and lining up; a template's fields
@@ -124,7 +174,7 @@ system's text input), `files`, `settings` (outputs, displays, remote,
 the panels' sizes), `canvas` (tools, selecting, moving, resizing,
 snapping) and `boxes` (where each layer is on the canvas).
 A layer is its frame, except text and clocks sized to their text: the
-renderer measures them (`Renderer::text_frame`, `graphic::text_box`) and
+renderer measures them (`Measure::text_frame`, `graphic::text_box`) and
 they take that box, pinned in the frame by their alignment. The renderer
 does the same on air, so a longer value grows the way the text is
 aligned, and a wipe crosses the text rather than the frame. The designer
@@ -137,14 +187,14 @@ text sized to itself first puts its frame on its box, so it stays where it
 is seen.
 Views are in `ui/view/`, one module per region: `title_bar`, `design`,
 `inspector`, `playout`, `data`, `settings` and `status_bar`. Panels
-scroll with a scroll bar and their edges drag (`splitter`); playout draws
+scroll with a scroll bar and their edges drag (`splitter`); playout shows
 its preview (`Playout::after_take`: program with the selected item taken
-and in) on the window's thread, as the
-designer draws the canvas, and program from the render engine.
+and in), drawn by the render thread as the designer's canvas is, and
+program from the render engine.
 The controls are gpui-component's (0.5.1, the last release for GPUI
 0.2.2), so they look and behave as desktop controls do; `ui/theme.rs`
 gives them this app's palette. Text edited on the canvas is drawn by the
-renderer, as it goes to air: `Renderer::text_geometry` says where each
+renderer, as it goes to air: `Measure::text_geometry` says where each
 character is, so the caret, selection and placeholder tokens are drawn
 over the very pixels, and the canvas registers the window's input
 handler. Single-key shortcuts work only while the window itself has the
@@ -166,4 +216,5 @@ palette to gpui-component's controls.
 | Where | What |
 |---|---|
 | beside the code, `#[cfg(test)] mod tests` | the project, placeholders, playout and clocks, the stage (animations, holds, tickers and remotes' takes with the window never ticking, against the scenes playout makes), the renderer (pixels), outputs, feeds, remote parsing and listeners, the file |
+| `src/ui/app/show.rs`, `src/ui/app/remotes.rs` | the models with no window: edits, undo and redo with remotes' sets, the copy shared with the stage, feeds read and read again, saves in the background and in order, settings, takes and outs drawn by the engine; listeners changed in order off the window |
 | `src/ui/app/tests.rs` | the whole window on GPUI's test platform, by clicks and keys |

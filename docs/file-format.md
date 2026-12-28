@@ -66,8 +66,10 @@ newer version is refused before anything else in it is read.
 A key this version does not know is kept as it was, and written back, on
 the section itself and on each template, layer, field definition, rundown
 item and feed (an older build opening a newer build's file does not strip
-what it cannot use). Inside a layer's `frame`, `style`, animations, paints
-and shape forms, an unknown key is not kept.
+what it cannot use). So is one inside what a layer holds: its `frame`,
+`style`, animations, paints and shape forms. One inside an object the
+layer no longer writes, because it was changed into another kind of
+layer or another kind of paint, goes with it.
 
 ### Templates
 
@@ -87,7 +89,7 @@ animations, and one of:
 |---|---|
 | `text` | `text` (with placeholders) and a `style` |
 | `shape` | `fill` (a paint: `solid: color`, or `gradient: {from, to, angle}`, angle in degrees, 0 left to right, 90 top to bottom), and optionally `form`, `radius` (a rectangle's corners) and `stroke: {paint, width}` (inside the edge; files from before gradient outlines have `color` in place of `paint`, read as solid) |
-| `image` | `path` (a PNG, JPEG, WebP, GIF or SVG file; a relative path is from the project file's folder, and a picture in that folder or under it is saved that way, written with `/`, so the folder can be moved to another computer; an absolute path is read as written) and `fit` (`contain`, `cover` or `stretch`) |
+| `image` | `path` (a PNG, JPEG, WebP, GIF or SVG file; a relative path is from the project file's folder, and a picture in that folder or under it is saved that way, written with `/`, so the folder can be moved to another computer; an absolute path is read as written. Saved to another folder, a relative path is written for the new folder, so the picture is still found) and `fit` (`contain`, `cover` or `stretch`) |
 | `ticker` | `items` (`lines: text`, one item a line, or `feed: Feed:ref`), a `style`, `speed` (pixels a second) and a `separator` |
 | `clock` | `clock` (`time_of_day: {format}`, `countdown: {seconds, format}` or `count_up: {format}`) and a `style` |
 
@@ -136,5 +138,5 @@ An animation has a `kind` (`cut`, `fade`, `slide_left`, `slide_right`,
 | Key | Meaning |
 |---|---|
 | `name` | what placeholders call it: `{Scores:B2}` |
-| `path` | a CSV, JSON, XLSX or ODS file; relative paths are from the project file's folder |
+| `path` | a CSV, JSON, XLSX or ODS file; relative paths are from the project file's folder, and saved to another folder a relative path is written for the new folder, as a picture's is |
 | `sheet` | a spreadsheet's sheet; absent for the first |

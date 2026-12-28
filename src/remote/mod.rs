@@ -30,7 +30,7 @@ pub mod msc;
 pub mod osc;
 
 use std::io;
-use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -114,6 +114,9 @@ pub const OSC_PORT: u16 = 8100;
 pub struct Config {
     /// The UDP port to hear OSC on.
     pub osc: Option<u16>,
+    /// The address of this computer OSC is heard on (one network, or
+    /// `127.0.0.1` for this computer alone); none for every one.
+    pub osc_address: Option<IpAddr>,
     /// Which MIDI Show Control messages to answer, from every MIDI input.
     pub msc: Option<msc::Filter>,
     /// Answer plain MIDI notes and controllers, from every MIDI input.
@@ -124,9 +127,13 @@ pub struct Config {
 pub struct Remote {
     stop: Arc<AtomicBool>,
     threads: Vec<JoinHandle<()>>,
-    problems: Vec<(Source, String)>,
-    /// Our turn on the MIDI thread, while listening to MIDI.
-    midi: Option<u64>,
+    /// Shared with the thread that opens MIDI, which says here why it
+    /// could not.
+    problems: Arc<Mutex<Vec<(Source, String)>>>,
+    /// Our turn on the MIDI thread, once listening to MIDI. Taken with the
+    /// lock held, so a `Remote` dropped while MIDI opens never leaves a
+    /// turn behind.
+    midi: Arc<Mutex<Option<u64>>>,
 }
 
 /// How long a listener waits for a packet before checking whether to stop.
@@ -135,32 +142,50 @@ const POLL: Duration = Duration::from_millis(50);
 impl Remote {
     pub fn start(config: &Config, events: impl Into<Events>) -> Self {
         let events: Events = events.into();
-        let mut remote = Self { stop: Arc::default(), threads: Vec::new(), problems: Vec::new(), midi: None };
+        let mut remote = Self { stop: Arc::default(), threads: Vec::new(), problems: Arc::default(), midi: Arc::default() };
         if config.msc.is_some() || config.midi {
-            match Midi::get() {
-                Ok(midi) => remote.midi = Some(midi.listen(config.msc, config.midi, events.clone())),
-                Err(e) => {
-                    let sources = [(config.msc.is_some(), Source::Msc), (config.midi, Source::Midi)];
-                    remote.problems.extend(sources.into_iter().filter(|(on, _)| *on).map(|(_, s)| (s, e.clone())));
+            // Opening MIDI the first time can take seconds: it is waited for
+            // on a thread of its own, not by the caller (the window). Why it
+            // failed is in `problems` afterwards, and said with an empty
+            // list of inputs, so the window looks again.
+            let (stop, turn, problems, events) = (remote.stop.clone(), remote.midi.clone(), remote.problems.clone(), events.clone());
+            let (msc, notes) = (config.msc, config.midi);
+            let started = std::thread::Builder::new().name("remote-midi-open".into()).spawn(move || match Midi::get() {
+                Ok(midi) => {
+                    let mut turn = turn.lock().unwrap_or_else(|e| e.into_inner());
+                    if !stop.load(Ordering::Relaxed) {
+                        *turn = Some(midi.listen(msc, notes, events));
+                    }
                 }
+                Err(e) => {
+                    let sources = [(msc.is_some(), Source::Msc), (notes, Source::Midi)];
+                    problems.lock().unwrap_or_else(|e| e.into_inner()).extend(sources.into_iter().filter(|(on, _)| *on).map(|(_, s)| (s, e.clone())));
+                    if !stop.load(Ordering::Relaxed) {
+                        events.send(Event::MidiInputs(Vec::new()));
+                    }
+                }
+            });
+            if let Err(e) = started {
+                remote.problems.lock().unwrap_or_else(|e| e.into_inner()).push((Source::Midi, format!("Can't start ({e})")));
             }
         }
         if let Some(port) = config.osc {
             // One app per port: OSC is sent to one address, so sharing
             // would leave each listener with only some of the messages.
-            match bind(port, false) {
+            match bind(config.osc_address, port, false) {
                 Ok(socket) => remote.spawn("remote-osc", socket, Source::Osc, events, |packet| {
                     Some(osc::commands(packet).into_iter().map(Event::Command).collect())
                 }),
-                Err(e) => remote.problems.push((Source::Osc, bind_problem(port, &e))),
+                Err(e) => remote.problems.lock().unwrap_or_else(|e| e.into_inner()).push((Source::Osc, bind_problem(port, &e))),
             }
         }
         remote
     }
 
-    /// Why a listener could not start, one line each.
-    pub fn problems(&self) -> &[(Source, String)] {
-        &self.problems
+    /// Why a listener could not start, one line each. MIDI's arrive once
+    /// it has been tried, with an [`Event::MidiInputs`].
+    pub fn problems(&self) -> Vec<(Source, String)> {
+        self.problems.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// Listen on `socket`, passing each packet to `handle`, which returns
@@ -214,24 +239,41 @@ impl Remote {
         });
         match started {
             Ok(thread) => self.threads.push(thread),
-            Err(e) => self.problems.push((source, format!("Can't start listening ({e})"))),
+            Err(e) => self.problems.lock().unwrap_or_else(|e| e.into_inner()).push((source, format!("Can't start listening ({e})"))),
+        }
+    }
+}
+
+impl Remote {
+    /// Stop the listeners and wait for them to let go of their ports, so
+    /// listeners that replace them can open the same ones. Each wakes
+    /// within `POLL`: call it off the window's thread.
+    pub fn stop(mut self) {
+        self.halt();
+        for thread in self.threads.drain(..) {
+            let _ = thread.join();
+        }
+    }
+
+    /// Tell the listeners to stop, and give up the turn on MIDI.
+    fn halt(&mut self) {
+        // Stopped first, so MIDI opening now takes no turn.
+        self.stop.store(true, Ordering::Relaxed);
+        let turn = self.midi.lock().unwrap_or_else(|e| e.into_inner()).take();
+        // Open already, since it gave us a turn: no wait.
+        if let Some(turn) = turn
+            && let Ok(midi) = Midi::get()
+        {
+            midi.stop(turn);
         }
     }
 }
 
 impl Drop for Remote {
+    /// Tells the listeners to stop and does not wait: each ends within
+    /// `POLL` on its own. To reuse their ports at once, `stop` waits.
     fn drop(&mut self) {
-        if let Some(turn) = self.midi
-            && let Ok(midi) = Midi::get()
-        {
-            midi.stop(turn);
-        }
-        self.stop.store(true, Ordering::Relaxed);
-        // Each wakes within `POLL`; waiting means the ports are free for
-        // the listeners that replace these.
-        for thread in self.threads.drain(..) {
-            let _ = thread.join();
-        }
+        self.halt();
     }
 }
 
@@ -390,8 +432,10 @@ impl Midi {
     }
 }
 
-fn bind(port: u16, shared: bool) -> io::Result<UdpSocket> {
-    let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(socket2::Protocol::UDP))?;
+/// A UDP socket on `port` at `address` (none: every IPv4 address).
+fn bind(address: Option<IpAddr>, port: u16, shared: bool) -> io::Result<UdpSocket> {
+    let at = SocketAddr::new(address.unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED)), port);
+    let socket = Socket::new(Domain::for_address(at), Type::DGRAM, Some(socket2::Protocol::UDP))?;
     if shared {
         socket.set_reuse_address(true)?;
         // macOS and the BSDs need this too for two sockets on one port.
@@ -400,7 +444,7 @@ fn bind(port: u16, shared: bool) -> io::Result<UdpSocket> {
         #[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
         socket.set_reuse_port(true)?;
     }
-    socket.bind(&SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)).into())?;
+    socket.bind(&at.into())?;
     let socket: UdpSocket = socket.into();
     socket.set_read_timeout(Some(POLL))?;
     Ok(socket)
@@ -410,6 +454,7 @@ fn bind_problem(port: u16, e: &io::Error) -> String {
     match e.kind() {
         io::ErrorKind::AddrInUse => format!("Port {port} is in use"),
         io::ErrorKind::PermissionDenied => format!("Port {port} is not allowed"),
+        io::ErrorKind::AddrNotAvailable => format!("Port {port}: that address is not this computer's"),
         _ => format!("Port {port}: {e}"),
     }
 }
@@ -465,7 +510,7 @@ mod tests {
         let (tx, rx) = async_channel::unbounded();
         let remote = Remote::start(&Config::default(), tx);
         assert!(remote.problems().is_empty());
-        assert!(remote.threads.is_empty() && remote.midi.is_none());
+        assert!(remote.threads.is_empty() && remote.midi.lock().unwrap().is_none());
         drop(remote);
         assert!(rx.try_recv().is_err());
     }
@@ -484,12 +529,66 @@ mod tests {
     }
 
     #[test]
+    fn osc_is_heard_on_the_address_asked_for() {
+        // This computer alone: what is sent to it arrives.
+        let (remote, rx, port) = LISTEN_PORTS
+            .into_iter()
+            .find_map(|port| {
+                let (tx, rx) = async_channel::unbounded();
+                let remote = Remote::start(&Config { osc: Some(port), osc_address: Some(Ipv4Addr::LOCALHOST.into()), ..Default::default() }, tx);
+                remote.problems().is_empty().then_some((remote, rx, port))
+            })
+            .expect("a free port");
+        send(port, &osc("/airsplice/graphics/take/1", vec![]));
+        assert_eq!(next(&rx), Event::Receiving(Source::Osc, true));
+        assert_eq!(next(&rx), Event::Command(Command::Take(1)));
+        drop(remote);
+        // An address that is not this computer's is said, not heard on
+        // every address instead.
+        let (tx, _rx) = async_channel::unbounded();
+        let remote = Remote::start(&Config { osc: Some(port), osc_address: Some("192.0.2.1".parse().unwrap()), ..Default::default() }, tx);
+        assert_eq!(remote.problems(), [(Source::Osc, format!("Port {port}: that address is not this computer's"))]);
+    }
+
+    #[test]
+    fn dropping_does_not_wait_and_stopping_frees_the_port() {
+        // Dropped: back at once, though the listener is inside its wait.
+        let (remote, _rx, _) = listening();
+        std::thread::sleep(Duration::from_millis(5));
+        let started = Instant::now();
+        drop(remote);
+        assert!(started.elapsed() < POLL / 2, "drop waited {:?}", started.elapsed());
+        // Stopped: the port is free as soon as it returns.
+        let (remote, _rx, port) = listening();
+        remote.stop();
+        let (tx, _rx) = async_channel::unbounded();
+        let again = Remote::start(&Config { osc: Some(port), ..Default::default() }, tx);
+        assert!(again.problems().is_empty(), "{:?}", again.problems());
+    }
+
+    #[test]
     fn a_port_in_use_is_reported() {
         let taken = TAKEN_PORTS.into_iter().find_map(|p| UdpSocket::bind(("0.0.0.0", p)).ok()).expect("a free port");
         let port = taken.local_addr().unwrap().port();
         let (tx, _rx) = async_channel::unbounded();
         let remote = Remote::start(&Config { osc: Some(port), ..Default::default() }, tx);
         assert_eq!(remote.problems(), [(Source::Osc, format!("Port {port} is in use"))]);
+    }
+
+    #[test]
+    fn switching_midi_on_does_not_wait_for_it_to_open() {
+        // MIDI held up: whoever opens it now waits.
+        let held = MIDI.lock().unwrap_or_else(|e| e.into_inner());
+        let (done, started) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (tx, rx) = async_channel::unbounded();
+            let remote = Remote::start(&Config { midi: true, ..Default::default() }, tx);
+            let _ = done.send(());
+            (remote, rx)
+        });
+        let returned = started.recv_timeout(Duration::from_secs(2));
+        drop(held);
+        assert!(returned.is_ok(), "Remote::start waited for MIDI to open");
     }
 
     #[test]

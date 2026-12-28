@@ -9,7 +9,7 @@ impl Studio {
         self.commit_editing(cx);
         self.keep_typed(cx);
         self.item = ix.filter(|i| *i < self.project.rundown.len());
-        self.publish();
+        self.publish(cx);
         self.design_stale = true;
         self.preview_stale = true;
         cx.notify();
@@ -27,7 +27,7 @@ impl Studio {
             item.layer = sel.layer;
         }
         let at = self.item.map_or(self.project.rundown.len(), |i| i + 1);
-        self.project.rundown.insert(at, item);
+        self.edit_project(cx, |p| p.rundown.insert(at, item));
         self.item = Some(at);
         self.changed(cx);
     }
@@ -37,7 +37,7 @@ impl Studio {
         let Some(ix) = self.item else { return };
         let Some(mut item) = self.project.rundown.get(ix).cloned() else { return };
         item.id = self.project.next_item_id();
-        self.project.rundown.insert(ix + 1, item);
+        self.edit_project(cx, |p| p.rundown.insert(ix + 1, item));
         self.item = Some(ix + 1);
         self.changed(cx);
     }
@@ -47,7 +47,7 @@ impl Studio {
         let Some(ix) = self.item.filter(|i| *i < self.project.rundown.len()) else { return };
         self.editing = None;
         self.preview = None;
-        self.project.rundown.remove(ix);
+        self.edit_project(cx, |p| p.rundown.remove(ix));
         self.item = (!self.project.rundown.is_empty()).then(|| ix.min(self.project.rundown.len() - 1));
         self.changed(cx);
     }
@@ -67,12 +67,12 @@ impl Studio {
         let Some(item) = self.project.rundown.get(ix).cloned() else { return };
         let template = self.project.template(&item.template).cloned();
         let now = self.now();
-        self.act(now, |p| p.take_item(&item, template.as_ref(), now));
+        self.act(now, |p| p.take_item(&item, template.as_ref(), now), cx);
         if self.settings.auto_advance {
             self.item = (ix + 1 < self.project.rundown.len()).then_some(ix + 1);
             self.design_stale = true;
             // The stage has the new cue before a remote takes the next.
-            self.publish();
+            self.publish(cx);
         }
         self.preview_stale = true;
         cx.notify();
@@ -94,7 +94,7 @@ impl Studio {
         let template = self.project.template(&item.template).cloned();
         let now = self.now();
         let mut changed = false;
-        self.act(now, |p| changed = p.update_item(&item, template.as_ref()));
+        self.act(now, |p| changed = p.update_item(&item, template.as_ref()), cx);
         if changed {
             self.preview_stale = true;
         }
@@ -113,7 +113,7 @@ impl Studio {
     /// Out: what was taken last, of what is on air.
     pub(in crate::ui) fn take_out(&mut self, _: &TakeOut, _: &mut Window, cx: &mut Context<Self>) {
         let now = self.now();
-        self.act(now, |p| p.take_out_latest(now));
+        self.act(now, |p| p.take_out_latest(now), cx);
         cx.notify();
     }
 
@@ -121,39 +121,39 @@ impl Studio {
     pub(in crate::ui) fn take_out_item(&mut self, ix: usize, cx: &mut Context<Self>) {
         let Some(id) = self.project.rundown.get(ix).map(|i| i.id) else { return };
         let now = self.now();
-        self.act(now, |p| p.take_out_item(id, now));
+        self.act(now, |p| p.take_out_item(id, now), cx);
         cx.notify();
     }
 
     pub(in crate::ui) fn toggle_auto_advance(&mut self, cx: &mut Context<Self>) {
-        self.settings.auto_advance = !self.settings.auto_advance;
-        self.publish();
-        self.doc.keep_settings(&self.settings);
+        self.set_settings(cx, |s| s.auto_advance = !s.auto_advance);
+        self.publish(cx);
+        self.keep_settings(cx);
         cx.notify();
     }
 
     pub(in crate::ui) fn set_monitors(&mut self, monitors: Monitors, cx: &mut Context<Self>) {
-        self.settings.monitors = monitors;
-        self.doc.keep_settings(&self.settings);
+        self.set_settings(cx, |s| s.monitors = monitors);
+        self.keep_settings(cx);
         cx.notify();
     }
 
     pub(in crate::ui) fn toggle_preview_over_program(&mut self, cx: &mut Context<Self>) {
-        self.settings.preview_over_program = !self.settings.preview_over_program;
-        self.doc.keep_settings(&self.settings);
+        self.set_settings(cx, |s| s.preview_over_program = !s.preview_over_program);
+        self.keep_settings(cx);
         self.preview_stale = true;
         cx.notify();
     }
 
     pub(in crate::ui) fn all_out(&mut self, _: &AllOut, _: &mut Window, cx: &mut Context<Self>) {
         let now = self.now();
-        self.act(now, |p| p.take_out_all(now));
+        self.act(now, |p| p.take_out_all(now), cx);
         cx.notify();
     }
 
     pub(in crate::ui) fn take_out_layer(&mut self, layer: u32, cx: &mut Context<Self>) {
         let now = self.now();
-        self.act(now, |p| p.take_out_layer(layer, now));
+        self.act(now, |p| p.take_out_layer(layer, now), cx);
         cx.notify();
     }
 
@@ -194,11 +194,8 @@ impl Studio {
 
     pub(in crate::ui) fn rename_item(&mut self, ix: usize, name: &str, cx: &mut Context<Self>) {
         let name = name.trim();
-        if let Some(i) = self.project.rundown.get_mut(ix)
-            && !name.is_empty()
-            && i.name != name
-        {
-            i.name = name.to_string();
+        if self.project.rundown.get(ix).is_some_and(|i| !name.is_empty() && i.name != name) {
+            self.edit_project(cx, |p| p.rundown[ix].name = name.to_string());
             self.changed(cx);
         }
     }
@@ -208,8 +205,10 @@ impl Studio {
         if from == to || from >= self.project.rundown.len() || to >= self.project.rundown.len() {
             return;
         }
-        let item = self.project.rundown.remove(from);
-        self.project.rundown.insert(to, item);
+        self.edit_project(cx, |p| {
+            let item = p.rundown.remove(from);
+            p.rundown.insert(to, item);
+        });
         self.item = Some(to);
         self.changed(cx);
     }
