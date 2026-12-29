@@ -15,6 +15,7 @@
 //! | `document` | the project's file, unsaved changes, the working project and this computer's settings, kept between launches |
 //! | `field` | which fields can be typed in, and text being edited on the canvas: its text, selection, keys and undo |
 //! | `forms` | the panels' inputs and dropdowns, one per field or choice shown |
+//! | `timeline` | the designer's timeline: its ruler, its playhead and a bar being dragged |
 //!
 //! The rest are `impl Studio` by area: `design` (templates and layers),
 //! `rundown` (items and playout), `typing` (fields, and text edited on
@@ -34,6 +35,7 @@ mod rundown;
 pub mod remotes;
 pub mod show;
 mod settings;
+pub mod timeline;
 mod typing;
 
 use std::collections::BTreeMap;
@@ -49,6 +51,7 @@ pub use canvas::{Guide, Handle, Tool};
 pub use design::{Arrange, LineUp};
 pub use field::{CanvasText, Drag, Editing, Field, Held, Hue, PaintOf, Typed, Unit, Way};
 pub use forms::{Choice, Pick, Picker, weight_name};
+pub use timeline::{Grab, Part, Rehearsal, Spans, Timeline};
 
 use crate::graphic::Item;
 use crate::output::{self, Opener, Shown};
@@ -110,6 +113,7 @@ actions!(
         ZoomOut,
         ZoomFit,
         PreviewAnimation,
+        PlayTimeline,
         CommitField,
         AlignTextLeft,
         AlignTextCenter,
@@ -166,6 +170,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-=", ZoomIn, design),
         KeyBinding::new("secondary--", ZoomOut, design),
         KeyBinding::new("secondary-0", ZoomFit, design),
+        // Play the timeline from its playhead, or hold it, as editors do.
+        KeyBinding::new("space", PlayTimeline, design),
         // Justify text, selected or being typed, as presentation apps do.
         KeyBinding::new("secondary-l", AlignTextLeft, Some("Studio && Design")),
         KeyBinding::new("secondary-e", AlignTextCenter, Some("Studio && Design")),
@@ -302,8 +308,11 @@ pub struct Studio {
     pub(super) renaming: Option<(Rename, gpui::Entity<gpui_component::input::InputState>, gpui::Subscription)>,
     /// When the caret last moved, for its blink.
     pub(super) caret_since: f64,
-    /// The template's animation playing on the canvas: since when.
-    pub(super) rehearsal: Option<f64>,
+    /// The template's animation on the canvas, playing or held at a
+    /// moment; none shows every layer where it was put.
+    pub(super) rehearsal: Option<Rehearsal>,
+    /// The designer's timeline.
+    pub(super) timeline: Timeline,
     /// The font families text can be in.
     pub(super) families: Vec<String>,
     /// A number being changed by dragging its label: the field, where the
@@ -448,6 +457,7 @@ impl Studio {
             renaming: None,
             caret_since: 0.0,
             rehearsal: None,
+            timeline: Timeline::default(),
             families: Vec::new(),
             scrub: None,
             picking: None,
@@ -713,7 +723,8 @@ impl Studio {
         }
         // The designer's picture, drawn here when the template changes (or
         // keeps changing: a clock or ticker in it).
-        if self.rehearsal.is_some_and(|since| now - since > self.rehearsal_length()) {
+        let playing = matches!(self.rehearsal, Some(Rehearsal::Playing { .. }));
+        if playing && self.rehearsal_time().is_some_and(|t| t > self.rehearsal_length()) {
             self.rehearsal = None;
             self.design_stale = true;
         }
@@ -721,7 +732,7 @@ impl Studio {
         if self.editing.is_some() && ((now - self.caret_since) * 2.0).fract() < 0.05 {
             redraw = true;
         }
-        if self.view == View::Design && (self.design_stale || self.design_moves() || self.rehearsal.is_some()) {
+        if self.view == View::Design && (self.design_stale || self.design_moves() || playing) {
             self.design_stale = false;
             self.draw_design(window);
             redraw = true;
@@ -854,8 +865,8 @@ impl Studio {
         }
         // The selected item's fields when it fills this template in.
         let item = self.item.and_then(|i| project.rundown.get(i)).filter(|i| i.template == t).cloned();
-        let mut scene = match self.rehearsal {
-            Some(since) => Playout::rehearse(&project, &t, item.as_ref(), &self.feeds, self.now() - since, Self::local_time()),
+        let mut scene = match self.rehearsal_time() {
+            Some(at) => Playout::rehearse(&project, &t, item.as_ref(), &self.feeds, at, Self::local_time()),
             None => Playout::still(&project, &t, item.as_ref(), &self.feeds, Self::local_time()),
         };
         // A ticker shows as it will a few seconds in.
@@ -901,17 +912,20 @@ impl Studio {
     }
 
     /// How long the template's animation plays for on the canvas: in, a
-    /// second on, out.
+    /// while on (a second, or as long as its on-air animations take to go
+    /// round once), out.
     fn rehearsal_length(&self) -> f64 {
-        self.current_template().map_or(0.0, |t| t.in_length() + 1.0 + t.out_length())
+        self.timeline_spans().map_or(0.0, |s| s.length())
     }
 
-    /// Play the template's animation on the canvas, or stop it.
+    /// Play the template's animation on the canvas from its start; or,
+    /// while it plays or is held at a moment, stop it: the canvas shows
+    /// every layer where it was put again.
     pub(super) fn preview_animation(&mut self, _: &PreviewAnimation, _: &mut Window, cx: &mut Context<Self>) {
         self.commit_editing(cx);
         self.rehearsal = match self.rehearsal {
             Some(_) => None,
-            None => Some(self.now()),
+            None => Some(Rehearsal::Playing { since: self.now() }),
         };
         self.design_stale = true;
         cx.notify();

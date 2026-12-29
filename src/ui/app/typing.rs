@@ -11,7 +11,7 @@ use gpui::{Bounds, ClipboardItem, EntityInputHandler, KeyDownEvent, Pixels, Poin
 
 use super::design::{style_mut, sync_fields};
 use crate::graphic::text::escape;
-use crate::graphic::{Clock, Color, Form, Frame, Layer, LayerKind, Paint, Project, Template, TickerItems};
+use crate::graphic::{Clock, Color, Form, Frame, Layer, LayerKind, Paint, Project, Rhythm, Template, TickerItems};
 
 use super::*;
 
@@ -19,6 +19,12 @@ use super::*;
 pub(in crate::ui) fn num(v: f32) -> String {
     let r = (v * 100.0).round() / 100.0;
     if r.fract() == 0.0 { format!("{}", r as i64) } else { format!("{r}") }
+}
+
+/// Seconds as typed, to the hundredth: the nearest `f64` to what was
+/// typed, so a file says `0.35` and not what an `f32` makes of it.
+fn seconds(v: f32) -> f64 {
+    (v as f64 * 100.0).round() / 100.0
 }
 
 /// A value typed into a number field: units and a trailing % allowed.
@@ -108,6 +114,10 @@ impl Studio {
             },
             Field::Duration(w) => anim(w).map(|a| num(a.duration as f32)).unwrap_or_default(),
             Field::Delay(w) => anim(w).map(|a| num(a.delay as f32)).unwrap_or_default(),
+            Field::OnAmount => layer.map(|l| num(l.animate_on.amount * 100.0)).unwrap_or_default(),
+            Field::OnDistance => layer.map(|l| num(l.animate_on.amount)).unwrap_or_default(),
+            Field::OnPeriod => layer.map(|l| num(l.animate_on.period as f32)).unwrap_or_default(),
+            Field::OnDelay => layer.map(|l| num(l.animate_on.delay as f32)).unwrap_or_default(),
             Field::FieldDefault(i) => self.current_template().and_then(|t| t.fields.get(i)).map(|f| f.default.clone()).unwrap_or_default(),
             Field::ItemName => item.map(|i| i.name.clone()).unwrap_or_default(),
             Field::ItemLayer => item.map(|i| i.layer.to_string()).unwrap_or_default(),
@@ -286,11 +296,30 @@ impl Studio {
                 });
             }
             Field::Duration(w) | Field::Delay(w) => {
-                let v = number(line, "seconds", 0.0, 60.0)? as f64;
+                let v = seconds(number(line, "seconds", 0.0, 60.0)?);
                 self.layer_in(p, |l| {
                     let a = if w == Way::In { &mut l.animate_in } else { &mut l.animate_out };
                     if matches!(field, Field::Duration(_)) { a.duration = v } else { a.delay = v }
                 });
+            }
+            Field::OnAmount => {
+                // A breathe fades at most all the way; a pulse can shrink
+                // to nothing or grow to several times its size.
+                let breathe = self.template_in(p).and_then(|t| t.layers.get(self.layer?)).is_some_and(|l| l.animate_on.kind == Rhythm::Breathe);
+                let v = if breathe { number(line, "percent", 0.0, 100.0)? } else { number(line, "percent", -100.0, 500.0)? };
+                self.layer_in(p, |l| l.animate_on.amount = (v as f64 / 100.0) as f32);
+            }
+            Field::OnDistance => {
+                let v = number(line, "pixels", -big, big)?;
+                self.layer_in(p, |l| l.animate_on.amount = v);
+            }
+            Field::OnPeriod => {
+                let v = seconds(number(line, "seconds", 0.05, 600.0)?);
+                self.layer_in(p, |l| l.animate_on.period = v);
+            }
+            Field::OnDelay => {
+                let v = seconds(number(line, "seconds", 0.0, 60.0)?);
+                self.layer_in(p, |l| l.animate_on.delay = v);
             }
             Field::FieldDefault(i) => {
                 if let Some(f) = self.template_in(p).and_then(|t| t.fields.get_mut(i)) {

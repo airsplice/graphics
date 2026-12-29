@@ -12,6 +12,7 @@ mod playout;
 mod samples;
 mod settings;
 mod status_bar;
+mod timeline;
 mod title_bar;
 
 use gpui::{
@@ -86,15 +87,16 @@ fn side_panel(id: &str, w: f32, left: bool, body: Vec<AnyElement>, window: &mut 
 }
 
 /// A panel's edge: drag it to make the panel wider or narrower (the
-/// templates list taller or shorter), double-click it for the usual size.
+/// templates list or the timeline taller or shorter), double-click it for the usual size.
 /// Goes in the panel, which is `relative`.
 fn splitter(pane: Pane, cx: &mut Context<Studio>) -> gpui::Stateful<gpui::Div> {
-    let down = pane == Pane::Templates;
+    let down = matches!(pane, Pane::Templates | Pane::Timeline);
     let el = div().id(SharedString::from(format!("splitter-{pane:?}"))).debug_selector(move || format!("splitter-{pane:?}")).absolute();
     let el = match pane {
         Pane::Layers | Pane::Rundown => el.top_0().bottom_0().right(px(-3.)).w(px(6.)).cursor(CursorStyle::ResizeLeftRight),
         Pane::Inspector | Pane::Item => el.top_0().bottom_0().left(px(-3.)).w(px(6.)).cursor(CursorStyle::ResizeLeftRight),
         Pane::Templates => el.left_0().right_0().bottom(px(-3.)).h(px(6.)).cursor(CursorStyle::ResizeUpDown),
+        Pane::Timeline => el.left_0().right_0().top(px(-3.)).h(px(6.)).cursor(CursorStyle::ResizeUpDown),
     };
     el.hover(|s| s.bg(Theme::accent().opacity(0.5))).on_mouse_down(
         MouseButton::Left,
@@ -281,6 +283,7 @@ impl Render for Studio {
             .on_action(cx.listener(Self::character_palette))
             .on_action(cx.listener(Self::open_samples))
             .on_action(cx.listener(Self::preview_animation))
+            .on_action(cx.listener(Self::play_timeline))
             .on_action(cx.listener(Self::commit_field))
             .on_action(cx.listener(|this, _: &DuplicateSelected, _, cx| this.duplicate_selected_layers(cx)))
             .on_action(cx.listener(|this, _: &EditText, _, cx| this.edit_text(None, cx)))
@@ -342,6 +345,14 @@ impl Render for Studio {
                     }
                     return;
                 }
+                if this.timeline.grab.is_some() {
+                    if e.pressed_button == Some(MouseButton::Left) {
+                        this.timeline_move(f32::from(e.position.x), e.modifiers.shift, cx);
+                    } else {
+                        this.timeline_up(cx);
+                    }
+                    return;
+                }
                 if e.pressed_button == Some(MouseButton::Left) {
                     this.canvas_move(e.position, e.modifiers, cx);
                 } else if this.drag.is_some() {
@@ -355,6 +366,9 @@ impl Render for Studio {
                     this.pane_end(cx);
                 } else if this.scrub.is_some() {
                     this.scrub_end(cx);
+                } else if this.timeline.grab.is_some() {
+                    this.timeline_move(f32::from(e.position.x), e.modifiers.shift, cx);
+                    this.timeline_up(cx);
                 } else if this.drag.is_some() {
                     this.canvas_move(e.position, e.modifiers, cx);
                     this.canvas_up(cx);

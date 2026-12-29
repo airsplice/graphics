@@ -23,6 +23,8 @@ airsplice_ui::icon_set! {
         Plus => "plus", r##"<path d="M12 5v14M5 12h14"/>"##;
         Close => "close", r##"<path d="M6 6l12 12M18 6L6 18"/>"##;
         ChevronDown => "chevron-down", r##"<path d="M6 9l6 6 6-6"/>"##;
+        ChevronRight => "chevron-right", r##"<path d="M9 6l6 6-6 6"/>"##;
+        Loop => "loop", r##"<path d="M17 2.5l3.5 3.5-3.5 3.5"/><path d="M3.5 11V9.5A3.5 3.5 0 0 1 7 6h13.5M7 21.5L3.5 18 7 14.5"/><path d="M20.5 13v1.5A3.5 3.5 0 0 1 17 18H3.5"/>"##;
         Open => "folder-open", r##"<path d="M3 17.5V6.5A1.5 1.5 0 0 1 4.5 5h4.6l2 2h7.4A1.5 1.5 0 0 1 20 8.5V10"/><path d="M3.3 18.4l2.4-6.7A1.5 1.5 0 0 1 7.1 10.7h13.3a1 1 0 0 1 .95 1.3l-2.1 6a1.5 1.5 0 0 1-1.4 1H4.5a1.2 1.2 0 0 1-1.2-.6z"/>"##;
         Trash => "trash", r##"<path d="M4 7h16M10 7V4.5h4V7M6.5 7l1 13h9l1-13"/>"##;
         Warning => "warning", r##"<path d="M12 3.5L2.5 20h19z"/><path d="M12 10v4.5M12 17.5h.01"/>"##;

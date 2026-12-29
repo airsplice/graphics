@@ -163,7 +163,7 @@ fn fade(duration: f64) -> Animation {
 }
 
 fn layer(name: &str, kind: LayerKind, frame: Frame, animate_in: Animation, animate_out: Animation) -> Layer {
-    Layer { name: name.into(), kind, frame, opacity: 1.0, animate_in, animate_out, hidden: false, locked: false, other: Default::default() }
+    Layer { name: name.into(), kind, frame, opacity: 1.0, animate_in, animate_out, animate_on: Default::default(), hidden: false, locked: false, other: Default::default() }
 }
 
 fn field(name: &str, default: &str) -> FieldDef {

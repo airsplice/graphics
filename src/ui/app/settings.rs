@@ -56,6 +56,7 @@ impl Studio {
             Pane::Layers | Pane::Rundown => size + (x - from),
             Pane::Inspector | Pane::Item => size - (x - from),
             Pane::Templates => size + (y - from),
+            Pane::Timeline => size - (y - from),
         };
         self.set_settings(cx, |s| s.panes.set(pane, v));
         cx.notify();

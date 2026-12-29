@@ -112,6 +112,7 @@ mod tests {
             opacity: 1.0,
             animate_in: Animation::default(),
             animate_out: Animation::default(),
+            animate_on: Default::default(),
             hidden: false,
             locked: false,
             other: Default::default(),

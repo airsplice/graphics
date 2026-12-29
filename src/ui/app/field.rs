@@ -73,6 +73,15 @@ pub enum Field {
     ClockSeconds,
     Duration(Way),
     Delay(Way),
+    /// How far the on-air animation goes, in percent: a pulse's growth,
+    /// or how much a breathe fades.
+    OnAmount,
+    /// How far it goes in pixels: a sway, or a bob.
+    OnDistance,
+    /// The seconds it takes to go there and back.
+    OnPeriod,
+    /// The seconds after the layer is in before it starts.
+    OnDelay,
     /// A template field's default, by its place.
     FieldDefault(usize),
     ItemName,
@@ -115,7 +124,9 @@ impl Field {
             Field::Angle(_) => (15.0, "°"),
             Field::TickerSpeed => (10.0, "px/s"),
             Field::ClockSeconds => (10.0, "s"),
-            Field::Duration(_) | Field::Delay(_) => (0.1, "s"),
+            Field::Duration(_) | Field::Delay(_) | Field::OnPeriod | Field::OnDelay => (0.1, "s"),
+            Field::OnAmount => (1.0, "%"),
+            Field::OnDistance => (1.0, "px"),
             Field::ItemLayer => (1.0, ""),
             Field::ItemHold => (1.0, "s"),
             Field::OscPort | Field::MscDevice => (1.0, ""),

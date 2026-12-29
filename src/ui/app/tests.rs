@@ -509,7 +509,7 @@ fn save_as_in_another_folder_keeps_finding_the_pictures_and_feeds(cx: &mut gpui:
     // A picture beside the first file, stored relative to it.
     view.update(cx, |s, cx| {
         s.new_template(crate::graphic::presets::Preset::LowerThird, cx);
-        s.edit_project(cx, |p| p.templates[0].layers.insert(0, crate::graphic::Layer { name: "Logo".into(), kind: LayerKind::Image { path: "art/logo.png".into(), fit: Default::default() }, frame: crate::graphic::Frame { x: 0.0, y: 0.0, w: 10.0, h: 10.0 }, opacity: 1.0, animate_in: Default::default(), animate_out: Default::default(), hidden: false, locked: false, other: Default::default() }));
+        s.edit_project(cx, |p| p.templates[0].layers.insert(0, crate::graphic::Layer { name: "Logo".into(), kind: LayerKind::Image { path: "art/logo.png".into(), fit: Default::default() }, frame: crate::graphic::Frame { x: 0.0, y: 0.0, w: 10.0, h: 10.0 }, opacity: 1.0, animate_in: Default::default(), animate_out: Default::default(), animate_on: Default::default(), hidden: false, locked: false, other: Default::default() }));
         s.edit_project(cx, |p| p.feeds.push(crate::graphic::Feed { name: "Scores".into(), path: "data/scores.csv".into(), sheet: String::new(), other: Default::default() }));
         s.changed(cx);
         s.with_show(cx, |m| m.doc.file = Some(first.clone()));
@@ -1525,4 +1525,284 @@ fn a_tick_with_nothing_new_does_not_say_the_show_changed(cx: &mut gpui::TestAppC
     view.update(cx, |s, cx| s.new_template(crate::graphic::presets::Preset::Blank, cx));
     cx.run_until_parked();
     assert!(said.get() > 0);
+}
+
+/// A blank template with two shapes: "Shape" (layer 0), which fades in
+/// over half a second, and "Shape 2" above it (layer 1), which cuts.
+/// Shape is the one selected.
+fn two_shapes(view: &gpui::Entity<Studio>, cx: &mut VisualTestContext) {
+    view.update(cx, |s, cx| {
+        s.new_template(crate::graphic::presets::Preset::Blank, cx);
+        s.add_layer("shape", cx);
+        s.set_motion(Way::In, crate::graphic::Motion::Fade, cx);
+        s.add_layer("shape", cx);
+        // Beside the first, not over it.
+        s.edit_template(cx, |t| {
+            t.layers[0].frame = crate::graphic::Frame { x: 100.0, y: 100.0, w: 400.0, h: 200.0 };
+            t.layers[1].frame = crate::graphic::Frame { x: 900.0, y: 600.0, w: 400.0, h: 200.0 };
+        });
+        s.select_layer(Some(0), false, cx);
+    });
+    cx.run_until_parked();
+}
+
+/// How many window pixels a second is on the timeline's ruler.
+fn pixels_a_second(view: &gpui::Entity<Studio>, cx: &mut VisualTestContext) -> f32 {
+    let ruler = cx.debug_bounds("timeline-ruler").expect("the timeline's ruler");
+    f32::from(ruler.size.width) / view.read_with(cx, |s, _| s.timeline_spans().unwrap().total()) as f32
+}
+
+/// A point on the timeline's ruler: where the rehearsal's moment `t` is.
+fn on_ruler(view: &gpui::Entity<Studio>, cx: &mut VisualTestContext, t: f64) -> gpui::Point<gpui::Pixels> {
+    let ruler = cx.debug_bounds("timeline-ruler").expect("the timeline's ruler");
+    let along = view.read_with(cx, |s, _| s.timeline_spans().unwrap().place_of(t)) as f32;
+    gpui::point(ruler.origin.x + ruler.size.width * along, ruler.center().y)
+}
+
+fn across(by: f32) -> gpui::Point<gpui::Pixels> {
+    gpui::point(gpui::px(by), gpui::px(0.))
+}
+
+#[gpui::test]
+fn the_timeline_lists_the_layers_and_selects_with_the_layers_list(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = studio(cx, no_outputs);
+    two_shapes(&view, cx);
+    // A row for each layer under the canvas, the top layer first as in
+    // the layers list, on the ruler's own width.
+    let (canvas, ruler) = (cx.debug_bounds("canvas").unwrap(), cx.debug_bounds("timeline-ruler").expect("the ruler"));
+    let (top, bottom) = (cx.debug_bounds("timeline-row-1").expect("the top layer's row"), cx.debug_bounds("timeline-row-0").expect("the bottom layer's row"));
+    assert!(ruler.origin.y > canvas.bottom() && top.origin.y >= ruler.bottom() && bottom.origin.y >= top.bottom(), "{canvas:?} {ruler:?} {top:?} {bottom:?}");
+    assert!(cx.debug_bounds("layer 1").unwrap().origin.y < cx.debug_bounds("layer 0").unwrap().origin.y, "as the layers list has them");
+    assert!((top.right() - ruler.right()).abs() < gpui::px(1.), "rows end where the ruler does");
+    // The fade is a bar with an edge to drag; the cuts are marks.
+    let (fade, cut) = (cx.debug_bounds("timeline-bar-0-In").expect("the fade"), cx.debug_bounds("timeline-bar-1-In").expect("the cut"));
+    let k = pixels_a_second(&view, cx);
+    assert!((f32::from(fade.size.width) - 0.5 * k).abs() < 1.5 && (fade.origin.x - ruler.origin.x).abs() < gpui::px(1.), "half a second from the start: {fade:?}");
+    assert!(cut.size.width < gpui::px(8.) && cx.debug_bounds("timeline-edge-0-In").is_some() && cx.debug_bounds("timeline-edge-1-In").is_none());
+    assert!(cx.debug_bounds("timeline-bar-0-On").is_none(), "nothing on air yet");
+    // The out is drawn after the hold, timed from the take-out.
+    let out = cx.debug_bounds("timeline-bar-0-Out").expect("the out");
+    let spans = view.read_with(cx, |s, _| s.timeline_spans().unwrap());
+    assert_eq!((spans.in_length, spans.on_length, spans.out_length), (0.5, 1.0, 0.0));
+    assert!(f32::from(out.center().x - ruler.origin.x) > 1.5 * k, "{out:?}");
+    // A row's name selects its layer, and the layers list selects the row's.
+    let name = gpui::point(top.origin.x + gpui::px(40.), top.center().y);
+    press(cx, name, 1, Modifiers::none());
+    assert_eq!(view.read_with(cx, |s, _| s.layer), Some(1));
+    click(cx, "layer 0");
+    assert_eq!(view.read_with(cx, |s, _| s.layer), Some(0));
+    // Folded, only its heading is left, and the canvas has the room.
+    click(cx, "timeline-toggle");
+    assert!(!view.read_with(cx, |s, _| s.timeline.open));
+    assert!(cx.debug_bounds("canvas").unwrap().size.height >= canvas.size.height && cx.debug_bounds("timeline-toggle").is_some());
+    click(cx, "timeline-toggle");
+    assert!(view.read_with(cx, |s, _| s.timeline.open) && cx.debug_bounds("timeline-row-0").is_some());
+    // Its top edge makes it taller.
+    let edge = cx.debug_bounds("splitter-Timeline").expect("the timeline's edge").center();
+    drag(cx, edge, edge - gpui::point(gpui::px(0.), gpui::px(50.)), Modifiers::none());
+    assert_eq!(view.read_with(cx, |s, _| s.settings.panes.timeline), Panes::default().timeline + 50.0);
+}
+
+#[gpui::test]
+fn a_timeline_bar_is_dragged_to_delay_it_and_by_its_edge_to_lengthen_it(cx: &mut gpui::TestAppContext) {
+    let (view, cx) = studio(cx, no_outputs);
+    two_shapes(&view, cx);
+    // The cutting layer is the one selected: a bar's drag selects its own.
+    view.update(cx, |s, cx| s.select_layer(Some(1), false, cx));
+    cx.run_until_parked();
+    let fade = |view: &gpui::Entity<Studio>, cx: &mut VisualTestContext| view.read_with(cx, |s, _| s.current_template().unwrap().layers[0].animate_in);
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+    // By its body: later by what it was dragged, to the nearest 0.05 s.
+    let at = cx.debug_bounds("timeline-bar-0-In").unwrap().center();
+    let k = pixels_a_second(&view, cx);
+    drag(cx, at, at + across(0.21 * k), Modifiers::none());
+    let a = fade(&view, cx);
+    assert!(near(a.delay, 0.2) && near(a.duration, 0.5), "{a:?}");
+    assert_eq!(view.read_with(cx, |s, _| (s.layer, s.timeline.grab, s.preview.clone())), (Some(0), None, None));
+    assert_eq!(view.read_with(cx, |s, _| s.field_text(Field::Delay(Way::In))), "0.2", "the inspector has the same");
+    // The bar is where it was put, on a ruler that is now that much longer.
+    let (ruler, moved, k) = (cx.debug_bounds("timeline-ruler").unwrap(), cx.debug_bounds("timeline-bar-0-In").unwrap(), pixels_a_second(&view, cx));
+    assert!((f32::from(moved.origin.x - ruler.origin.x) - 0.2 * k).abs() < 1.5 && (f32::from(moved.size.width) - 0.5 * k).abs() < 1.5, "{moved:?}");
+    // One step to undo.
+    cx.simulate_keystrokes(&secondary("z"));
+    assert!(near(fade(&view, cx).delay, 0.0), "{:?}", fade(&view, cx));
+    cx.simulate_keystrokes(&secondary("shift-z"));
+    assert!(near(fade(&view, cx).delay, 0.2));
+    // Shift lets go of the 0.05 s steps; and it stops at the take.
+    let (at, k) = (cx.debug_bounds("timeline-bar-0-In").unwrap().center(), pixels_a_second(&view, cx));
+    drag(cx, at, at + across(0.13 * k), Modifiers::shift());
+    assert!(near(fade(&view, cx).delay, 0.33), "{:?}", fade(&view, cx));
+    let at = cx.debug_bounds("timeline-bar-0-In").unwrap().center();
+    drag(cx, at, at - across(0.6 * k), Modifiers::none());
+    assert!(near(fade(&view, cx).delay, 0.0));
+    // By its right edge: longer, and one step to undo.
+    let (edge, k) = (cx.debug_bounds("timeline-edge-0-In").unwrap().center(), pixels_a_second(&view, cx));
+    drag(cx, edge, edge + across(0.3 * k), Modifiers::none());
+    let a = fade(&view, cx);
+    assert!(near(a.duration, 0.8) && near(a.delay, 0.0), "{a:?}");
+    assert_eq!(view.read_with(cx, |s, _| s.current_template().unwrap().in_length()), 0.8);
+    cx.simulate_keystrokes(&secondary("z"));
+    assert!(near(fade(&view, cx).duration, 0.5));
+    // Never to nothing: there would be no bar left to take hold of.
+    let (edge, k) = (cx.debug_bounds("timeline-edge-0-In").unwrap().center(), pixels_a_second(&view, cx));
+    drag(cx, edge, edge - across(0.7 * k), Modifiers::none());
+    assert!(near(fade(&view, cx).duration, 0.05), "{:?}", fade(&view, cx));
+    // Half way through a drag the project is as it was, and the ruler
+    // stands still under the bar.
+    let ruler = view.read_with(cx, |s, _| s.timeline_spans().unwrap());
+    let (edge, k) = (cx.debug_bounds("timeline-edge-0-In").unwrap().center(), pixels_a_second(&view, cx));
+    cx.simulate_mouse_move(edge, None, Modifiers::none());
+    cx.simulate_event(gpui::MouseDownEvent { button: gpui::MouseButton::Left, position: edge, modifiers: Modifiers::none(), click_count: 1, first_mouse: false });
+    cx.simulate_mouse_move(edge + across(1.0 * k), Some(gpui::MouseButton::Left), Modifiers::none());
+    cx.run_until_parked();
+    assert!(near(fade(&view, cx).duration, 0.05), "not yet in the project");
+    assert_eq!(view.read_with(cx, |s, _| (s.timeline_spans().unwrap(), s.design_project().templates[0].layers[0].animate_in.duration)), (ruler, 1.05));
+    cx.simulate_event(gpui::MouseUpEvent { button: gpui::MouseButton::Left, position: edge + across(1.0 * k), modifiers: Modifiers::none(), click_count: 1 });
+    cx.run_until_parked();
+    assert!(near(fade(&view, cx).duration, 1.05) && view.read_with(cx, |s, _| s.timeline_spans().unwrap().in_length) == 1.05);
+    // A cut's mark is dragged to delay it.
+    let (at, k) = (cx.debug_bounds("timeline-bar-1-Out").expect("the top layer's out").center(), pixels_a_second(&view, cx));
+    drag(cx, at, at + across(0.25 * k), Modifiers::none());
+    let out = view.read_with(cx, |s, _| s.current_template().unwrap().layers[1].animate_out);
+    assert!(near(out.delay, 0.25) && out.kind == crate::graphic::Motion::Cut && view.read_with(cx, |s, _| s.layer) == Some(1), "{out:?}");
+}
+
+#[gpui::test]
+fn the_on_air_animation_is_set_in_the_inspector_and_dragged_in_the_timeline(cx: &mut gpui::TestAppContext) {
+    use crate::graphic::{Cycle, Easing, Repeat, Rhythm};
+    let (view, cx) = studio(cx, no_outputs);
+    two_shapes(&view, cx);
+    let on = |view: &gpui::Entity<Studio>, cx: &mut VisualTestContext| view.read_with(cx, |s, _| s.current_template().unwrap().layers[0].animate_on);
+    // Its dropdown sits with In and Out; with none picked, nothing more.
+    assert!(cx.debug_bounds("pick-Rhythm").is_some() && cx.debug_bounds("field-OnPeriod").is_none());
+    // Picked, it starts with the usual amount and two seconds, looping.
+    view.update(cx, |s, cx| s.picked(Pick::Rhythm, "1", cx));
+    cx.run_until_parked();
+    assert_eq!(on(&view, cx), Cycle { kind: Rhythm::Pulse, amount: 0.05, period: 2.0, delay: 0.0, easing: Easing::EaseInOut, repeat: Repeat::Loop });
+    for control in ["field-OnAmount", "field-OnPeriod", "field-OnDelay", "pick-OnEasing", "pick-Repeat"] {
+        assert!(cx.debug_bounds(control).is_some(), "{control} is not shown");
+    }
+    assert_eq!(view.read_with(cx, |s, _| (s.field_text(Field::OnAmount), s.field_text(Field::OnPeriod))), ("5".to_string(), "2".to_string()));
+    // Typed, as the others are, and undone as they are.
+    type_into(cx, "field-OnPeriod", "1.5");
+    cx.simulate_keystrokes("enter");
+    type_into(cx, "field-OnAmount", "12");
+    cx.simulate_keystrokes("enter");
+    type_into(cx, "field-OnDelay", "0.25");
+    cx.simulate_keystrokes("enter");
+    let c = on(&view, cx);
+    assert!((c.period, c.delay) == (1.5, 0.25) && (c.amount - 0.12).abs() < 1e-6, "{c:?}");
+    cx.simulate_keystrokes(&secondary("z"));
+    assert_eq!(on(&view, cx).delay, 0.0);
+    view.update(cx, |s, cx| {
+        s.picked(Pick::OnEasing, "Linear", cx);
+        s.picked(Pick::Repeat, "Once", cx);
+    });
+    assert_eq!((on(&view, cx).easing, on(&view, cx).repeat), (Easing::Linear, Repeat::Once));
+    // A sway is in pixels: the amount starts again, in its own field.
+    view.update(cx, |s, cx| s.picked(Pick::Rhythm, "3", cx));
+    cx.run_until_parked();
+    assert_eq!((on(&view, cx).kind, on(&view, cx).amount, on(&view, cx).period), (Rhythm::Sway, 20.0, 1.5));
+    assert!(cx.debug_bounds("field-OnDistance").is_some());
+    type_into(cx, "field-OnDistance", "-40");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(on(&view, cx).amount, -40.0);
+    // The timeline has its bar: from when the layer is in (its fade is
+    // half a second), one period long, and the hold has grown to show it.
+    let (ruler, bar) = (cx.debug_bounds("timeline-ruler").unwrap(), cx.debug_bounds("timeline-bar-0-On").expect("the on-air bar"));
+    let k = pixels_a_second(&view, cx);
+    assert!((f32::from(bar.origin.x - ruler.origin.x) - 0.5 * k).abs() < 1.5 && (f32::from(bar.size.width) - 1.5 * k).abs() < 1.5, "{bar:?}");
+    assert_eq!(view.read_with(cx, |s, _| s.timeline_spans().unwrap().on_length), 1.5);
+    // Dragged by its body it starts later; by its edge it takes longer.
+    drag(cx, bar.center(), bar.center() + across(0.3 * k), Modifiers::none());
+    assert!((on(&view, cx).delay - 0.3).abs() < 1e-9 && on(&view, cx).period == 1.5, "{:?}", on(&view, cx));
+    let (edge, k) = (cx.debug_bounds("timeline-edge-0-On").unwrap().center(), pixels_a_second(&view, cx));
+    drag(cx, edge, edge + across(0.5 * k), Modifiers::none());
+    assert!((on(&view, cx).period - 2.0).abs() < 1e-9, "{:?}", on(&view, cx));
+    assert_eq!(view.read_with(cx, |s, _| s.field_text(Field::OnPeriod)), "2", "the inspector has the same");
+    cx.simulate_keystrokes(&secondary("z"));
+    assert_eq!(on(&view, cx).period, 1.5);
+    // None again: the file's key goes with it.
+    view.update(cx, |s, cx| s.picked(Pick::Rhythm, "0", cx));
+    cx.run_until_parked();
+    assert!(!serde_json::to_string(&view.read_with(cx, |s, _| s.current_template().unwrap().layers[0].clone())).unwrap().contains(r#""on""#));
+}
+
+#[gpui::test]
+fn the_timelines_playhead_shows_its_moment_on_the_canvas(cx: &mut gpui::TestAppContext) {
+    use crate::graphic::{Cycle, Repeat, Rhythm};
+    let (view, cx) = studio(cx, no_outputs);
+    two_shapes(&view, cx);
+    // The fading shape also fades out, and bobs while it is on.
+    view.update(cx, |s, cx| {
+        s.set_motion(Way::Out, crate::graphic::Motion::Fade, cx);
+        s.edit_layer(cx, |l| l.animate_on = Cycle { kind: Rhythm::Bob, amount: 200.0, period: 1.0, repeat: Repeat::Loop, ..Cycle::default() });
+    });
+    settle(&view, cx, 10.0);
+    let spans = view.read_with(cx, |s, _| s.timeline_spans().unwrap());
+    assert_eq!((spans.in_length, spans.on_length, spans.out_length, spans.length()), (0.5, 1.0, 0.5, 2.0));
+    assert_eq!(view.read_with(cx, |s, _| s.rehearsal), None, "at rest");
+    // The picture the canvas shows, and the template at a moment.
+    let shown = |view: &gpui::Entity<Studio>, cx: &mut VisualTestContext| {
+        settle(view, cx, 10.0);
+        view.read_with(cx, |s, _| s.engine.shown(Shown::Design).expect("the designer's picture").1.bgra.clone())
+    };
+    let moment = |view: &gpui::Entity<Studio>, cx: &mut VisualTestContext, t: f64| {
+        view.read_with(cx, |s, _| {
+            let scene = Playout::rehearse(&s.project, s.template.as_deref().unwrap(), None, &s.feeds, t, 0.0);
+            renderer().render(&scene, s.project.width, s.project.height).bgra
+        })
+    };
+    let rest = shown(&view, cx);
+    let at = |view: &gpui::Entity<Studio>, cx: &mut VisualTestContext| view.read_with(cx, |s, _| s.rehearsal_time().expect("a moment is shown"));
+    // A press on the ruler puts the playhead there: half way through the fade.
+    let p = on_ruler(&view, cx, 0.25);
+    press(cx, p, 1, Modifiers::none());
+    assert!((at(&view, cx) - 0.25).abs() < 0.01 && matches!(view.read_with(cx, |s, _| s.rehearsal), Some(Rehearsal::At(_))), "{}", at(&view, cx));
+    assert_eq!(spans.says(0.25), "In 0.25 s");
+    let fading = shown(&view, cx);
+    let t = at(&view, cx);
+    assert!(fading != rest && fading == moment(&view, cx, t), "the canvas shows the fade half done");
+    // Dragged along, it goes on to the hold, where the bob is.
+    let q = on_ruler(&view, cx, 0.75);
+    drag(cx, p, q, Modifiers::none());
+    assert!((at(&view, cx) - 0.75).abs() < 0.01 && view.read_with(cx, |s, _| s.timeline.grab.is_none()));
+    assert_eq!(spans.says(0.75), "On air 0.25 s");
+    let bobbing = shown(&view, cx);
+    let t = at(&view, cx);
+    assert!(bobbing != rest && bobbing != fading && bobbing == moment(&view, cx, t), "and the canvas shows the bob");
+    // Past the break the time is counted again from the take-out.
+    let r = on_ruler(&view, cx, 1.75);
+    press(cx, r, 1, Modifiers::none());
+    assert!((at(&view, cx) - 1.75).abs() < 0.01, "{}", at(&view, cx));
+    assert_eq!(spans.says(1.75), "Out 0.25 s");
+    let t = at(&view, cx);
+    assert!(shown(&view, cx) == moment(&view, cx, t));
+    assert!(view.read_with(cx, |s, _| s.playout.is_empty() && s.engine.latest().is_none_or(|p| p.bgra.iter().all(|b| *b == 0))), "none of it on air");
+    // Play goes on from the playhead to the end, then the canvas is at rest.
+    click(cx, "timeline-play");
+    assert!(matches!(view.read_with(cx, |s, _| s.rehearsal), Some(Rehearsal::Playing { .. })));
+    set_time(&view, cx, 10.1);
+    assert!((at(&view, cx) - 1.85).abs() < 0.01, "{}", at(&view, cx));
+    // Stopped, it holds where it had got to; Space plays and holds too.
+    click(cx, "timeline-play");
+    assert!(matches!(view.read_with(cx, |s, _| s.rehearsal), Some(Rehearsal::At(t)) if (t - 1.85).abs() < 0.01));
+    cx.simulate_keystrokes("space");
+    assert!(matches!(view.read_with(cx, |s, _| s.rehearsal), Some(Rehearsal::Playing { .. })));
+    set_time(&view, cx, 10.4);
+    assert_eq!(view.read_with(cx, |s, _| s.rehearsal), None, "played out");
+    assert!(shown(&view, cx) == rest);
+    // The inspector's Play still plays it all from the start, and stops it.
+    view.update_in(cx, |s, window, cx| s.preview_animation(&PreviewAnimation, window, cx));
+    set_time(&view, cx, 10.2);
+    assert!((at(&view, cx) - 0.2).abs() < 0.01 && matches!(view.read_with(cx, |s, _| s.rehearsal), Some(Rehearsal::Playing { .. })));
+    view.update_in(cx, |s, window, cx| s.preview_animation(&PreviewAnimation, window, cx));
+    assert_eq!(view.read_with(cx, |s, _| s.rehearsal), None);
+    // A held moment is let go by a press on the canvas: layers are
+    // moved where they were put.
+    press(cx, p, 1, Modifiers::none());
+    assert!(view.read_with(cx, |s, _| s.rehearsal.is_some()));
+    let on = on_canvas(&view, cx, 5.0, 5.0);
+    press(cx, on, 1, Modifiers::none());
+    assert_eq!(view.read_with(cx, |s, _| s.rehearsal), None);
 }

@@ -333,6 +333,18 @@ impl Studio {
                 out.push(row("Delay", self.field(Field::Delay(way), "", window, cx)).into_any_element());
                 out.push(row("Easing", self.dropdown(Pick::Easing(way), "", window, cx)).into_any_element());
             }
+            // Between the two, what it does while it is on air.
+            if way == Way::In {
+                let on = layer.animate_on;
+                out.push(row("On air", self.dropdown(Pick::Rhythm, "", window, cx)).into_any_element());
+                if !on.is_none() {
+                    out.push(row("Amount", self.field(if on.kind.in_pixels() { Field::OnDistance } else { Field::OnAmount }, "", window, cx)).into_any_element());
+                    out.push(row("Period", self.field(Field::OnPeriod, "", window, cx)).into_any_element());
+                    out.push(row("Delay", self.field(Field::OnDelay, "", window, cx)).into_any_element());
+                    out.push(row("Easing", self.dropdown(Pick::OnEasing, "", window, cx)).into_any_element());
+                    out.push(row("Repeat", self.dropdown(Pick::Repeat, "", window, cx)).into_any_element());
+                }
+            }
         }
         out
     }

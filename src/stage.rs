@@ -386,6 +386,7 @@ mod tests {
             opacity: 1.0,
             animate_in: Animation { kind: Motion::Fade, duration: seconds_in, delay: 0.0, easing: Easing::Linear },
             animate_out: Animation { kind: Motion::Fade, duration: seconds_out, delay: 0.0, easing: Easing::Linear },
+            animate_on: Default::default(),
             hidden: false,
             locked: false,
             other: Default::default(),
@@ -397,6 +398,7 @@ mod tests {
             opacity: 1.0,
             animate_in: Animation::default(),
             animate_out: Animation::default(),
+            animate_on: Default::default(),
             hidden: false,
             locked: false,
             other: Default::default(),
@@ -515,6 +517,32 @@ mod tests {
         taken_out.take(&p, 0, 0.0);
         taken_out.take_out_all(3.0);
         assert_eq!(frame.scene, taken_out.scene(&p, &NoData, 3.3, 0.0));
+    }
+
+    #[test]
+    fn an_on_air_animation_is_drawn_at_every_frame_while_it_runs() {
+        use crate::graphic::{Cycle, Repeat, Rhythm};
+        // The bar alone, in after 1 s, pulsing over 1 s from then.
+        let mut p = project(1.0);
+        p.templates[1].layers[0].animate_on = Cycle { kind: Rhythm::Pulse, amount: 0.5, period: 1.0, delay: 0.0, easing: Easing::Linear, repeat: Repeat::Loop };
+        let scale = |scene: &Scene| scene.layers[0].look.scale;
+        let looping = stage(&p);
+        looping.act(0.0, |po| po.take(&p, 2, 0.0));
+        // An hour on, it is still drawn at every frame, as far round as
+        // the time says.
+        for (now, want) in [(1.25, 1.25), (1.5, 1.5), (3600.75, 1.25), (3601.0, 1.0), (3601.5, 1.5)] {
+            let frame = looping.frame_at(now, 0.0).unwrap_or_else(|| panic!("no frame at {now}"));
+            assert!((scale(&frame.scene) - want).abs() < 1e-4, "at {now}: {}", scale(&frame.scene));
+        }
+        // Played once, it is drawn until it is back where it started,
+        // and then the picture is still.
+        p.templates[1].layers[0].animate_on.repeat = Repeat::Once;
+        let once = stage(&p);
+        once.act(0.0, |po| po.take(&p, 2, 0.0));
+        assert!((scale(&once.frame_at(1.5, 0.0).unwrap().scene) - 1.5).abs() < 1e-4);
+        assert!((scale(&once.frame_at(1.9, 0.0).unwrap().scene) - 1.1).abs() < 1e-4);
+        assert_eq!(scale(&once.frame_at(2.1, 0.0).expect("its last frame").scene), 1.0);
+        assert!(once.frame_at(2.2, 0.0).is_none() && once.frame_at(60.0, 0.0).is_none(), "nothing more to draw");
     }
 
     #[test]

@@ -109,8 +109,9 @@ impl Studio {
         let side = self.render_design_side(window, cx);
         let toolbar = self.render_toolbar(cx);
         let canvas = self.render_canvas(window, cx);
+        let timeline = self.render_timeline(window, cx);
         let inspector = self.render_inspector(window, cx);
-        div().flex_1().min_w_0().flex().child(side).child(div().flex_1().min_w_0().flex().flex_col().child(toolbar).child(canvas)).child(inspector).into_any_element()
+        div().flex_1().min_w_0().flex().child(side).child(div().flex_1().min_w_0().flex().flex_col().child(toolbar).child(canvas).child(timeline)).child(inspector).into_any_element()
     }
 
     /// A name in a list, or its input while it is renamed.
@@ -452,12 +453,13 @@ impl Studio {
             .into_any_element()
     }
 
-    /// The canvas: the template fully in, the selection with its handles,
+    /// The canvas: the template fully in (or at the moment the timeline's
+    /// playhead is at), the selection with its handles,
     /// values from fields marked, and text being edited with its caret.
     fn render_canvas(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let (cw, ch) = (self.project.width as f32, self.project.height as f32);
         let room_w = (f32::from(window.viewport_size().width) - self.pane(Pane::Layers) - self.pane(Pane::Inspector) - 64.0).max(160.0);
-        let room_h = (f32::from(window.viewport_size().height) - 34.0 - 24.0 - 40.0 - 64.0).max(90.0);
+        let room_h = (f32::from(window.viewport_size().height) - 34.0 - 24.0 - 40.0 - 64.0 - self.timeline_height()).max(90.0);
         let fit = (room_w / cw).min(room_h / ch);
         let k = self.zoom.unwrap_or(fit);
         let (w, h) = (cw * k, ch * k);

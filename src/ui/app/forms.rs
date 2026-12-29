@@ -11,7 +11,7 @@ use gpui_component::IndexPath;
 use gpui_component::input::{InputEvent, InputState, NumberInputEvent, StepAction};
 use gpui_component::select::{SearchableVec, SelectEvent, SelectItem, SelectState};
 
-use crate::graphic::{Clock, Easing, Fit, LayerKind, Motion, SIZES, TickerItems};
+use crate::graphic::{Clock, Easing, Fit, LayerKind, Motion, Repeat, Rhythm, SIZES, TickerItems};
 
 use super::typing::num;
 use super::*;
@@ -56,6 +56,11 @@ pub enum Pick {
     Weight,
     Motion(Way),
     Easing(Way),
+    /// What the layer does while it is on air, how that is eased, and
+    /// whether it goes round and round or plays once.
+    Rhythm,
+    OnEasing,
+    Repeat,
     Clock,
     Fit,
     TickerFeed,
@@ -344,7 +349,9 @@ impl Studio {
                 weights.into_iter().map(|w| Choice::new(weight_name(w), w.to_string())).collect()
             }
             Pick::Motion(_) => Motion::ALL.iter().enumerate().map(|(i, m)| Choice::new(m.label(), i.to_string())).collect(),
-            Pick::Easing(_) => [(Easing::EaseOut, "Ease out"), (Easing::EaseIn, "Ease in"), (Easing::EaseInOut, "Ease in and out"), (Easing::Linear, "Linear")].iter().map(|(e, l)| Choice::new(*l, format!("{e:?}"))).collect(),
+            Pick::Rhythm => Rhythm::ALL.iter().enumerate().map(|(i, r)| Choice::new(r.label(), i.to_string())).collect(),
+            Pick::Repeat => vec![Choice::new("Loop while on air", "Loop"), Choice::new("Once", "Once")],
+            Pick::Easing(_) | Pick::OnEasing => [(Easing::EaseOut, "Ease out"), (Easing::EaseIn, "Ease in"), (Easing::EaseInOut, "Ease in and out"), (Easing::Linear, "Linear")].iter().map(|(e, l)| Choice::new(*l, format!("{e:?}"))).collect(),
             Pick::Clock => vec![Choice::new("Time of day", "0"), Choice::new("Countdown", "1"), Choice::new("Count up", "2")],
             Pick::Fit => vec![Choice::new("Fit", "Contain"), Choice::new("Fill", "Cover"), Choice::new("Stretch", "Stretch")],
             Pick::TickerFeed => self.project.feeds.iter().map(|f| Choice::new(f.name.clone(), f.name.clone())).collect(),
@@ -387,6 +394,9 @@ impl Studio {
             }
             Pick::Motion(way) => layer.map(|l| if way == Way::In { l.animate_in.kind } else { l.animate_out.kind }).and_then(|m| Motion::ALL.iter().position(|o| *o == m)).map(|i| i.to_string()).unwrap_or_default(),
             Pick::Easing(way) => layer.map(|l| format!("{:?}", if way == Way::In { l.animate_in.easing } else { l.animate_out.easing })).unwrap_or_default(),
+            Pick::Rhythm => layer.and_then(|l| Rhythm::ALL.iter().position(|o| *o == l.animate_on.kind)).map(|i| i.to_string()).unwrap_or_default(),
+            Pick::OnEasing => layer.map(|l| format!("{:?}", l.animate_on.easing)).unwrap_or_default(),
+            Pick::Repeat => layer.map(|l| format!("{:?}", l.animate_on.repeat)).unwrap_or_default(),
             Pick::Clock => match layer.map(|l| &l.kind) {
                 Some(LayerKind::Clock { clock: Clock::TimeOfDay { .. }, .. }) => "0".into(),
                 Some(LayerKind::Clock { clock: Clock::Countdown { .. }, .. }) => "1".into(),
@@ -407,7 +417,8 @@ impl Studio {
         }
     }
 
-    fn picked(&mut self, pick: Pick, value: &str, cx: &mut Context<Self>) {
+    /// A dropdown's choice was made: set what it is for.
+    pub(in crate::ui) fn picked(&mut self, pick: Pick, value: &str, cx: &mut Context<Self>) {
         match pick {
             Pick::Font => self.set_font(value, cx),
             Pick::Weight => {
@@ -420,14 +431,26 @@ impl Studio {
                     self.set_motion(way, *m, cx)
                 }
             }
-            Pick::Easing(way) => {
+            Pick::Easing(_) | Pick::OnEasing => {
                 let e = match value {
                     "EaseIn" => Easing::EaseIn,
                     "EaseInOut" => Easing::EaseInOut,
                     "Linear" => Easing::Linear,
                     _ => Easing::EaseOut,
                 };
-                self.set_easing(way, e, cx)
+                match pick {
+                    Pick::Easing(way) => self.set_easing(way, e, cx),
+                    _ => self.edit_layer(cx, |l| l.animate_on.easing = e),
+                }
+            }
+            Pick::Rhythm => {
+                if let Some(r) = value.parse::<usize>().ok().and_then(|i| Rhythm::ALL.get(i)) {
+                    self.set_rhythm(*r, cx)
+                }
+            }
+            Pick::Repeat => {
+                let repeat = if value == "Once" { Repeat::Once } else { Repeat::Loop };
+                self.edit_layer(cx, |l| l.animate_on.repeat = repeat)
             }
             Pick::Clock => {
                 if let Ok(k) = value.parse() {

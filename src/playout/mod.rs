@@ -5,7 +5,9 @@
 //! comes in, and other layers stay, unless the item clears them all (a
 //! full-screen). Taking out plays each graphic layer's out animation, then
 //! it is gone. An item with a hold time goes out by itself that long after
-//! it is fully in.
+//! it is fully in. Between coming in and going out a layer can play an
+//! on-air animation, once or round and round, which goes on through its
+//! out so that taking the graphic out never makes it jump.
 //!
 //! A graphic on air keeps what it was taken with, its template and its
 //! field values: editing the item or the template changes what the next
@@ -22,7 +24,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::graphic::text::{Data, fill};
-use crate::graphic::{Frame, Item, LayerKind, Motion, OnTake, Project, Template, TickerItems};
+use crate::graphic::{Cycle, Frame, Item, LayerKind, Motion, OnTake, Project, Rhythm, Template, TickerItems};
 use crate::render::{Content, Drawn, Look, Scene};
 
 pub use clock::{format, read as read_clock};
@@ -184,8 +186,10 @@ impl Playout {
         self.layers.is_empty()
     }
 
-    /// Whether the picture changes with time now: an animation running, a
-    /// clock or a ticker on air.
+    /// Whether the picture changes with time now: an animation running
+    /// (in, out, or a layer's own while it is on air), a clock or a ticker
+    /// on air. An on-air animation that plays once stops counting when it
+    /// has gone round.
     pub fn is_moving(&self, project: &Project, now: f64) -> bool {
         self.layers.values().flatten().any(|o| {
             let Some(t) = project.item(o.item).and(o.template.as_deref()) else { return false };
@@ -193,7 +197,7 @@ impl Playout {
                 Some(out) => now < out + t.out_length(),
                 None => now < o.taken + t.in_length(),
             };
-            animating || t.layers.iter().any(|l| matches!(l.kind, LayerKind::Ticker { .. } | LayerKind::Clock { .. }))
+            animating || t.moves_on_air(now - o.taken) || t.layers.iter().any(|l| matches!(l.kind, LayerKind::Ticker { .. } | LayerKind::Clock { .. }))
         })
     }
 
@@ -206,7 +210,7 @@ impl Playout {
             let Some(item) = project.item(o.item) else { continue };
             let Some(t) = o.template.as_deref() else { continue };
             let item = Item { fields: o.fields.clone(), ..item.clone() };
-            scene.layers.extend(item_scene(project, t, &item, data, now, local, o.taken, o.out));
+            scene.layers.extend(item_scene(project, t, &item, data, now, local, o.taken, o.out, true));
         }
         scene
     }
@@ -231,30 +235,34 @@ impl Playout {
         next.scene(project, data, now, local)
     }
 
-    /// A template's look with no animation, as the designer shows it:
-    /// `item`'s fields, or the template's defaults.
-    /// A template `t` seconds into playing it once: in, a second on, out.
+    /// A template `t` seconds into playing it once: in, on for a while
+    /// (`Template::on_length`: a second, or as long as its layers' on-air
+    /// animations take to go round once), out.
     pub fn rehearse(project: &Project, template: &str, item: Option<&Item>, data: &dyn Data, t: f64, local: f64) -> Scene {
         let Some(tm) = project.template(template) else { return Scene::default() };
         let defaults = project.item_for(tm);
         let item = item.cloned().unwrap_or(Item { template: tm.id.clone(), ..defaults });
-        let out = tm.in_length() + 1.0;
-        Scene { layers: item_scene(project, tm, &item, data, t.max(0.0), local, 0.0, (t >= out).then_some(out)) }
+        let out = tm.in_length() + tm.on_length();
+        Scene { layers: item_scene(project, tm, &item, data, t.max(0.0), local, 0.0, (t >= out).then_some(out), true) }
     }
 
+    /// A template's look with no animation, as the designer shows it:
+    /// `item`'s fields, or the template's defaults. Each layer is where
+    /// it was put: on-air animations are not played.
     pub fn still(project: &Project, template: &str, item: Option<&Item>, data: &dyn Data, local: f64) -> Scene {
         let Some(t) = project.template(template) else { return Scene::default() };
         let defaults = project.item_for(t);
         let item = item.cloned().unwrap_or(Item { template: t.id.clone(), ..defaults });
         // Fully in: as long after the take as it takes to come in.
         let now = t.in_length();
-        Scene { layers: item_scene(project, t, &item, data, now, local, 0.0, None) }
+        Scene { layers: item_scene(project, t, &item, data, now, local, 0.0, None, false) }
     }
 }
 
-/// An item's layers as they are at `now`, drawn from template `t`.
+/// An item's layers as they are at `now`, drawn from template `t`; with
+/// their on-air animations when `on_air`.
 #[allow(clippy::too_many_arguments)]
-fn item_scene(project: &Project, t: &Template, item: &Item, data: &dyn Data, now: f64, local: f64, taken: f64, out: Option<f64>) -> Vec<Drawn> {
+fn item_scene(project: &Project, t: &Template, item: &Item, data: &dyn Data, now: f64, local: f64, taken: f64, out: Option<f64>, on_air: bool) -> Vec<Drawn> {
     // The template's defaults under the item's own values.
     let mut fields: BTreeMap<String, String> = t.fields.iter().map(|f| (f.name.clone(), f.default.clone())).collect();
     fields.extend(item.fields.iter().map(|(k, v)| (k.clone(), v.clone())));
@@ -278,6 +286,12 @@ fn item_scene(project: &Project, t: &Template, item: &Item, data: &dyn Data, now
             _ => layer.frame,
         };
         let mut look = motion_look(motion, amount, reach, canvas);
+        // Its on-air animation runs from when it has come in, and on
+        // through its out: timed from the take alone, so taking it out
+        // does not move it.
+        if on_air {
+            cycle_look(&mut look, &layer.animate_on, now - taken - layer.animate_in.length());
+        }
         look.opacity *= layer.opacity.clamp(0.0, 1.0);
         if look.opacity <= 0.0 {
             continue;
@@ -326,6 +340,23 @@ pub fn motion_look(motion: Motion, amount: f32, frame: Frame, (cw, ch): (f32, f3
     look
 }
 
+/// Put a layer's on-air animation, `t` seconds after the layer has come
+/// in, on top of `look`: sizes and opacities multiply and moves add, so
+/// it goes with whatever the in or out animation is doing.
+pub fn cycle_look(look: &mut Look, cycle: &Cycle, t: f64) {
+    let far = cycle.swing(t);
+    if far == 0.0 {
+        return;
+    }
+    match cycle.kind {
+        Rhythm::None => {}
+        Rhythm::Pulse => look.scale *= (1.0 + cycle.amount * far).max(0.0),
+        Rhythm::Breathe => look.opacity *= 1.0 - cycle.amount.clamp(0.0, 1.0) * far,
+        Rhythm::Sway => look.dx += cycle.amount * far,
+        Rhythm::Bob => look.dy += cycle.amount * far,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -340,6 +371,7 @@ mod tests {
             opacity: 1.0,
             animate_in: Animation { kind: Motion::SlideLeft, duration: 1.0, delay: 0.0, easing: Easing::Linear },
             animate_out: Animation { kind: Motion::Fade, duration: 0.5, delay: 0.0, easing: Easing::Linear },
+            animate_on: Default::default(),
             hidden: false,
             locked: false,
             other: Default::default(),
@@ -351,6 +383,7 @@ mod tests {
             opacity: 1.0,
             animate_in: Animation { kind: Motion::Fade, duration: 0.5, delay: 0.5, easing: Easing::Linear },
             animate_out: Animation::default(),
+            animate_on: Default::default(),
             hidden: false,
             locked: false,
             other: Default::default(),
@@ -432,6 +465,118 @@ mod tests {
         assert!((s.layers[0].look.opacity - 0.5).abs() < 1e-6);
         po.tick(&p, 20.6);
         assert!(po.is_empty(), "gone once out");
+    }
+
+    /// The tests' project with the bar pulsing by a tenth every 2 s,
+    /// from half a second after it is in (1.5 s after the take).
+    fn pulsing(repeat: Repeat) -> Project {
+        let mut p = project();
+        p.templates[0].layers[0].animate_on = Cycle { kind: Rhythm::Pulse, amount: 0.1, period: 2.0, delay: 0.5, easing: Easing::Linear, repeat };
+        p
+    }
+
+    #[test]
+    fn a_layer_plays_its_on_air_animation_once_it_is_in() {
+        let p = pulsing(Repeat::Loop);
+        let mut po = Playout::default();
+        po.take(&p, 0, 10.0);
+        let bar = |po: &Playout, now: f64| po.scene(&p, &NoData, now, 0.0).layers[0].look;
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-5;
+        // Coming in, and until its delay is over, it is as it was.
+        assert_eq!(bar(&po, 10.5).scale, 1.0);
+        assert_eq!(bar(&po, 11.0), Look::default(), "fully in");
+        assert_eq!(bar(&po, 11.5), Look::default(), "it starts from the layer as it is");
+        assert!(bar(&po, 11.51).scale - 1.0 < 0.002, "and without a jump");
+        // There in a second, back in another, and round again.
+        assert!(near(bar(&po, 12.0).scale, 1.05), "{:?}", bar(&po, 12.0));
+        assert!(near(bar(&po, 12.5).scale, 1.1));
+        assert!(near(bar(&po, 13.0).scale, 1.05));
+        assert!(near(bar(&po, 13.5).scale, 1.0));
+        assert!(near(bar(&po, 14.5).scale, 1.1) && near(bar(&po, 3612.5).scale, 1.1), "for as long as it is on");
+        // The same time, the same look: nothing is remembered.
+        assert_eq!(bar(&po, 12.25), bar(&po.clone(), 12.25));
+        // The name has none, and the designer's still plays none.
+        assert_eq!(po.scene(&p, &NoData, 12.5, 0.0).layers[1].look, Look::default());
+        assert!(Playout::still(&p, "t1", None, &NoData, 0.0).layers.iter().all(|d| d.look == Look::default()));
+    }
+
+    #[test]
+    fn an_on_air_animation_goes_on_through_the_out_without_a_jump() {
+        let p = pulsing(Repeat::Loop);
+        let mut po = Playout::default();
+        po.take(&p, 0, 10.0);
+        let before = po.scene(&p, &NoData, 12.0, 0.0).layers[0].look;
+        po.take_out_all(12.0);
+        // The moment it is taken out it is as it was the moment before.
+        assert_eq!(po.scene(&p, &NoData, 12.0, 0.0).layers[0].look, before);
+        // Halfway through its half-second fade the pulse has moved on,
+        // and the two are put together.
+        let l = po.scene(&p, &NoData, 12.25, 0.0).layers[0].look;
+        assert!((l.opacity - 0.5).abs() < 1e-5 && (l.scale - 1.075).abs() < 1e-5, "{l:?}");
+        // Each kind changes its own part of the look, on top of what is there.
+        let mut look = Look { dx: 10.0, dy: -4.0, scale: 0.5, opacity: 0.5, clip: None };
+        let cycle = |kind| Cycle { kind, amount: 0.5, period: 2.0, delay: 0.0, easing: Easing::Linear, repeat: Repeat::Loop };
+        cycle_look(&mut look, &cycle(Rhythm::Pulse), 1.0);
+        cycle_look(&mut look, &cycle(Rhythm::Breathe), 1.0);
+        cycle_look(&mut look, &Cycle { amount: 20.0, ..cycle(Rhythm::Sway) }, 0.5);
+        cycle_look(&mut look, &Cycle { amount: -20.0, ..cycle(Rhythm::Bob) }, 1.5);
+        assert_eq!(look, Look { dx: 20.0, dy: -14.0, scale: 0.75, opacity: 0.25, clip: None });
+        let was = look;
+        cycle_look(&mut look, &cycle(Rhythm::None), 1.0);
+        cycle_look(&mut look, &cycle(Rhythm::Pulse), 2.0);
+        assert_eq!(look, was, "none, and one back where it started, change nothing");
+    }
+
+    #[test]
+    fn an_on_air_animation_played_once_stops_and_a_looping_one_keeps_the_picture_moving() {
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-5;
+        let once = pulsing(Repeat::Once);
+        let mut po = Playout::default();
+        po.take(&once, 0, 10.0);
+        let bar = |p: &Project, po: &Playout, now: f64| po.scene(p, &NoData, now, 0.0).layers[0].look;
+        assert!(near(bar(&once, &po, 12.5).scale, 1.1), "once round");
+        assert_eq!(bar(&once, &po, 13.5), Look::default(), "back where it was");
+        assert_eq!(bar(&once, &po, 14.5), Look::default(), "and not again");
+        // Frames are wanted until it has gone round, its delay included,
+        // and not after.
+        assert!(po.is_moving(&once, 11.2), "waiting to start");
+        assert!(po.is_moving(&once, 13.4));
+        assert!(!po.is_moving(&once, 13.5) && !po.is_moving(&once, 60.0));
+        // A looping one wants them for as long as it is on air.
+        let looping = pulsing(Repeat::Loop);
+        let mut po = Playout::default();
+        po.take(&looping, 0, 10.0);
+        assert!(po.is_moving(&looping, 12.0) && po.is_moving(&looping, 3600.0));
+        po.take_out_all(3600.0);
+        po.tick(&looping, 3601.0);
+        assert!(!po.is_moving(&looping, 3601.0), "until it is gone");
+        // One that goes nowhere, takes no time or is hidden asks for none.
+        for change in [(|l: &mut Layer| l.animate_on.amount = 0.0) as fn(&mut Layer), |l| l.animate_on.period = 0.0, |l| l.hidden = true] {
+            let mut p = pulsing(Repeat::Loop);
+            change(&mut p.templates[0].layers[0]);
+            let mut po = Playout::default();
+            po.take(&p, 0, 10.0);
+            assert!(!po.is_moving(&p, 12.0));
+            assert!(po.scene(&p, &NoData, 12.5, 0.0).layers.iter().all(|d| d.look == Look::default()));
+        }
+    }
+
+    #[test]
+    fn a_rehearsal_stays_on_long_enough_for_an_on_air_animation_to_go_round() {
+        let mut p = pulsing(Repeat::Loop);
+        // The bar is in at 1 s, as the whole template is; its pulse has
+        // gone round 2.5 s after that.
+        let t = p.template("t1").unwrap();
+        assert_eq!((t.in_length(), t.on_length()), (1.0, 2.5));
+        let bar = |p: &Project, t: f64| Playout::rehearse(p, "t1", None, &NoData, t, 0.0).layers[0].look;
+        assert!((bar(&p, 2.5).scale - 1.1).abs() < 1e-5 && bar(&p, 2.5).opacity == 1.0, "on air, pulsing");
+        assert!((bar(&p, 3.75).opacity - 0.5).abs() < 1e-5, "going out from 3.5 s");
+        // With none, or one a layer that is in early has done with, a second.
+        p.templates[0].layers[0].animate_on = Cycle::default();
+        assert_eq!(p.templates[0].on_length(), 1.0);
+        p.templates[0].layers[0].animate_in.duration = 0.25;
+        p.templates[0].layers[0].animate_on = Cycle { kind: Rhythm::Bob, amount: 10.0, period: 0.5, ..Cycle::default() };
+        assert_eq!((p.templates[0].in_length(), p.templates[0].on_length()), (1.0, 1.0));
     }
 
     #[test]

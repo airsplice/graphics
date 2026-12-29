@@ -155,6 +155,7 @@ mod tests {
                 opacity: 1.0,
                 animate_in: Animation { kind: Motion::Fade, duration: 0.5, delay: 0.0, easing: Easing::EaseOut },
                 animate_out: Animation::default(),
+                animate_on: Default::default(),
                 hidden: false,
                 locked: false,
                 other: Default::default(),
@@ -253,24 +254,32 @@ graphics:
       frame: {x: 0, y: 0, w: 100, h: 50, rotation: 15}
       in: {kind: fade, duration: 0.5, easing: linear, overshoot: 1.2}
       out: {kind: cut, sound: whoosh}
+      on: {kind: sway, amount: 24, period: 3, delay: 0.5, repeat: once, wobble: 0.2}
     - name: Bar
       shape: {fill: {gradient: {from: '#000000FF', to: '#FFFFFFFF', angle: 0, midpoint: 0.3}}, corners: [1, 2]}
       frame: {x: 0, y: 0, w: 10, h: 10}
+      on: {kind: none, tempo: 96}
 ";
         std::fs::write(&path, yaml).unwrap();
         let mut p = load(&path).unwrap();
+        use crate::graphic::{Cycle, Repeat, Rhythm};
+        assert_eq!(p.templates[0].layers[0].animate_on, Cycle { kind: Rhythm::Sway, amount: 24.0, period: 3.0, delay: 0.5, easing: Easing::EaseInOut, repeat: Repeat::Once });
+        assert!(p.templates[0].layers[1].animate_on.is_none());
         // An edit to what holds them keeps them.
         p.templates[0].layers[0].frame.x = 40.0;
         p.templates[0].layers[0].animate_in.duration = 1.0;
+        p.templates[0].layers[0].animate_on.period = 4.0;
         save(&p, &path, Duration::from_secs(5)).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
-        for key in ["stops: 3", "tracking: 2", "rotation: 15", "overshoot: 1.2", "sound: whoosh", "midpoint: 0.3", "corners:"] {
+        assert!(text.contains("kind: sway") && text.contains("period: 4") && text.contains("repeat: once"), "{text}");
+        for key in ["stops: 3", "tracking: 2", "rotation: 15", "overshoot: 1.2", "sound: whoosh", "midpoint: 0.3", "corners:", "wobble: 0.2", "tempo: 96"] {
             assert!(text.contains(key), "{key} was dropped:\n{text}");
         }
         let again = load(&path).unwrap();
         assert_eq!(again, p);
         assert_eq!(again.templates[0].layers[0].frame.x, 40.0, "the edit is what is written");
         assert_eq!(again.templates[0].layers[0].animate_in.duration, 1.0);
+        assert_eq!(again.templates[0].layers[0].animate_on.period, 4.0);
         // An out that stops being a cut keeps its key in the object it is
         // written as now.
         let mut p = again;
@@ -279,6 +288,12 @@ graphics:
         let back = load(&path).unwrap();
         assert_eq!(back.templates[0].layers[0].animate_out.duration, 0.25);
         assert!(std::fs::read_to_string(&path).unwrap().contains("sound: whoosh"));
+        // And so does an on-air animation that stops being none.
+        p.templates[0].layers[1].animate_on = Cycle { kind: Rhythm::Pulse, amount: 0.1, period: 2.0, ..Cycle::default() };
+        save(&p, &path, Duration::from_secs(5)).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("kind: pulse") && text.contains("tempo: 96"), "{text}");
+        assert_eq!(load(&path).unwrap().templates[0].layers[1].animate_on, p.templates[0].layers[1].animate_on);
         // A project written by this version has nothing added.
         let plain = crate::graphic::samples::streamer(1920, 1080);
         let json = serde_json::to_value(&plain).unwrap();
@@ -300,6 +315,7 @@ graphics:
             opacity: 1.0,
             animate_in: Animation::default(),
             animate_out: Animation::default(),
+            animate_on: Default::default(),
             hidden: false,
             locked: false,
             other: Default::default(),
@@ -326,6 +342,7 @@ graphics:
         let p = load(&path).unwrap();
         assert_eq!((p.templates[0].layers.len(), p.rundown[0].hold, p.feeds[0].name.as_str()), (2, Some(8.0), "Scores"));
         assert_eq!(p.templates[0].layers[0].animate_in.kind, Motion::WipeRight);
+        assert_eq!((p.templates[0].layers[0].animate_on.kind, p.templates[0].layers[0].animate_on.period), (crate::graphic::Rhythm::Breathe, 3.0));
         let _ = std::fs::remove_dir_all(dir);
     }
 

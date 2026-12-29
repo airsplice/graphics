@@ -73,8 +73,50 @@ shadow and outline, and how the layer comes in and goes out:
 
 with a length, a delay (to stagger layers) and an easing.
 
+Between the two, a layer can do something while it is on air, picked in
+the inspector's On air row:
+
+| On air | Does |
+|---|---|
+| None | stays as it is |
+| Pulse | grows about its centre and comes back |
+| Breathe | fades part of the way out and comes back |
+| Sway | moves right and comes back (left with an amount below 0) |
+| Bob | moves down and comes back (up with an amount below 0) |
+
+with an amount (percent for a pulse or a breathe, pixels for a sway or a
+bob), a period (the seconds there and back), a delay after the layer has
+come in, an easing, and whether it loops for as long as the graphic is on
+air or plays once. It starts from the layer as it is and goes on through
+the out, so the graphic never jumps when it is taken out.
+
 Play the template's animation on the canvas from the toolbar (or View >
-Play the Animation): in, a second on, out.
+Play the Animation): in, a while on, out. Pressed again it stops, and the
+canvas shows every layer where it was put.
+
+**Timeline.** Under the canvas, the timeline shows the template's
+animations on one ruler, a row for each layer in the layers list's order.
+The ruler has two parts. On the left, In, timed from the take, runs on
+into a tinted stretch marked "On air, until taken out": the graphic stays
+on air for as long as you leave it there, so the stretch is only a second
+long, or as long as the layers' on-air animations take to go round once.
+On the right, after a break, Out is timed again from the moment the
+graphic is taken out.
+
+Each row has a bar for how its layer comes in, one for what it does on
+air (starting when that layer is in, with a loop mark and a faint band
+running on when it loops) and one for how it goes out, each named when
+there is room. A cut is a small mark. Drag a bar to change its delay, and
+its right edge to change how long it takes; it keeps to steps of 0.05 s,
+or hundredths with Shift held. A drag is one step to undo, and the
+inspector shows the same numbers. Click a row's name to select its layer.
+
+Click or drag in the ruler to move the playhead: the canvas shows the
+template at that moment, and the time is written beside the Play button
+(In 0.35 s, On air 0.20 s, Out 0.10 s). Play, or Space, plays on from the
+playhead, and holds it there when pressed again. A press on the canvas
+lets the moment go. None of this goes to the outputs. The timeline's top
+edge drags to make it taller, and the arrow beside its name folds it away.
 
 Cmd-Z undoes the last change to the project (a field set, a layer moved,
 an item added), up to 200 of them, and Cmd-Shift-Z redoes. What is on air

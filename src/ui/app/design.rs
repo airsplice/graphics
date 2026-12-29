@@ -6,7 +6,7 @@
 
 use crate::graphic::presets::{self, Preset};
 use crate::graphic::text::fields_in;
-use crate::graphic::{Align, Clock, Easing, FieldDef, Fit, Layer, LayerKind, Motion, Paint, Shadow, Template, TickerItems, VAlign};
+use crate::graphic::{Align, Clock, Easing, FieldDef, Fit, Layer, LayerKind, Motion, Paint, Rhythm, Shadow, Template, TickerItems, VAlign};
 
 use super::*;
 
@@ -47,6 +47,10 @@ impl Studio {
 
     pub(in crate::ui) fn select_template(&mut self, id: &str, cx: &mut Context<Self>) {
         self.commit_editing(cx);
+        // A moment of another template's animation means nothing here.
+        if self.template.as_deref() != Some(id) {
+            self.rehearsal = None;
+        }
         self.template = Some(id.to_string());
         self.select_only(None);
         self.design_stale = true;
@@ -577,6 +581,27 @@ impl Studio {
             if motion != Motion::Cut && a.duration <= 0.0 {
                 a.duration = 0.5;
             }
+        });
+    }
+
+    /// What the selected layer does while it is on air.
+    pub(in crate::ui) fn set_rhythm(&mut self, rhythm: Rhythm, cx: &mut Context<Self>) {
+        self.edit_layer(cx, |l| {
+            let a = &mut l.animate_on;
+            // An amount in the other unit (pixels, or a part of the layer)
+            // means nothing to this one: it starts from its usual. So does
+            // one that had none.
+            if rhythm != Rhythm::None && (a.amount == 0.0 || a.kind == Rhythm::None || a.kind.in_pixels() != rhythm.in_pixels()) {
+                a.amount = rhythm.usual_amount();
+            }
+            if rhythm == Rhythm::Breathe {
+                a.amount = a.amount.clamp(0.0, 1.0);
+            }
+            // And one with no time to happen in gets two seconds.
+            if rhythm != Rhythm::None && a.period <= 0.0 {
+                a.period = 2.0;
+            }
+            a.kind = rhythm;
         });
     }
 

@@ -372,6 +372,12 @@ impl Studio {
     /// A press on the canvas.
     pub(in crate::ui) fn canvas_down(&mut self, p: Point<Pixels>, clicks: usize, mods: Modifiers, cx: &mut Context<Self>) {
         let (Some(at), Some((k, _))) = (self.canvas_point(p), self.canvas_scale()) else { return };
+        // Layers are picked and moved where they were put, not where a
+        // moment of the animation held on the canvas has them.
+        if matches!(self.rehearsal, Some(Rehearsal::At(_))) {
+            self.rehearsal = None;
+            self.design_stale = true;
+        }
         // Editing text: a press on it places the caret; elsewhere, done.
         if self.editing.is_some() {
             let frame = self.layer.and_then(|i| self.layer_box(i));

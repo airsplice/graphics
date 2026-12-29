@@ -100,7 +100,10 @@ that item uses as it was then.
 2. At each frame the render thread asks the stage, and `Playout::scene`
    lists the layers showing: each item's template's layers, with
    placeholders filled from the item's fields and the feeds, clocks read,
-   and each layer's in or out animation turned into a `Look`.
+   and each layer's in or out animation turned into a `Look`, with its
+   on-air animation (`Cycle`) put on top from when the layer is in. A
+   looping one keeps the picture moving (`Playout::is_moving`), so a
+   frame is drawn at every tick for as long as it is on air.
 3. The render thread draws the scene (tiny-skia for shapes, gradients and
    pictures, cosmic-text for text), as straight BGRA with alpha.
 4. Each output gets the picture with its alpha, or its fill and key, and
@@ -186,7 +189,12 @@ resizes the frame by as much (`boxes::place`). Changing the alignment of
 text sized to itself first puts its frame on its box, so it stays where it
 is seen.
 Views are in `ui/view/`, one module per region: `title_bar`, `design`,
-`inspector`, `playout`, `data`, `settings` and `status_bar`. Panels
+`inspector`, `timeline`, `playout`, `data`, `settings` and `status_bar`.
+The timeline's playhead is the canvas's rehearsal (`app::timeline`:
+`Rehearsal`, playing or held at a moment of `Playout::rehearse`), and its
+bars are dragged through the fields the inspector types into, shown
+while they move by `Studio::preview` and kept on release as one step to
+undo. Nothing of it goes to the stage. Panels
 scroll with a scroll bar and their edges drag (`splitter`); playout shows
 its preview (`Playout::after_take`: program with the selected item taken
 and in), drawn by the render thread as the designer's canvas is, and

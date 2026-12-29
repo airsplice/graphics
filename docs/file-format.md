@@ -28,6 +28,7 @@ graphics:
       frame: {x: 120, y: 820, w: 900, h: 150}
       in: {kind: wipe_right, duration: 0.5, easing: ease_out}
       out: {kind: fade, duration: 0.3, easing: linear}
+      on: {kind: breathe, amount: 0.2, period: 3, easing: ease_in_out}
     - name: Name
       text:
         text: '{Name}'
@@ -83,7 +84,7 @@ layer or another kind of paint, goes with it.
 A layer has a `name`, a `frame` (`x`, `y`, `w`, `h` in canvas pixels from
 the top left), an optional `opacity` (0 to 1), optional `hidden` and
 `locked` (true when the layer is not drawn, or not picked on the canvas), optional `in` and `out`
-animations, and one of:
+animations, an optional `on` animation played while it is on air, and one of:
 
 | Key | Holds |
 |---|---|
@@ -120,6 +121,23 @@ An animation has a `kind` (`cut`, `fade`, `slide_left`, `slide_right`,
 `slide_up`, `slide_down`, `wipe_right`, `wipe_left`, `wipe_down`,
 `wipe_up`, `scale`), a `duration` and optional `delay` in seconds, and an
 `easing` (`linear`, `ease_out`, `ease_in`, `ease_in_out`).
+
+A layer's `on` is what it does while it is on air, between its `in` and
+its `out`. It is absent when the layer does nothing.
+
+| Key | Meaning |
+|---|---|
+| `kind` | `pulse` (grows about its centre and comes back), `breathe` (fades part of the way out and comes back), `sway` (moves right and comes back) or `bob` (moves down and comes back); `none` does nothing |
+| `amount` | how far it goes: for `pulse` a part of its size (0.05 grows it by a twentieth; below 0 shrinks it), for `breathe` a part of its opacity (0 to 1), for `sway` and `bob` canvas pixels (below 0 for left, or up) |
+| `period` | seconds to go there and back |
+| `delay` | optional: seconds after the layer's own `in` is done before it starts |
+| `easing` | how it goes there, as for `in` and `out`; it comes back the same way, mirrored. `ease_in_out` when absent |
+| `repeat` | absent to go round and round for as long as the layer is on air, or `once` |
+
+It starts from the layer as it is and comes back to it, and goes on
+through the layer's `out` (sizes and opacities multiply, moves add), so
+taking the graphic out does not make it jump. A build from before `on`
+keeps the key as it found it and plays the layer without it.
 
 ### Rundown
 

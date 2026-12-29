@@ -214,9 +214,12 @@ pub enum Pane {
     Item,
     /// The designer's templates list, down.
     Templates,
+    /// The designer's timeline, up from the bottom.
+    Timeline,
 }
 
-/// The panels' widths (the templates list's height), in window pixels.
+/// The panels' widths (the templates list's and the timeline's heights),
+/// in window pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Panes {
@@ -225,11 +228,12 @@ pub struct Panes {
     pub rundown: f32,
     pub item: f32,
     pub templates: f32,
+    pub timeline: f32,
 }
 
 impl Default for Panes {
     fn default() -> Self {
-        Panes { layers: 248.0, inspector: 300.0, rundown: 288.0, item: 300.0, templates: 200.0 }
+        Panes { layers: 248.0, inspector: 300.0, rundown: 288.0, item: 300.0, templates: 200.0, timeline: 196.0 }
     }
 }
 
@@ -240,6 +244,7 @@ impl Panes {
             Pane::Layers | Pane::Rundown => (180.0, 520.0),
             Pane::Inspector | Pane::Item => (260.0, 560.0),
             Pane::Templates => (80.0, 600.0),
+            Pane::Timeline => (96.0, 480.0),
         }
     }
 
@@ -250,6 +255,7 @@ impl Panes {
             Pane::Rundown => self.rundown,
             Pane::Item => self.item,
             Pane::Templates => self.templates,
+            Pane::Timeline => self.timeline,
         };
         let (lo, hi) = Self::range(pane);
         if v.is_finite() { v.clamp(lo, hi) } else { lo }
@@ -264,6 +270,7 @@ impl Panes {
             Pane::Rundown => self.rundown = v,
             Pane::Item => self.item = v,
             Pane::Templates => self.templates = v,
+            Pane::Timeline => self.timeline = v,
         }
     }
 }

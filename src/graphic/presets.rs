@@ -37,7 +37,7 @@ fn fade(duration: f64) -> Animation {
 }
 
 fn layer(name: &str, kind: LayerKind, frame: Frame, animate_in: Animation, animate_out: Animation) -> Layer {
-    Layer { name: name.into(), kind, frame, opacity: 1.0, animate_in, animate_out, hidden: false, locked: false, other: Default::default() }
+    Layer { name: name.into(), kind, frame, opacity: 1.0, animate_in, animate_out, animate_on: Default::default(), hidden: false, locked: false, other: Default::default() }
 }
 
 fn style(size: f32, weight: u16, color: Color, align: Align) -> TextStyle {
@@ -189,7 +189,7 @@ pub fn new_layer(kind: &str, width: u32, height: u32) -> Layer {
         "clock" => ("Clock", LayerKind::Clock { clock: Clock::TimeOfDay { format: "HH:mm".into() }, style: text("") }),
         _ => ("Text", LayerKind::Text { text: "Text".into(), style: TextStyle { sizing: Sizing::AutoWidth, ..text("") } }),
     };
-    Layer { name: name.into(), kind, frame, opacity: 1.0, animate_in: Animation::default(), animate_out: Animation::default(), hidden: false, locked: false, other: Default::default() }
+    Layer { name: name.into(), kind, frame, opacity: 1.0, animate_in: Animation::default(), animate_out: Animation::default(), animate_on: Default::default(), hidden: false, locked: false, other: Default::default() }
 }
 
 #[cfg(test)]

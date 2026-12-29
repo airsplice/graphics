@@ -91,6 +91,9 @@ pub struct Layer {
     pub animate_in: Animation,
     #[serde(default, rename = "out", skip_serializing_if = "Animation::is_cut")]
     pub animate_out: Animation,
+    /// What it does while it is on air, between coming in and going out.
+    #[serde(default, rename = "on", skip_serializing_if = "Cycle::is_none")]
+    pub animate_on: Cycle,
     /// Not drawn, on the canvas or on air.
     #[serde(default, skip_serializing_if = "is_false")]
     pub hidden: bool,
@@ -106,10 +109,10 @@ pub struct Layer {
 
 /// A layer's keys this version does not know. Its own are a map, as in
 /// every other part of the project; those inside the objects it holds
-/// (`frame`, `in`, `out`, a text's `style`, a gradient) are found by
+/// (`frame`, `in`, `out`, `on`, a text's `style`, a gradient) are found by
 /// reading the layer and writing it back, and are what did not come back.
-/// That keeps the small value types (`Frame`, `Animation`, `Paint`) plain
-/// and `Copy`.
+/// That keeps the small value types (`Frame`, `Animation`, `Cycle`,
+/// `Paint`) plain and `Copy`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Kept {
     /// The layer's own unknown keys.
@@ -117,7 +120,7 @@ pub struct Kept {
     /// Keys inside objects the layer still writes, by the path to them.
     inner: Other,
     /// Objects the layer did not write back as they were read (an
-    /// animation that is a cut), whole: written again while it still
+    /// animation that is a cut, or none while on air), whole: written again while it still
     /// does not write them, and their unknown keys kept if it does.
     whole: Other,
 }
@@ -708,6 +711,144 @@ impl Animation {
     }
 }
 
+/// What a layer does while it is on air: a small move there and back,
+/// once or for as long as it is on. It starts from the layer as it is and
+/// comes back to it, so it begins and ends without a jump, and it goes on
+/// through the out animation.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Cycle {
+    pub kind: Rhythm,
+    /// How far it goes: a part of its size (a pulse) or of its opacity
+    /// (a breathe), 1 being all of it; or canvas pixels (a sway, a bob).
+    #[serde(default)]
+    pub amount: f32,
+    /// Seconds to go there and back.
+    #[serde(default)]
+    pub period: f64,
+    /// Seconds after the layer has come in before it starts.
+    #[serde(default, skip_serializing_if = "is_zero64")]
+    pub delay: f64,
+    /// How it goes there; it comes back the same way, mirrored.
+    #[serde(default = "ease_in_out")]
+    pub easing: Easing,
+    #[serde(default, skip_serializing_if = "Repeat::is_loop")]
+    pub repeat: Repeat,
+}
+
+fn ease_in_out() -> Easing {
+    Easing::EaseInOut
+}
+
+impl Default for Cycle {
+    fn default() -> Self {
+        Cycle { kind: Rhythm::None, amount: 0.0, period: 0.0, delay: 0.0, easing: Easing::EaseInOut, repeat: Repeat::Loop }
+    }
+}
+
+impl Cycle {
+    pub fn is_none(&self) -> bool {
+        self.kind == Rhythm::None
+    }
+
+    /// Whether it changes the picture at all: one with no time to happen
+    /// in, or that goes nowhere, does not.
+    fn moves(&self) -> bool {
+        self.kind != Rhythm::None && self.period > 0.0 && self.amount != 0.0 && self.amount.is_finite()
+    }
+
+    /// Seconds from when the layer has come in until it has gone round
+    /// once.
+    pub fn length(&self) -> f64 {
+        if self.is_none() { 0.0 } else { self.delay.max(0.0) + self.period.max(0.0) }
+    }
+
+    /// How far out it is `t` seconds after the layer has come in: 0 as
+    /// the layer is, 1 at its furthest. A function of the time alone, so
+    /// any frame can be drawn without the ones before it.
+    pub fn swing(&self, t: f64) -> f32 {
+        let t = t - self.delay.max(0.0);
+        if !self.moves() || t <= 0.0 {
+            return 0.0;
+        }
+        let rounds = t / self.period;
+        if self.repeat == Repeat::Once && rounds >= 1.0 {
+            return 0.0;
+        }
+        let u = rounds.fract() as f32;
+        self.easing.apply(if u < 0.5 { u * 2.0 } else { (1.0 - u) * 2.0 })
+    }
+
+    /// Whether the picture still changes with time `t` seconds after the
+    /// layer has come in: always while it loops, until it has gone round
+    /// when it plays once.
+    pub fn runs_at(&self, t: f64) -> bool {
+        self.moves() && (self.repeat == Repeat::Loop || t < self.length())
+    }
+}
+
+/// What a layer does while it is on air.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Rhythm {
+    #[default]
+    None,
+    /// Grows about its centre and comes back (shrinks when the amount is
+    /// less than 0).
+    Pulse,
+    /// Fades part of the way out and comes back.
+    Breathe,
+    /// Moves right and comes back (left when the amount is less than 0).
+    Sway,
+    /// Moves down and comes back (up when the amount is less than 0).
+    Bob,
+}
+
+impl Rhythm {
+    pub const ALL: [Rhythm; 5] = [Rhythm::None, Rhythm::Pulse, Rhythm::Breathe, Rhythm::Sway, Rhythm::Bob];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Rhythm::None => "None",
+            Rhythm::Pulse => "Pulse",
+            Rhythm::Breathe => "Breathe",
+            Rhythm::Sway => "Sway",
+            Rhythm::Bob => "Bob",
+        }
+    }
+
+    /// Whether its amount is in canvas pixels (a move) and not a part of
+    /// the layer's size or opacity.
+    pub fn in_pixels(self) -> bool {
+        matches!(self, Rhythm::Sway | Rhythm::Bob)
+    }
+
+    /// The amount one starts with when it is picked.
+    pub fn usual_amount(self) -> f32 {
+        match self {
+            Rhythm::None => 0.0,
+            Rhythm::Pulse => 0.05,
+            Rhythm::Breathe => 0.3,
+            Rhythm::Sway | Rhythm::Bob => 20.0,
+        }
+    }
+}
+
+/// How many times a layer's on-air animation plays.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Repeat {
+    /// Round and round for as long as the layer is on air.
+    #[default]
+    Loop,
+    Once,
+}
+
+impl Repeat {
+    fn is_loop(&self) -> bool {
+        *self == Repeat::Loop
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Motion {
@@ -951,6 +1092,21 @@ impl Template {
     pub fn out_length(&self) -> f64 {
         self.layers.iter().map(|l| l.animate_out.length()).fold(0.0, f64::max)
     }
+
+    /// How long a rehearsal holds it on air between its in and its out: a
+    /// second, or as long as it takes every layer's on-air animation to
+    /// go round once.
+    pub fn on_length(&self) -> f64 {
+        let all_in = self.in_length();
+        self.layers.iter().filter(|l| !l.animate_on.is_none()).map(|l| l.animate_in.length() + l.animate_on.length() - all_in).fold(1.0, f64::max)
+    }
+
+    /// Whether its picture still changes with time `t` seconds after it
+    /// was taken, apart from its in and out: a layer's on-air animation
+    /// is running, or has yet to.
+    pub fn moves_on_air(&self, t: f64) -> bool {
+        self.layers.iter().any(|l| !l.hidden && l.animate_on.runs_at(t - l.animate_in.length()))
+    }
 }
 
 #[cfg(test)]
@@ -1030,6 +1186,56 @@ mod tests {
     }
 
     #[test]
+    fn an_on_air_animation_goes_there_and_back_from_rest() {
+        let c = Cycle { kind: Rhythm::Sway, amount: 30.0, period: 2.0, delay: 1.0, easing: Easing::Linear, repeat: Repeat::Loop };
+        assert_eq!((c.swing(0.0), c.swing(1.0), c.swing(1.5), c.swing(2.0), c.swing(2.5), c.swing(3.0), c.swing(3.5)), (0.0, 0.0, 0.5, 1.0, 0.5, 0.0, 0.5));
+        assert_eq!(c.length(), 3.0);
+        assert!(c.runs_at(0.0) && c.runs_at(1e6), "a loop always has more to do");
+        let once = Cycle { repeat: Repeat::Once, ..c };
+        assert_eq!((once.swing(2.0), once.swing(3.0), once.swing(3.5), once.swing(4.0)), (1.0, 0.0, 0.0, 0.0));
+        assert!(once.runs_at(2.9) && !once.runs_at(3.0));
+        // Eased the same way out and back: as far at a quarter as at three.
+        let eased = Cycle { easing: Easing::EaseInOut, delay: 0.0, ..c };
+        assert!(eased.swing(0.25) < 0.25 && (eased.swing(0.25) - eased.swing(1.75)).abs() < 1e-6 && eased.swing(1.0) == 1.0);
+        // None, no time or no distance: nothing, and no frames wanted.
+        for still in [Cycle::default(), Cycle { period: 0.0, ..c }, Cycle { amount: 0.0, ..c }, Cycle { kind: Rhythm::None, ..c }] {
+            assert!(still.swing(1.7) == 0.0 && !still.runs_at(1.7), "{still:?}");
+        }
+        assert_eq!(Cycle::default().length(), 0.0);
+    }
+
+    #[test]
+    fn an_on_air_animation_is_written_only_when_a_layer_has_one() {
+        let layer = |on: Cycle| Layer {
+            name: "Bug".into(),
+            kind: LayerKind::Shape { form: Form::Ellipse, fill: Paint::Solid(Color::WHITE), radius: 0.0, stroke: None },
+            frame: Frame { x: 0.0, y: 0.0, w: 10.0, h: 10.0 },
+            opacity: 1.0,
+            animate_in: Animation::default(),
+            animate_out: Animation::default(),
+            animate_on: on,
+            hidden: false,
+            locked: false,
+            other: Default::default(),
+        };
+        let plain = layer(Cycle::default());
+        let json = serde_json::to_string(&plain).unwrap();
+        assert!(!json.contains(r#""on""#), "as files before it were: {json}");
+        assert_eq!(serde_json::from_str::<Layer>(&json).unwrap(), plain);
+        let pulsing = layer(Cycle { kind: Rhythm::Pulse, amount: 0.05, period: 2.0, delay: 0.0, easing: Easing::EaseInOut, repeat: Repeat::Loop });
+        let json = serde_json::to_string(&pulsing).unwrap();
+        assert!(json.contains(r#""on":{"kind":"pulse","amount":0.05,"period":2.0,"easing":"ease_in_out"}"#), "{json}");
+        assert_eq!(serde_json::from_str::<Layer>(&json).unwrap(), pulsing);
+        let once = layer(Cycle { kind: Rhythm::Bob, amount: -12.0, period: 0.8, delay: 0.25, easing: Easing::Linear, repeat: Repeat::Once });
+        let json = serde_json::to_string(&once).unwrap();
+        assert!(json.contains(r#""delay":0.25"#) && json.contains(r#""repeat":"once""#), "{json}");
+        assert_eq!(serde_json::from_str::<Layer>(&json).unwrap(), once);
+        // Only its kind need be written: it loops, eased both ways.
+        let short: Layer = serde_json::from_str(r##"{"name":"Bug","shape":{"fill":{"solid":"#FFFFFFFF"}},"frame":{"x":0,"y":0,"w":1,"h":1},"on":{"kind":"breathe","amount":0.3,"period":3}}"##).unwrap();
+        assert_eq!(short.animate_on, Cycle { kind: Rhythm::Breathe, amount: 0.3, period: 3.0, delay: 0.0, easing: Easing::EaseInOut, repeat: Repeat::Loop });
+    }
+
+    #[test]
     fn on_take_is_written_only_when_an_item_clears() {
         let p = Project::default();
         let t = Template { id: "t".into(), name: "T".into(), layers: Vec::new(), fields: Vec::new(), other: Default::default() };
@@ -1057,6 +1263,7 @@ mod tests {
                     opacity: 1.0,
                     animate_in: Animation { kind: Motion::SlideLeft, duration: 0.5, delay: 0.0, easing: Easing::EaseOut },
                     animate_out: Animation { kind: Motion::Fade, duration: 0.3, delay: 0.0, easing: Easing::Linear },
+                    animate_on: Default::default(),
                     hidden: false,
                     locked: false,
                     other: Default::default(),
@@ -1068,6 +1275,7 @@ mod tests {
                     opacity: 1.0,
                     animate_in: Animation::default(),
                     animate_out: Animation::default(),
+                    animate_on: Default::default(),
                     hidden: false,
                     locked: false,
                     other: Default::default(),
