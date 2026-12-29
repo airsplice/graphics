@@ -51,9 +51,10 @@ fn secs(t: f64) -> String {
 }
 
 impl Studio {
-    /// How much of the window's height the timeline takes.
+    /// How much of the window's height the timeline takes: with no
+    /// template to show, or folded, only its heading.
     pub(super) fn timeline_height(&self) -> f32 {
-        if self.timeline.open { self.pane(Pane::Timeline) } else { HEADING }
+        if self.timeline.open && self.current_template().is_some() { self.pane(Pane::Timeline) } else { HEADING }
     }
 
     pub(super) fn render_timeline(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
