@@ -128,15 +128,21 @@ to use as they are or change, each with a rundown that plays them in the
 order a show runs. Pick a set and a theme, see every graphic drawn small,
 then open them as a new project or add them to this one.
 
-| Set | Graphics |
-|---|---|
-| Streamer | Starting soon (with a countdown), Be right back, Thanks for watching, new follower alert, socials tag, now playing, webcam frame, topic strap, stream timer, schedule ticker |
-| News | name strap, breaking, headlines ticker, location bug, full-screen headline, quote, clock |
-| Sports | scorebug with a game clock, player strap, goal, final score, player stats, up next |
-| Esports | versus, match bar, caster strap, player cam tag, break countdown, winner |
-| Podcast | episode title, guest straps left and right, chapter, subscribe, on air, end card |
-| Conference | session title, speaker strap, agenda, questions, break countdown, sponsor thanks, Wi-Fi |
-| Worship | welcome, lyrics, scripture, speaker strap, notices ticker, countdown |
+| Set | Its look | Graphics |
+|---|---|---|
+| Streamer | round and friendly: pills, discs, soft cards | Starting soon (a countdown on a card), Be right back, Thanks for watching (a split screen), new follower alert, socials tag, now playing, webcam frame, topic card, stream timer with a live dot, schedule ticker |
+| News | square and solid: two-tier straps, tabs, hard wipes | name strap with a role tab, breaking, headlines ticker, location bug with a live dot, full-screen headline, quote card, clock, two-way |
+| Sports | blocks and numerals: team-color chips, score cells | stacked scorebug with a game clock, player strap with a number block, goal, final score, player stats table, up next |
+| Esports | everything leans: slanted blocks that nest | versus (two angled halves), match bar, caster strap, player cam tag, break countdown, winner |
+| Podcast | pills, discs and rings | episode title, guest pills left and right, chapter, subscribe, on air with a recording dot, end card |
+| Conference | type and thin rules, no heavy panels | session title, speaker strap, agenda (times in a column), questions, break countdown, sponsor thanks, Wi-Fi |
+| Worship | centred, soft and quiet: washes in place of boxes | welcome, lyrics, scripture, speaker strap, notices ticker, countdown |
+
+Every set also shows what layers can do while on air, so a sample opened
+in Design has In, On air and Out bars in its timeline: a live or recording
+dot that pulses, a Breaking tab, a goal and a follower badge that pulse
+once as they land, waiting dots that bob one after another, bars and
+hairlines that sway, rings and ornaments that breathe.
 
 Themes: Midnight, Daylight, Neon, Mono, Sunset, Forest, Ocean, Crimson,
 Gold and Pastel. Every theme's text is checked to read clearly (WCAG

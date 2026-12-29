@@ -56,10 +56,13 @@ docker run --rm -v "$PWD/graphics:/work/graphics" \
 A change to airsplice-common's crates also needs that repository's gates.
 
 Each sample set in each theme, drawn as a contact sheet over a
-checkerboard, to look at (a set and a theme to draw only those):
+checkerboard with each graphic's name above it, to look at (a set and a
+theme to draw only those, `all` for every one; `seconds` to draw each that
+long into playing it once and not fully in; `columns` for how many go
+side by side, 3 when left out):
 
 ```sh
-cargo run --release --example samples -- <folder> [set] [theme]
+cargo run --release --example samples -- <folder> [set] [theme] [seconds] [columns]
 ```
 
 The renderer's timings at 1920×1080:
