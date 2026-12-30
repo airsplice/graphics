@@ -50,6 +50,8 @@ pub enum Field {
     /// A text layer's text: edited on the canvas.
     Text,
     FontSize,
+    /// Room after each letter, in thousandths of the font's size.
+    Tracking,
     Color(Hue),
     ShadowDx,
     ShadowDy,
@@ -120,6 +122,7 @@ impl Field {
             Field::Sides => (1.0, ""),
             Field::Inner => (5.0, "%"),
             Field::FontSize => (1.0, "px"),
+            Field::Tracking => (10.0, ""),
             Field::Opacity => (5.0, "%"),
             Field::Angle(_) => (15.0, "°"),
             Field::TickerSpeed => (10.0, "px/s"),

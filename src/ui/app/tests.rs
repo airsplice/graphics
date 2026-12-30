@@ -1806,3 +1806,133 @@ fn the_timelines_playhead_shows_its_moment_on_the_canvas(cx: &mut gpui::TestAppC
     press(cx, on, 1, Modifiers::none());
     assert_eq!(view.read_with(cx, |s, _| s.rehearsal), None);
 }
+
+#[gpui::test]
+fn letter_spacing_is_typed_and_capitals_switched_for_text(cx: &mut gpui::TestAppContext) {
+    use crate::graphic::Case;
+    let (view, cx) = studio(cx, no_outputs);
+    // A shape has no letters to space. (Looked for before any text is
+    // shown: the test window remembers where a control last was.)
+    view.update(cx, |s, cx| {
+        s.new_template(crate::graphic::presets::Preset::Blank, cx);
+        s.add_layer("rectangle", cx);
+    });
+    set_time(&view, cx, 0.1);
+    assert!(cx.debug_bounds("field-LayerName").is_some() && cx.debug_bounds("field-Tracking").is_none() && cx.debug_bounds("case-capitals").is_none());
+    view.update(cx, |s, cx| {
+        s.delete_selected_layers(cx);
+        s.add_layer("text", cx);
+    });
+    let style = |view: &gpui::Entity<Studio>, cx: &mut VisualTestContext| view.read_with(cx, |s, _| s.current_style().map(|st| (st.tracking, st.case)).unwrap());
+    assert_eq!(style(&view, cx), (0.0, Case::AsTyped));
+    type_into(cx, "field-Tracking", "80");
+    assert_eq!(view.read_with(cx, |s, _| s.preview.clone()), Some((Field::Tracking, "80".into())), "the canvas shows it");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(style(&view, cx).0, 80.0);
+    // Closer than the font sets them: less than nothing.
+    type_into(cx, "field-Tracking", "-20");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(style(&view, cx).0, -20.0);
+    // Not a number, or more than can be read: refused, the field marked.
+    for bad in ["wide", "5000"] {
+        type_into(cx, "field-Tracking", bad);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(view.read_with(cx, |s, _| s.invalid), Some(Field::Tracking), "{bad}");
+        assert_eq!(style(&view, cx).0, -20.0, "{bad}");
+    }
+    assert_eq!(view.update(cx, |s, cx| s.apply_field(Field::Tracking, "wide", cx)), Err("spacing: -200 to 1000".into()));
+    // Each is a step to undo, and to redo.
+    cx.simulate_keystrokes("secondary-z");
+    assert_eq!(style(&view, cx).0, 80.0);
+    cx.simulate_keystrokes("secondary-z");
+    assert_eq!(style(&view, cx).0, 0.0);
+    cx.simulate_keystrokes("secondary-shift-z");
+    assert_eq!(style(&view, cx).0, 80.0);
+    // Capitals are how it is drawn: the text stays as typed.
+    let typed = text_of(&view, cx, 0);
+    click(cx, "case-capitals");
+    assert_eq!(style(&view, cx), (80.0, Case::Upper));
+    assert_eq!(text_of(&view, cx, 0), typed);
+    click(cx, "case-as-typed");
+    assert_eq!(style(&view, cx).1, Case::AsTyped);
+    cx.simulate_keystrokes("secondary-z");
+    assert_eq!(style(&view, cx).1, Case::Upper);
+    // A ticker and a clock are set the same way.
+    for kind in ["ticker", "clock"] {
+        view.update(cx, |s, cx| s.add_layer(kind, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("field-Tracking").is_some() && cx.debug_bounds("case-capitals").is_some(), "{kind}");
+        view.update(cx, |s, cx| {
+            s.apply_field(Field::Tracking, "40", cx).unwrap();
+            s.set_case(Case::Upper, cx);
+        });
+        assert_eq!(style(&view, cx), (40.0, Case::Upper), "{kind}");
+    }
+}
+
+#[gpui::test]
+fn a_shape_casts_a_shadow_set_like_texts_and_a_line_casts_none(cx: &mut gpui::TestAppContext) {
+    use crate::graphic::{Color, Shadow};
+    let (view, cx) = studio(cx, no_outputs);
+    view.update(cx, |s, cx| {
+        s.new_template(crate::graphic::presets::Preset::Blank, cx);
+        s.add_layer("line", cx);
+    });
+    let shadow = |view: &gpui::Entity<Studio>, cx: &mut VisualTestContext| {
+        view.read_with(cx, |s, _| match s.current_layer().unwrap().kind {
+            LayerKind::Shape { shadow, .. } => shadow,
+            _ => None,
+        })
+    };
+    // A line is only its stroke: no shadow to switch on. (Looked for
+    // before a shape that has the switch is shown: the test window
+    // remembers where a control last was.)
+    set_time(&view, cx, 0.1);
+    assert!(cx.debug_bounds("field-StrokeWidth").is_some() && cx.debug_bounds("shadow-on").is_none());
+    view.update(cx, |s, cx| s.toggle_shadow(cx));
+    assert_eq!(shadow(&view, cx), None);
+    view.update(cx, |s, cx| s.add_layer("rectangle", cx));
+    set_time(&view, cx, 0.2);
+    assert!(cx.debug_bounds("shadow-on").is_some() && cx.debug_bounds("field-ShadowBlur").is_none(), "off, with its switch");
+    assert_eq!((shadow(&view, cx), view.read_with(cx, |s, _| s.color(Hue::Shadow))), (None, None));
+    // Switched on: a soft drop under it.
+    click(cx, "shadow-on");
+    let soft = Shadow { color: Color { a: 102, ..Color::BLACK }, dx: 0.0, dy: 8.0, blur: 24.0 };
+    assert_eq!(shadow(&view, cx), Some(soft));
+    for control in ["color-Shadow", "field-Color(Shadow)", "field-ShadowDx", "field-ShadowDy", "field-ShadowBlur"] {
+        assert!(cx.debug_bounds(control).is_some(), "{control} is not shown");
+    }
+    assert_eq!(view.read_with(cx, |s, _| (s.color(Hue::Shadow), s.field_text(Field::Color(Hue::Shadow)), s.field_text(Field::ShadowDy), s.field_text(Field::ShadowBlur))), (Some(soft.color), soft.color.hex(), "8".into(), "24".into()));
+    // Its numbers typed, its color set.
+    type_into(cx, "field-ShadowBlur", "40");
+    cx.simulate_keystrokes("enter");
+    type_into(cx, "field-ShadowDx", "-6");
+    cx.simulate_keystrokes("enter");
+    type_into(cx, "field-ShadowDy", "12");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(shadow(&view, cx), Some(Shadow { dx: -6.0, dy: 12.0, blur: 40.0, ..soft }));
+    type_into(cx, "field-ShadowBlur", "-1");
+    cx.simulate_keystrokes("enter");
+    assert_eq!((view.read_with(cx, |s, _| s.invalid), shadow(&view, cx).map(|s| s.blur)), (Some(Field::ShadowBlur), Some(40.0)), "a blur is not less than nothing");
+    let red = Color { r: 255, g: 0, b: 0, a: 128 };
+    view.update(cx, |s, cx| s.set_color_now(Hue::Shadow, red, cx));
+    assert_eq!((shadow(&view, cx).map(|s| s.color), view.read_with(cx, |s, _| s.color(Hue::Shadow))), (Some(red), Some(red)));
+    // Undone a step at a time, and done again.
+    cx.simulate_keystrokes("secondary-z");
+    assert_eq!(shadow(&view, cx), Some(Shadow { dx: -6.0, dy: 12.0, blur: 40.0, ..soft }));
+    cx.simulate_keystrokes("secondary-z");
+    assert_eq!(shadow(&view, cx).map(|s| s.dy), Some(8.0));
+    cx.simulate_keystrokes("secondary-shift-z secondary-shift-z");
+    assert_eq!(shadow(&view, cx).map(|s| s.color), Some(red));
+    // Switched off: none.
+    click(cx, "shadow-on");
+    assert_eq!((shadow(&view, cx), view.read_with(cx, |s, _| s.color(Hue::Shadow))), (None, None));
+    cx.simulate_keystrokes("secondary-z");
+    assert_eq!(shadow(&view, cx).map(|s| s.color), Some(red));
+    // Text keeps the tight shadow it had.
+    view.update(cx, |s, cx| {
+        s.add_layer("text", cx);
+        s.toggle_shadow(cx);
+    });
+    assert_eq!(view.read_with(cx, |s, _| s.current_style().and_then(|st| st.shadow)), Some(Shadow { color: Color { a: 160, ..Color::BLACK }, dx: 2.0, dy: 2.0, blur: 4.0 }));
+}

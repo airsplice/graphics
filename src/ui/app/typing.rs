@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use gpui::{Bounds, ClipboardItem, EntityInputHandler, KeyDownEvent, Pixels, Point, UTF16Selection, point, px, size};
 
-use super::design::{style_mut, sync_fields};
+use super::design::{shadow_mut, shadow_of, style_mut, sync_fields};
 use crate::graphic::text::escape;
 use crate::graphic::{Clock, Color, Form, Frame, Layer, LayerKind, Paint, Project, Rhythm, Template, TickerItems};
 
@@ -73,10 +73,11 @@ impl Studio {
                 _ => String::new(),
             },
             Field::FontSize => style.map(|s| num(s.size)).unwrap_or_default(),
+            Field::Tracking => style.map(|s| num(s.tracking)).unwrap_or_default(),
             Field::Color(hue) => self.color(hue).map(Color::hex).unwrap_or_default(),
-            Field::ShadowDx => style.and_then(|s| s.shadow).map(|s| num(s.dx)).unwrap_or_default(),
-            Field::ShadowDy => style.and_then(|s| s.shadow).map(|s| num(s.dy)).unwrap_or_default(),
-            Field::ShadowBlur => style.and_then(|s| s.shadow).map(|s| num(s.blur)).unwrap_or_default(),
+            Field::ShadowDx => layer.and_then(shadow_of).map(|s| num(s.dx)).unwrap_or_default(),
+            Field::ShadowDy => layer.and_then(shadow_of).map(|s| num(s.dy)).unwrap_or_default(),
+            Field::ShadowBlur => layer.and_then(shadow_of).map(|s| num(s.blur)).unwrap_or_default(),
             Field::Angle(of) => match layer.and_then(|l| paint_of(l, of)) {
                 Some(Paint::Gradient { angle, .. }) => num(*angle),
                 _ => String::new(),
@@ -211,6 +212,16 @@ impl Studio {
                     }
                 });
             }
+            Field::Tracking => {
+                // Thousandths of an em: past these, letters sit on each
+                // other or a word no longer reads as one.
+                let v = number(line, "spacing", -200.0, 1000.0)?;
+                self.layer_in(p, |l| {
+                    if let Some(s) = style_mut(l) {
+                        s.tracking = v;
+                    }
+                });
+            }
             Field::Color(hue) => {
                 let c = Color::parse(line).ok_or("a color: #RRGGBBAA (#RRGGBB is opaque)")?;
                 self.layer_in(p, |l| set_color(l, hue, c));
@@ -218,7 +229,7 @@ impl Studio {
             Field::ShadowDx | Field::ShadowDy | Field::ShadowBlur => {
                 let v = number(line, "pixels", if field == Field::ShadowBlur { 0.0 } else { -500.0 }, 500.0)?;
                 self.layer_in(p, |l| {
-                    if let Some(sh) = style_mut(l).and_then(|s| s.shadow.as_mut()) {
+                    if let Some(sh) = shadow_mut(l).and_then(|s| s.as_mut()) {
                         match field {
                             Field::ShadowDx => sh.dx = v,
                             Field::ShadowDy => sh.dy = v,
@@ -626,10 +637,7 @@ pub(in crate::ui) fn paint_mut(layer: &mut Layer, of: PaintOf) -> Option<&mut Pa
 /// A color of `layer`.
 pub(in crate::ui) fn layer_color(layer: &Layer, hue: Hue) -> Option<Color> {
     match hue {
-        Hue::Shadow => match &layer.kind {
-            LayerKind::Text { style, .. } | LayerKind::Ticker { style, .. } | LayerKind::Clock { style, .. } => style.shadow.map(|s| s.color),
-            _ => None,
-        },
+        Hue::Shadow => shadow_of(layer).map(|s| s.color),
         Hue::Paint(of) => paint_of(layer, of).map(|p| paint_end(p, false)),
         Hue::PaintTo(of) => match paint_of(layer, of) {
             Some(Paint::Gradient { to, .. }) => Some(*to),
@@ -731,9 +739,7 @@ impl EntityInputHandler for Studio {
 pub(in crate::ui) fn set_color(l: &mut Layer, hue: Hue, c: Color) {
     match hue {
         Hue::Shadow => {
-            if let LayerKind::Text { style, .. } | LayerKind::Ticker { style, .. } | LayerKind::Clock { style, .. } = &mut l.kind
-                && let Some(s) = style.shadow.as_mut()
-            {
+            if let Some(s) = shadow_mut(l).and_then(|s| s.as_mut()) {
                 s.color = c;
             }
         }

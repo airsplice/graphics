@@ -474,11 +474,26 @@ impl Studio {
 
     pub(in crate::ui) fn toggle_shadow(&mut self, cx: &mut Context<Self>) {
         self.edit_layer(cx, |l| {
-            if let Some(s) = style_mut(l) {
-                s.shadow = match s.shadow {
+            // Text takes a tight shadow that keeps its letters readable;
+            // a shape a soft drop that lifts it off the picture.
+            let new = match &l.kind {
+                LayerKind::Shape { .. } => Shadow { color: crate::graphic::Color { a: 102, ..crate::graphic::Color::BLACK }, dx: 0.0, dy: 8.0, blur: 24.0 },
+                _ => Shadow { color: crate::graphic::Color { a: 160, ..crate::graphic::Color::BLACK }, dx: 2.0, dy: 2.0, blur: 4.0 },
+            };
+            if let Some(s) = shadow_mut(l) {
+                *s = match s {
                     Some(_) => None,
-                    None => Some(Shadow { color: crate::graphic::Color { a: 160, ..crate::graphic::Color::BLACK }, dx: 2.0, dy: 2.0, blur: 4.0 }),
+                    None => Some(new),
                 };
+            }
+        });
+    }
+
+    /// Text drawn in capitals, or as typed.
+    pub(in crate::ui) fn set_case(&mut self, case: crate::graphic::Case, cx: &mut Context<Self>) {
+        self.edit_layer(cx, |l| {
+            if let Some(s) = style_mut(l) {
+                s.case = case;
             }
         });
     }
@@ -676,6 +691,25 @@ fn gradient_or_solid(p: Paint, gradient: bool) -> Paint {
 pub(in crate::ui) fn style_mut(l: &mut Layer) -> Option<&mut crate::graphic::TextStyle> {
     match &mut l.kind {
         LayerKind::Text { style, .. } | LayerKind::Ticker { style, .. } | LayerKind::Clock { style, .. } => Some(style),
+        _ => None,
+    }
+}
+
+/// A layer's shadow, on or off: its text's, or a shape's. None for a
+/// layer that casts none (a picture, or a line, which is only its stroke).
+pub(in crate::ui) fn shadow_mut(l: &mut Layer) -> Option<&mut Option<Shadow>> {
+    match &mut l.kind {
+        LayerKind::Text { style, .. } | LayerKind::Ticker { style, .. } | LayerKind::Clock { style, .. } => Some(&mut style.shadow),
+        LayerKind::Shape { form, shadow, .. } if !form.is_line() => Some(shadow),
+        _ => None,
+    }
+}
+
+/// The shadow `l` casts, if it is on.
+pub(in crate::ui) fn shadow_of(l: &Layer) -> Option<Shadow> {
+    match &l.kind {
+        LayerKind::Text { style, .. } | LayerKind::Ticker { style, .. } | LayerKind::Clock { style, .. } => style.shadow,
+        LayerKind::Shape { form, shadow, .. } if !form.is_line() => *shadow,
         _ => None,
     }
 }

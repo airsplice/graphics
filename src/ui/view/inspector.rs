@@ -5,7 +5,7 @@
 use gpui_component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_component::switch::Switch;
 
-use crate::graphic::{Align, Clock, Form, LayerKind, Motion, Paint, Sizing, TickerItems, VAlign};
+use crate::graphic::{Align, Case, Clock, Form, LayerKind, Motion, Paint, Sizing, TickerItems, VAlign};
 use crate::ui::app::{Arrange, LineUp};
 
 use super::*;
@@ -142,7 +142,7 @@ impl Studio {
                 }
                 out.extend(self.shadow_rows(style.shadow.is_some(), window, cx));
             }
-            LayerKind::Shape { form, fill, stroke, .. } => {
+            LayerKind::Shape { form, fill, stroke, shadow, .. } => {
                 let form = *form;
                 let forms = [
                     (Form::Rectangle, Icon::Shape, "Rectangle"),
@@ -179,6 +179,10 @@ impl Studio {
                     out.push(row("Width", self.field(Field::StrokeWidth, "", window, cx)).into_any_element());
                 } else if form.is_line() {
                     out.push(Button::new("line-stroke").label("Draw the line").small().on_click(cx.listener(|this, _, _, cx| this.toggle_stroke(cx))).into_any_element());
+                }
+                // A line is only its stroke: it casts none.
+                if !form.is_line() {
+                    out.extend(self.shadow_rows(shadow.is_some(), window, cx));
                 }
             }
             LayerKind::Image { path, .. } => {
@@ -261,9 +265,20 @@ impl Studio {
         out
     }
 
-    /// Font, weight and size, bold and italic, alignment and color.
+    /// Font, weight and size, bold and italic, alignment, letter spacing,
+    /// capitals and color.
     fn type_rows(&mut self, align: Option<Align>, valign: VAlign, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let (bold, italic) = self.current_style().map_or((false, false), |s| (s.weight >= 600, s.italic));
+        let (bold, italic, upper) = self.current_style().map_or((false, false, false), |s| (s.weight >= 600, s.italic, s.case == Case::Upper));
+        let case = ButtonGroup::new("case")
+            .small()
+            .outline()
+            .child(Button::new("case-as-typed").label("As typed").selected(!upper).debug_selector(|| "case-as-typed".into()))
+            .child(Button::new("case-capitals").label("Capitals").selected(upper).debug_selector(|| "case-capitals".into()))
+            .on_click(cx.listener(|this, picked: &Vec<usize>, _, cx| {
+                if let Some(i) = picked.first() {
+                    this.set_case(if *i == 1 { Case::Upper } else { Case::AsTyped }, cx);
+                }
+            }));
         let mut tools = div()
             .flex()
             .items_center()
@@ -292,6 +307,8 @@ impl Studio {
             row("Font", self.dropdown(Pick::Font, "System", window, cx)).into_any_element(),
             row("Style", div().flex().gap(px(6.)).w_full().child(self.dropdown(Pick::Weight, "", window, cx)).child(div().w(px(84.)).flex_none().child(self.field(Field::FontSize, "", window, cx)))).into_any_element(),
             div().pl(px(LABEL + 8.)).py(px(2.)).child(tools).into_any_element(),
+            row("Spacing", self.field(Field::Tracking, "0", window, cx)).into_any_element(),
+            row("Case", case).into_any_element(),
         ]
         .into_iter()
         .chain(self.current_style().map(|s| s.fill).map(|fill| self.paint_rows("Color", PaintOf::Text, Some(fill), Vec::new(), window, cx)).unwrap_or_default())
