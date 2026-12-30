@@ -34,9 +34,53 @@ pub struct Renderer {
     mask: Option<Mask>,
     /// For keeping an outline inside its shape.
     inside: Option<Mask>,
+    /// Shapes' shadows, blurred once and kept while they are drawn.
+    shadows: HashMap<ShadowKey, Cast>,
     frame: u64,
     /// How often a picture file is looked at for a change.
     recheck: Duration,
+}
+
+/// What a shape's shadow is keyed by: everything that changes its pixels
+/// (floats as their bits). Where it falls is not: a shadow that moves is
+/// the same picture.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct ShadowKey {
+    form: (u8, u32, u32),
+    size: (u32, u32),
+    radius: u32,
+    blur: u32,
+    color: Color,
+}
+
+/// A shape's shadow as a premultiplied pixmap, drawn small when the blur
+/// is wide: a wide blur has no detail to lose, and blurring it at full
+/// size is what would cost.
+struct Cast {
+    pixmap: Pixmap,
+    /// Canvas pixels to one of the pixmap's.
+    scale: f32,
+    /// How far the pixmap reaches past the shape on every side, in canvas
+    /// pixels.
+    pad: f32,
+    used: u64,
+}
+
+/// A shadow that draws something: its color shows and its numbers are
+/// numbers.
+fn cast(shadow: Option<graphic::Shadow>) -> Option<graphic::Shadow> {
+    shadow.filter(|s| s.color.a > 0 && s.dx.is_finite() && s.dy.is_finite() && s.dx.abs() < FAR && s.dy.abs() < FAR)
+}
+
+/// A shadow's blur as a box radius, as text's shadows take it.
+fn blur_radius(s: &graphic::Shadow) -> usize {
+    if s.blur.is_finite() { (s.blur.clamp(0.0, 400.0) / 2.0).round() as usize } else { 0 }
+}
+
+/// How far a shadow reaches past its shape on any side: three box blurs
+/// spread it three radii.
+fn shadow_reach(s: &graphic::Shadow) -> f32 {
+    3.0 * blur_radius(s) as f32 + 2.0
 }
 
 /// A decoded picture, with what its file was when read.
@@ -121,7 +165,7 @@ impl Measure {
 
 impl Renderer {
     pub fn new() -> Self {
-        Renderer { text: Arc::new(Mutex::new(Text::new())), images: HashMap::new(), canvas: None, mask: None, inside: None, frame: 0, recheck: RECHECK }
+        Renderer { text: Arc::new(Mutex::new(Text::new())), images: HashMap::new(), canvas: None, mask: None, inside: None, shadows: HashMap::new(), frame: 0, recheck: RECHECK }
     }
 
     /// Measures text with this renderer's fonts, from any thread.
@@ -174,6 +218,7 @@ impl Renderer {
         self.text().end_frame();
         let frame = self.frame;
         self.images.retain(|_, i| i.used + KEEP_FRAMES >= frame);
+        self.shadows.retain(|_, c| c.used + KEEP_FRAMES >= frame);
         picture
     }
 
@@ -234,6 +279,24 @@ impl Renderer {
         // Everything a layer draws is inside its frame: skip it off canvas.
         let visible = Rect::from_xywh(cx + dx - f.w * s / 2.0, cy + dy - f.h * s / 2.0, f.w * s, f.h * s).and_then(|r| r.intersect(&Rect::from_xywh(0.0, 0.0, cw, ch)?));
         let Some(visible) = visible else { return false };
+        // A shape's shadow goes under it, and falls outside its frame: a
+        // wipe shows it as far past the wipe's edge as it reaches.
+        if let Content::Shape { form, radius, shadow, .. } = &layer.content
+            && line.is_none()
+            && let Some(shadow) = cast(*shadow)
+        {
+            let reach = shadow_reach(&shadow);
+            let mask = match look.clip {
+                None => Some(None),
+                Some(c) => sane_frame(c).and_then(|c| Rect::from_xywh(c.x - reach - shadow.dx.abs(), c.y - reach - shadow.dy.abs(), c.w + 2.0 * (reach + shadow.dx.abs()), c.h + 2.0 * (reach + shadow.dy.abs()))).and_then(|c| self.clip_mask(canvas.width(), canvas.height(), c)).map(Some),
+            };
+            if let Some(mask) = mask {
+                self.shadow(canvas, f, *form, *radius, shadow, transform, look.opacity.min(1.0), mask.as_ref());
+                if mask.is_some() {
+                    self.mask = mask;
+                }
+            }
+        }
         let mut use_mask = false;
         if let Some(clip) = look.clip {
             let Some(c) = sane_frame(clip).and_then(|c| Rect::from_xywh(c.x, c.y, c.w, c.h)) else { return false };
@@ -251,7 +314,7 @@ impl Renderer {
         let max = (canvas.width().saturating_mul(2), canvas.height().saturating_mul(2));
         let blit = Blit { transform, opacity, mask, crisp: s == 1.0, dx, dy };
         match &layer.content {
-            Content::Shape { form, fill, radius, stroke } => shape(canvas, &mut self.inside, if line.is_some() { raw } else { f }, *form, *fill, *radius, *stroke, &blit),
+            Content::Shape { form, fill, radius, stroke, .. } => shape(canvas, &mut self.inside, if line.is_some() { raw } else { f }, *form, *fill, *radius, *stroke, &blit),
             Content::Image { path, fit } => {
                 if let Some(pixmap) = image(&mut self.images, self.frame, self.recheck, path, f, *fit) {
                     picture(canvas, f, pixmap, *fit, &blit);
@@ -269,6 +332,36 @@ impl Renderer {
             Content::Ticker { items, separator, style, speed, elapsed } => ticker(canvas, &mut self.text.lock().unwrap_or_else(|e| e.into_inner()), f, items, separator, style, *speed, *elapsed, max, &blit),
         }
         true
+    }
+
+    /// Draws the shadow of a shape in `f`, from the ones kept or made now.
+    #[allow(clippy::too_many_arguments)]
+    fn shadow(&mut self, canvas: &mut Pixmap, f: Frame, form: Form, radius: f32, shadow: graphic::Shadow, transform: Transform, opacity: f32, mask: Option<&Mask>) {
+        let radius = if radius.is_finite() { radius.clamp(0.0, f.w.min(f.h) / 2.0) } else { 0.0 };
+        let form_key = match form {
+            Form::Rectangle => (0, 0, 0),
+            Form::Ellipse => (1, 0, 0),
+            Form::Line { .. } => return,
+            Form::Polygon { sides } => (2, sides, 0),
+            Form::Star { points, inner } => (3, points, inner.to_bits()),
+            Form::Parallelogram { slant } => (4, slant.to_bits(), 0),
+        };
+        let key = ShadowKey { form: form_key, size: (f.w.to_bits(), f.h.to_bits()), radius: radius.to_bits(), blur: blur_radius(&shadow) as u32, color: shadow.color };
+        let frame = self.frame;
+        let cast = match self.shadows.entry(key) {
+            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::hash_map::Entry::Vacant(e) => {
+                let Some(made) = make_shadow(f, form, radius, &shadow) else { return };
+                e.insert(made)
+            }
+        };
+        cast.used = frame;
+        let (x, y) = (f.x + shadow.dx - cast.pad, f.y + shadow.dy - cast.pad);
+        let (w, h) = (cast.pixmap.width() as f32 * cast.scale, cast.pixmap.height() as f32 * cast.scale);
+        let Some(area) = Rect::from_xywh(x, y, w, h) else { return };
+        let quality = if cast.scale == 1.0 && x.fract() == 0.0 && y.fract() == 0.0 && transform.is_translate() && transform.tx.fract() == 0.0 && transform.ty.fract() == 0.0 { FilterQuality::Nearest } else { FilterQuality::Bilinear };
+        let paint = Paint { shader: Pattern::new(cast.pixmap.as_ref(), SpreadMode::Pad, quality, opacity, Transform::from_row(cast.scale, 0.0, 0.0, cast.scale, x, y)), ..Paint::default() };
+        canvas.fill_rect(area, &paint, transform, mask);
     }
 
     /// A mask letting through `clip` (canvas pixels), reusing the last one.
@@ -346,6 +439,37 @@ fn rounded(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
     p.cubic_to(l, t + r - k, l + r - k, t, l + r, t);
     p.close();
     p.finish()
+}
+
+/// The shadow of a shape in `f`, blurred, in the shadow's color.
+fn make_shadow(f: Frame, form: Form, radius: f32, shadow: &graphic::Shadow) -> Option<Cast> {
+    let r = blur_radius(shadow);
+    let pad = shadow_reach(shadow);
+    // A blur this wide or wider is made at a part of the size, keeping at
+    // least six pixels of radius: enough that it is still smooth drawn
+    // back up. And never a pixmap past what a canvas could need.
+    let mut down = (r / 6).max(1);
+    while (f.w.max(f.h) + 2.0 * pad) / down as f32 > 8192.0 {
+        down += 1;
+    }
+    let scale = down as f32;
+    let (w, h) = (((f.w + 2.0 * pad) / scale).ceil() as u32 + 1, ((f.h + 2.0 * pad) / scale).ceil() as u32 + 1);
+    let mut mask = Mask::new(w, h)?;
+    let path = form_path(form, Frame { x: pad, y: pad, w: f.w, h: f.h }, radius)?;
+    mask.fill_path(&path, FillRule::Winding, true, Transform::from_scale(1.0 / scale, 1.0 / scale));
+    let small = (r as f32 / scale).round() as usize;
+    if small > 0 {
+        text::blur(mask.data_mut(), w as usize, h as usize, small);
+    }
+    let mut pixmap = Pixmap::new(w, h)?;
+    let c = shadow.color;
+    for (px, &a) in pixmap.data_mut().as_chunks_mut::<4>().0.iter_mut().zip(mask.data()) {
+        if a > 0 {
+            let a = text::mul(a, c.a);
+            px.copy_from_slice(&[text::mul(c.r, a), text::mul(c.g, a), text::mul(c.b, a), a]);
+        }
+    }
+    Some(Cast { pixmap, scale, pad, used: 0 })
 }
 
 /// A paint as a shader across `f`.
@@ -476,13 +600,15 @@ fn is_svg(path: &Path) -> bool {
     path.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg") || e.eq_ignore_ascii_case("svgz"))
 }
 
-/// Text in SVGs is drawn in the system's fonts, loaded once.
+/// Text in SVGs is drawn in the system's fonts and the ones the app
+/// carries, loaded once.
 fn svg_fonts() -> std::sync::Arc<resvg::usvg::fontdb::Database> {
     static FONTS: std::sync::OnceLock<std::sync::Arc<resvg::usvg::fontdb::Database>> = std::sync::OnceLock::new();
     FONTS
         .get_or_init(|| {
             let mut db = resvg::usvg::fontdb::Database::new();
             db.load_system_fonts();
+            super::fonts::each(|face| db.load_font_data(face));
             std::sync::Arc::new(db)
         })
         .clone()
@@ -648,7 +774,7 @@ mod tests {
     }
 
     fn solid(c: Color) -> Content {
-        Content::Shape { form: Form::Rectangle, fill: Fill::Solid(c), radius: 0.0, stroke: None }
+        Content::Shape { form: Form::Rectangle, fill: Fill::Solid(c), radius: 0.0, stroke: None, shadow: None }
     }
 
     fn render(layers: Vec<Drawn>, w: u32, h: u32) -> Picture {
@@ -757,7 +883,7 @@ mod tests {
 
     #[test]
     fn gradient_runs_along_its_angle() {
-        let g = |angle| Content::Shape { form: Form::Rectangle, fill: Fill::Gradient { from: RED, to: BLUE, angle }, radius: 0.0, stroke: None };
+        let g = |angle| Content::Shape { form: Form::Rectangle, fill: Fill::Gradient { from: RED, to: BLUE, angle }, radius: 0.0, stroke: None, shadow: None };
         let p = render(vec![layer(frame(0.0, 0.0, 100.0, 50.0), g(0.0))], 100, 50);
         let (l, r) = (px(&p, 1, 25), px(&p, 98, 25));
         assert!(l[2] > 240 && l[0] < 15, "left {l:?}");
@@ -771,7 +897,7 @@ mod tests {
 
     #[test]
     fn radius_rounds_the_corners_and_stroke_stays_inside() {
-        let c = Content::Shape { form: Form::Rectangle, fill: Fill::Solid(RED), radius: 1000.0, stroke: Some(Stroke { paint: Fill::Solid(BLUE), width: 4.0 }) };
+        let c = Content::Shape { form: Form::Rectangle, fill: Fill::Solid(RED), radius: 1000.0, stroke: Some(Stroke { paint: Fill::Solid(BLUE), width: 4.0 }), shadow: None };
         let p = render(vec![layer(frame(10.0, 10.0, 40.0, 20.0), c)], 60, 40);
         // Radius clamped to 10: the corner is clear, the middle filled.
         assert_eq!(px(&p, 10, 10)[3], 0);
@@ -812,7 +938,7 @@ mod tests {
         let odd = [frame(nan, 0.0, 10.0, 10.0), frame(0.0, 0.0, -5.0, 10.0), frame(0.0, 0.0, 0.0, 0.0), frame(-1e30, -1e30, 1e30, 1e30), frame(0.0, 0.0, f32::INFINITY, 10.0), frame(0.0, 0.0, 1e9, 1e9)];
         let mut layers = Vec::new();
         for f in odd {
-            layers.push(layer(f, Content::Shape { form: Form::Rectangle, fill: Fill::Gradient { from: RED, to: BLUE, angle: nan }, radius: nan, stroke: Some(Stroke { paint: Fill::Solid(BLUE), width: nan }) }));
+            layers.push(layer(f, Content::Shape { form: Form::Rectangle, fill: Fill::Gradient { from: RED, to: BLUE, angle: nan }, radius: nan, stroke: Some(Stroke { paint: Fill::Solid(BLUE), width: nan }), shadow: None }));
             layers.push(layer(f, Content::Text { text: String::new(), style: TextStyle::default() }));
             layers.push(layer(f, Content::Text { text: "Hi".into(), style: TextStyle { size: nan, ..TextStyle::default() } }));
             layers.push(layer(f, Content::Text { text: "Hi".into(), style: TextStyle { size: 1e9, shadow: Some(Shadow { color: RED, dx: nan, dy: 1e9, blur: 1e9 }), ..TextStyle::default() } }));
@@ -963,7 +1089,7 @@ mod tests {
     #[test]
     fn every_form_fills_its_frame_and_a_line_is_its_outline() {
         let f = frame(10.0, 10.0, 80.0, 60.0);
-        let shape = |form| layer(f, Content::Shape { form, fill: Fill::Solid(RED), radius: 0.0, stroke: None });
+        let shape = |form| layer(f, Content::Shape { form, fill: Fill::Solid(RED), radius: 0.0, stroke: None, shadow: None });
         // An ellipse: the middle, not the corners.
         let p = render(vec![shape(Form::Ellipse)], 100, 80);
         assert_eq!(px(&p, 50, 40)[3], 255);
@@ -980,12 +1106,12 @@ mod tests {
         assert_eq!((px(&p, 12, 12)[3], px(&p, 87, 67)[3], px(&p, 50, 40)[3]), (0, 0, 255));
         // A line: nothing without an outline, its outline from corner to corner.
         assert!(render(vec![shape(Form::Line { flip: false })], 100, 80).bgra.iter().all(|&b| b == 0));
-        let line = layer(f, Content::Shape { form: Form::Line { flip: true }, fill: Fill::Solid(RED), radius: 0.0, stroke: Some(Stroke { paint: Fill::Solid(BLUE), width: 4.0 }) });
+        let line = layer(f, Content::Shape { form: Form::Line { flip: true }, fill: Fill::Solid(RED), radius: 0.0, stroke: Some(Stroke { paint: Fill::Solid(BLUE), width: 4.0 }), shadow: None });
         let p = render(vec![line], 100, 80);
         assert_eq!(px(&p, 50, 40), [255, 0, 0, 255], "blue across the middle");
         assert_eq!(px(&p, 12, 12)[3], 0, "not the other diagonal");
         // Flat: a frame with no height.
-        let flat = layer(frame(10.0, 40.0, 80.0, 0.0), Content::Shape { form: Form::Line { flip: false }, fill: Fill::Solid(RED), radius: 0.0, stroke: Some(Stroke { paint: Fill::Solid(BLUE), width: 4.0 }) });
+        let flat = layer(frame(10.0, 40.0, 80.0, 0.0), Content::Shape { form: Form::Line { flip: false }, fill: Fill::Solid(RED), radius: 0.0, stroke: Some(Stroke { paint: Fill::Solid(BLUE), width: 4.0 }), shadow: None });
         let p = render(vec![flat], 100, 80);
         assert_eq!(ink(&p), Some((10, 38, 89, 41)), "level, as wide as its outline");
     }
@@ -995,7 +1121,7 @@ mod tests {
         let f = frame(10.0, 10.0, 80.0, 60.0);
         let stroke = Stroke { paint: Fill::Gradient { from: RED, to: BLUE, angle: 0.0 }, width: 6.0 };
         for form in [Form::Rectangle, Form::Polygon { sides: 6 }, Form::Parallelogram { slant: 10.0 }] {
-            let p = render(vec![layer(f, Content::Shape { form, fill: Fill::Solid(Color { a: 0, ..RED }), radius: 0.0, stroke: Some(stroke) })], 100, 80);
+            let p = render(vec![layer(f, Content::Shape { form, fill: Fill::Solid(Color { a: 0, ..RED }), radius: 0.0, stroke: Some(stroke), shadow: None })], 100, 80);
             let (l, t, r, b) = ink(&p).expect("an outline");
             assert!(l >= 10 && t >= 10 && r <= 89 && b <= 69, "{form:?} inside: {:?}", (l, t, r, b));
             // Redder on the left, bluer on the right.
@@ -1108,6 +1234,185 @@ mod tests {
         assert!(missing > 0);
     }
 
+    /// The width of the ink of `text` on one line.
+    fn ink_width(text: &str, style: &TextStyle) -> u32 {
+        let p = render(vec![layer(frame(0.0, 0.0, 900.0, 80.0), Content::Text { text: text.into(), style: style.clone() })], 900, 80);
+        let (l, _, r, _) = ink(&p).expect("ink");
+        r - l + 1
+    }
+
+    #[test]
+    fn the_typefaces_carried_are_there_whatever_is_installed() {
+        let r = renderer();
+        for family in crate::render::fonts::FAMILIES {
+            assert!(r.families().iter().any(|f| f == family), "{family}");
+        }
+        assert_eq!(r.weights("Barlow Condensed"), [500, 600, 700, 800]);
+        assert_eq!(r.weights("Barlow"), [400, 500, 600, 700]);
+        assert_eq!(r.weights("Spectral"), [400, 500, 600]);
+        // Pictures' text finds them too.
+        let svg = svg_fonts();
+        for family in crate::render::fonts::FAMILIES {
+            assert!(svg.faces().any(|f| f.families.iter().any(|(n, _)| n == family)), "{family} for SVGs");
+        }
+    }
+
+    #[test]
+    fn a_family_carried_draws_in_each_of_its_weights_and_in_italic() {
+        let cover = |style: TextStyle| render(vec![layer(frame(0.0, 0.0, 600.0, 80.0), Content::Text { text: "HEADLINE 2468".into(), style })], 600, 80).bgra.as_chunks::<4>().0.iter().map(|c| c[3] as u32).sum::<u32>();
+        let at = |font: &str, weight: u16, italic: bool| cover(TextStyle { font: font.into(), weight, italic, ..style(48.0, Align::Left, VAlign::Top) });
+        for (family, weights) in [("Barlow Condensed", [500, 600, 700, 800]), ("Barlow", [400, 500, 600, 700])] {
+            let inks: Vec<u32> = weights.iter().map(|w| at(family, *w, false)).collect();
+            assert!(inks.windows(2).all(|w| w[1] > w[0]), "{family} gets heavier: {inks:?}");
+        }
+        assert_ne!(at("Barlow Condensed", 700, true), at("Barlow Condensed", 700, false), "italic is its own face");
+        assert_ne!(at("Spectral", 400, false), at("Barlow", 400, false));
+    }
+
+    /// Scores and clocks do not jitter as they count: every digit of the
+    /// faces carried is as wide as every other.
+    #[test]
+    fn the_digits_of_the_faces_carried_are_all_one_width() {
+        let mut r = renderer();
+        for family in crate::render::fonts::FAMILIES {
+            for weight in r.weights(family) {
+                let style = TextStyle { font: family.into(), weight, size: 100.0, sizing: Sizing::AutoWidth, ..TextStyle::default() };
+                let widths: Vec<f32> = (0..10).map(|d| r.text_size(&d.to_string().repeat(8), &style, 0.0).unwrap().0).collect();
+                assert!(widths.iter().all(|w| (w - widths[0]).abs() < 0.5), "{family} {weight}: {widths:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn tracking_spreads_letters_and_keeps_text_where_it_is_aligned() {
+        let base = TextStyle { font: "Barlow".into(), ..style(40.0, Align::Left, VAlign::Top) };
+        let plain = ink_width("TRACKING", &base);
+        let wide = ink_width("TRACKING", &TextStyle { tracking: 100.0, ..base.clone() });
+        let tight = ink_width("TRACKING", &TextStyle { tracking: -50.0, ..base.clone() });
+        // Seven gaps of a tenth of 40 pixels.
+        assert!((wide as i32 - plain as i32 - 28).abs() <= 2, "{plain} {wide}");
+        assert!((plain as i32 - tight as i32 - 14).abs() <= 2, "{plain} {tight}");
+        // Centred and set right by its letters: the gap after the last
+        // letter does not push it left.
+        let f = frame(0.0, 0.0, 600.0, 60.0);
+        for tracking in [-50.0, 0.0, 300.0] {
+            let at = |align| ink(&render(vec![layer(f, Content::Text { text: "HOH".into(), style: TextStyle { tracking, align, ..base.clone() } })], 600, 60)).unwrap();
+            let (l, _, r, _) = at(Align::Center);
+            assert!(((l + r) as f32 / 2.0 - 300.0).abs() <= 1.5, "centred at tracking {tracking}: {l} to {r}");
+            let (_, _, r, _) = at(Align::Right);
+            assert!((596..=600).contains(&r), "set right at tracking {tracking}: {r}");
+            let (l, ..) = at(Align::Left);
+            assert!(l <= 4, "set left at tracking {tracking}: {l}");
+        }
+        // Text sized to itself is as wide as its letters, on one line.
+        let mut r = renderer();
+        for tracking in [-80.0, 0.0, 200.0] {
+            let auto = TextStyle { tracking, sizing: Sizing::AutoWidth, ..base.clone() };
+            let (w, h) = r.text_size("WAVE AT VAT", &auto, 0.0).unwrap();
+            assert!(h < 60.0, "one line at tracking {tracking}");
+            let p = r.render(&Scene { layers: vec![layer(frame(20.0, 0.0, 10.0, 60.0), Content::Text { text: "WAVE AT VAT".into(), style: auto })] }, 900, 80);
+            let (l, _, right, b) = ink(&p).unwrap();
+            assert!(b < 60, "not wrapped at tracking {tracking}");
+            assert!(l >= 19 && (right as f32) <= 20.0 + w + 1.0 && (right as f32) >= 20.0 + w - 40.0 * 0.3, "its box holds it at tracking {tracking}: {l} to {right}, {w} wide");
+        }
+    }
+
+    #[test]
+    fn capitals_are_drawn_and_the_text_is_as_typed() {
+        let base = TextStyle { font: "Barlow".into(), ..style(40.0, Align::Left, VAlign::Top) };
+        let upper = TextStyle { case: graphic::Case::Upper, ..base.clone() };
+        let draw = |text: &str, style: &TextStyle| render(vec![layer(frame(0.0, 0.0, 600.0, 60.0), Content::Text { text: text.into(), style: style.clone() })], 600, 60);
+        assert_eq!(draw("Breaking news", &upper).bgra, draw("BREAKING NEWS", &base).bgra);
+        assert_ne!(draw("Breaking news", &upper).bgra, draw("Breaking news", &base).bgra);
+        // Measured as drawn, and a ticker's items too.
+        let mut r = renderer();
+        let auto = |case| TextStyle { case, sizing: Sizing::AutoWidth, ..base.clone() };
+        assert_eq!(r.text_size("live now", &auto(graphic::Case::Upper), 0.0), r.text_size("LIVE NOW", &auto(graphic::Case::AsTyped), 0.0));
+        let ticker = |item: &str, style: &TextStyle| Scene { layers: vec![layer(frame(0.0, 0.0, 600.0, 60.0), Content::Ticker { items: vec![item.into()], separator: " | ".into(), style: style.clone(), speed: 100.0, elapsed: 4.0 })] };
+        assert_eq!(r.render(&ticker("late result", &upper), 600, 60).bgra, r.render(&ticker("LATE RESULT", &base), 600, 60).bgra);
+        // Where each character is, by the text as typed: ß is drawn SS.
+        let g = r.text_geometry("Straße 9", &upper, 600.0, 60.0);
+        let line = &g.lines[0];
+        assert_eq!((line.start, line.end), (0, "Straße 9".len()));
+        assert!(line.clusters.iter().all(|c| "Straße 9".is_char_boundary(c.start) && "Straße 9".is_char_boundary(c.end) && c.start <= c.end && c.end <= "Straße 9".len()), "{line:?}");
+        assert_eq!(line.clusters.last().map(|c| (c.start, c.end)), Some((8, 9)));
+    }
+
+    fn shadowed(fill: Color, shadow: Shadow, form: Form, radius: f32) -> Content {
+        Content::Shape { form, fill: Fill::Solid(fill), radius, stroke: None, shadow: Some(shadow) }
+    }
+
+    #[test]
+    fn a_shape_casts_a_shadow_under_itself_in_its_form() {
+        let f = frame(40.0, 40.0, 80.0, 40.0);
+        // Hard: the shape again, moved, under it.
+        let hard = Shadow { color: BLUE, dx: 10.0, dy: 20.0, blur: 0.0 };
+        let p = render(vec![layer(f, shadowed(RED, hard, Form::Rectangle, 0.0))], 200, 160);
+        assert_eq!(px(&p, 60, 60), [0, 0, 255, 255], "the shape is on top");
+        assert_eq!(px(&p, 125, 90), [255, 0, 0, 255], "its shadow, right and below");
+        assert_eq!(ink(&p), Some((40, 40, 129, 99)));
+        // Soft: fading out past the edge, strongest under the shape.
+        let soft = Shadow { color: Color::BLACK, dx: 0.0, dy: 8.0, blur: 24.0 };
+        let p = render(vec![layer(f, shadowed(RED, soft, Form::Rectangle, 0.0))], 200, 160);
+        let a = |x, y| px(&p, x, y)[3];
+        assert!(a(80, 90) > a(80, 100) && a(80, 100) > a(80, 112) && a(80, 112) > 0, "fades below: {} {} {}", a(80, 90), a(80, 100), a(80, 112));
+        assert_eq!(a(80, 139), 0, "and ends");
+        assert!(a(80, 34) < a(80, 90), "less above than below");
+        // Its form: an ellipse's shadow has no corners.
+        let p = render(vec![layer(f, shadowed(RED, hard, Form::Ellipse, 0.0))], 200, 160);
+        assert_eq!(px(&p, 128, 98)[3], 0, "no corner");
+        assert_eq!(px(&p, 90, 98), [255, 0, 0, 255], "the shadow's bottom edge");
+        // Rounded corners are followed.
+        let p = render(vec![layer(f, shadowed(RED, hard, Form::Rectangle, 20.0))], 200, 160);
+        assert_eq!(px(&p, 129, 99)[3], 0);
+        // Opacity fades both, and a clear shadow draws nothing more.
+        let mut half = layer(f, shadowed(RED, hard, Form::Rectangle, 0.0));
+        half.look.opacity = 0.5;
+        let p = render(vec![half], 200, 160);
+        assert!((px(&p, 125, 90)[3] as i32 - 128).abs() <= 2);
+        let none = render(vec![layer(f, shadowed(RED, Shadow { color: Color { a: 0, ..BLUE }, ..hard }, Form::Rectangle, 0.0))], 200, 160);
+        assert_eq!(ink(&none), Some((40, 40, 119, 79)));
+    }
+
+    #[test]
+    fn a_clear_shape_with_a_soft_shadow_is_a_glow() {
+        let glow = Shadow { color: BLUE, dx: 0.0, dy: 0.0, blur: 40.0 };
+        let p = render(vec![layer(frame(100.0, 100.0, 100.0, 100.0), shadowed(Color { a: 0, ..RED }, glow, Form::Ellipse, 0.0))], 300, 300);
+        let c = px(&p, 150, 150);
+        assert!(c[0] == 255 && c[2] == 0 && c[3] > 150, "blue in the middle: {c:?}");
+        let a = |x, y| px(&p, x, y)[3];
+        assert!(a(150, 150) > a(150, 100) && a(150, 100) > a(150, 80) && a(150, 80) > 0 && a(150, 20) == 0, "fading outwards");
+        assert!((a(100, 150) as i32 - a(200, 150) as i32).abs() <= 6 && (a(150, 100) as i32 - a(150, 200) as i32).abs() <= 6, "the same all round");
+    }
+
+    #[test]
+    fn a_shadow_is_blurred_once_and_follows_its_shape() {
+        let mut r = Renderer::new();
+        let soft = Shadow { color: Color::BLACK, dx: 0.0, dy: 8.0, blur: 24.0 };
+        let at = |dx: f32, scale: f32, clip: Option<Frame>| {
+            let mut l = layer(frame(40.0, 40.0, 80.0, 40.0), shadowed(RED, soft, Form::Rectangle, 6.0));
+            (l.look.dx, l.look.scale, l.look.clip) = (dx, scale, clip);
+            Scene { layers: vec![l] }
+        };
+        let still = r.render(&at(0.0, 1.0, None), 300, 160);
+        let moved = r.render(&at(100.0, 1.0, None), 300, 160);
+        assert_eq!(r.shadows.len(), 1, "moving it makes no new shadow");
+        assert_eq!(px(&still, 80, 96), px(&moved, 180, 96));
+        r.render(&at(0.0, 1.1, None), 300, 160);
+        assert_eq!(r.shadows.len(), 1, "nor does a pulse");
+        // Wiped half in: the shadow shows by the part that does, not past
+        // the far end.
+        let half = r.render(&at(0.0, 1.0, Some(frame(40.0, 40.0, 40.0, 40.0))), 300, 160);
+        assert!(px(&half, 60, 96)[3] > 0, "under the part showing");
+        assert_eq!(px(&half, 118, 60)[3], 0, "the rest of the shape is not there");
+        assert!(px(&half, 118, 96)[3] < px(&still, 118, 96)[3], "nor its shadow");
+        // Forgotten when it has not been drawn for a while.
+        for _ in 0..=KEEP_FRAMES {
+            r.render(&Scene { layers: vec![layer(frame(0.0, 0.0, 4.0, 4.0), solid(RED))] }, 300, 160);
+        }
+        assert!(r.shadows.is_empty());
+    }
+
     fn ticker_at(elapsed: f64) -> Picture {
         let content = Content::Ticker { items: vec!["One".into(), "Two".into()], separator: " | ".into(), style: style(20.0, Align::Left, VAlign::Middle), speed: 100.0, elapsed };
         render(vec![layer(frame(50.0, 10.0, 200.0, 30.0), content)], 300, 50)
@@ -1171,7 +1476,7 @@ mod tests {
         };
         let name = TextStyle { size: 56.0, weight: 700, shadow: Some(Shadow { color: Color::BLACK, dx: 2.0, dy: 2.0, blur: 6.0 }), ..TextStyle::default() };
         let lower = vec![
-            layer(frame(100.0, 860.0, 900.0, 140.0), Content::Shape { form: Form::Rectangle, fill: Fill::Gradient { from: Color { r: 20, g: 40, b: 120, a: 255 }, to: Color { r: 20, g: 40, b: 120, a: 0 }, angle: 0.0 }, radius: 12.0, stroke: None }),
+            layer(frame(100.0, 860.0, 900.0, 140.0), Content::Shape { form: Form::Rectangle, fill: Fill::Gradient { from: Color { r: 20, g: 40, b: 120, a: 255 }, to: Color { r: 20, g: 40, b: 120, a: 0 }, angle: 0.0 }, radius: 12.0, stroke: None, shadow: None }),
             layer(frame(130.0, 870.0, 840.0, 70.0), Content::Text { text: "Jane Example".into(), style: name }),
             layer(frame(130.0, 940.0, 840.0, 50.0), Content::Text { text: "Correspondent, somewhere".into(), style: TextStyle { size: 36.0, ..TextStyle::default() } }),
         ];
@@ -1204,6 +1509,26 @@ mod tests {
                 l.look.dx = -(60 - i as i32) as f32 * 10.0;
                 l.look.opacity = i as f32 / 60.0;
                 l.look.clip = Some(frame(100.0, 0.0, 15.0 * i as f32, 1080.0));
+            }
+            s
+        });
+        // Panels with soft shadows, a glow and tracked capitals: what the
+        // samples are made of.
+        let soft = Shadow { color: Color { a: 110, ..Color::BLACK }, dx: 0.0, dy: 8.0, blur: 24.0 };
+        let label = TextStyle { font: "Barlow".into(), size: 26.0, weight: 600, tracking: 100.0, case: graphic::Case::Upper, ..TextStyle::default() };
+        let package = vec![
+            layer(frame(96.0, 840.0, 900.0, 120.0), shadowed(Color { r: 16, g: 20, b: 32, a: 255 }, soft, Form::Rectangle, 8.0)),
+            layer(frame(96.0, 800.0, 220.0, 40.0), shadowed(RED, soft, Form::Rectangle, 0.0)),
+            layer(frame(1500.0, 60.0, 320.0, 96.0), shadowed(Color { r: 16, g: 20, b: 32, a: 255 }, soft, Form::Parallelogram { slant: 24.0 }, 0.0)),
+            layer(frame(1520.0, 80.0, 56.0, 56.0), shadowed(Color { a: 0, ..RED }, Shadow { color: RED, dx: 0.0, dy: 0.0, blur: 48.0 }, Form::Ellipse, 0.0)),
+            layer(frame(120.0, 800.0, 180.0, 40.0), Content::Text { text: "Breaking".into(), style: label }),
+        ];
+        time("panels with soft shadows", &mut r, &|_| package.clone());
+        time("panels with soft shadows, pulsing and wiping", &mut r, &|i| {
+            let mut s = package.clone();
+            for l in &mut s {
+                l.look.scale = 1.0 + i as f32 / 600.0;
+                l.look.clip = Some(frame(l.frame.x, l.frame.y, l.frame.w * i as f32 / 60.0, l.frame.h));
             }
             s
         });

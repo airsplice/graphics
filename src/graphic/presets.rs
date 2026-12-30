@@ -60,8 +60,8 @@ pub fn template(preset: Preset, id: String, width: u32, height: u32) -> Template
         Preset::Blank => (Vec::new(), Vec::new()),
         Preset::LowerThird => (
             vec![
-                layer("Bar", LayerKind::Shape { form: Form::Rectangle, fill: Paint::Solid(BAR), radius: 6.0 * ky, stroke: None }, f(120.0, 820.0, 900.0, 150.0), slide(Motion::WipeRight, 0.5, 0.0), fade(0.3)),
-                layer("Accent", LayerKind::Shape { form: Form::Rectangle, fill: Paint::Solid(ACCENT), radius: 0.0, stroke: None }, f(120.0, 820.0, 12.0, 150.0), slide(Motion::WipeDown, 0.3, 0.0), fade(0.3)),
+                layer("Bar", LayerKind::Shape { form: Form::Rectangle, fill: Paint::Solid(BAR), radius: 6.0 * ky, stroke: None, shadow: None }, f(120.0, 820.0, 900.0, 150.0), slide(Motion::WipeRight, 0.5, 0.0), fade(0.3)),
+                layer("Accent", LayerKind::Shape { form: Form::Rectangle, fill: Paint::Solid(ACCENT), radius: 0.0, stroke: None, shadow: None }, f(120.0, 820.0, 12.0, 150.0), slide(Motion::WipeDown, 0.3, 0.0), fade(0.3)),
                 layer("Name", LayerKind::Text { text: "{Name}".into(), style: style(s(54.0), 700, Color::WHITE, Align::Left) }, f(160.0, 832.0, 840.0, 70.0), slide(Motion::Fade, 0.4, 0.3), fade(0.2)),
                 layer("Title", LayerKind::Text { text: "{Title}".into(), style: style(s(34.0), 400, SOFT, Align::Left) }, f(160.0, 900.0, 840.0, 56.0), slide(Motion::Fade, 0.4, 0.45), fade(0.2)),
             ],
@@ -71,7 +71,7 @@ pub fn template(preset: Preset, id: String, width: u32, height: u32) -> Template
             vec![
                 layer(
                     "Backdrop",
-                    LayerKind::Shape { form: Form::Rectangle, fill: Paint::Gradient { from: Color { r: 0x0b, g: 0x12, b: 0x20, a: 0xff }, to: Color { r: 0x1d, g: 0x3a, b: 0x6e, a: 0xff }, angle: 90.0 }, radius: 0.0, stroke: None },
+                    LayerKind::Shape { form: Form::Rectangle, fill: Paint::Gradient { from: Color { r: 0x0b, g: 0x12, b: 0x20, a: 0xff }, to: Color { r: 0x1d, g: 0x3a, b: 0x6e, a: 0xff }, angle: 90.0 }, radius: 0.0, stroke: None, shadow: None },
                     f(0.0, 0.0, 1920.0, 1080.0),
                     fade(0.5),
                     fade(0.5),
@@ -83,10 +83,10 @@ pub fn template(preset: Preset, id: String, width: u32, height: u32) -> Template
         ),
         Preset::Ticker => (
             vec![
-                layer("Band", LayerKind::Shape { form: Form::Rectangle, fill: Paint::Solid(BAR), radius: 0.0, stroke: None }, f(0.0, 1000.0, 1920.0, 80.0), slide(Motion::SlideDown, 0.4, 0.0), slide(Motion::SlideDown, 0.4, 0.0)),
+                layer("Band", LayerKind::Shape { form: Form::Rectangle, fill: Paint::Solid(BAR), radius: 0.0, stroke: None, shadow: None }, f(0.0, 1000.0, 1920.0, 80.0), slide(Motion::SlideDown, 0.4, 0.0), slide(Motion::SlideDown, 0.4, 0.0)),
                 layer(
                     "Label",
-                    LayerKind::Shape { form: Form::Rectangle, fill: Paint::Solid(ACCENT), radius: 0.0, stroke: None },
+                    LayerKind::Shape { form: Form::Rectangle, fill: Paint::Solid(ACCENT), radius: 0.0, stroke: None, shadow: None },
                     f(0.0, 1000.0, 220.0, 80.0),
                     slide(Motion::SlideDown, 0.4, 0.0),
                     slide(Motion::SlideDown, 0.4, 0.0),
@@ -104,7 +104,7 @@ pub fn template(preset: Preset, id: String, width: u32, height: u32) -> Template
         ),
         Preset::Clock => (
             vec![
-                layer("Box", LayerKind::Shape { form: Form::Rectangle, fill: Paint::Solid(BAR), radius: 8.0 * ky, stroke: None }, f(1620.0, 60.0, 240.0, 90.0), fade(0.3), fade(0.3)),
+                layer("Box", LayerKind::Shape { form: Form::Rectangle, fill: Paint::Solid(BAR), radius: 8.0 * ky, stroke: None, shadow: None }, f(1620.0, 60.0, 240.0, 90.0), fade(0.3), fade(0.3)),
                 layer(
                     "Time",
                     LayerKind::Clock { clock: Clock::TimeOfDay { format: "HH:mm:ss".into() }, style: style(s(48.0), 600, Color::WHITE, Align::Center) },
@@ -118,7 +118,7 @@ pub fn template(preset: Preset, id: String, width: u32, height: u32) -> Template
         Preset::Scoreboard => {
             let cell = |name: &str, text: &str, x: f32, w: f32, fill: Color, weight: u16| {
                 [
-                    layer(&format!("{name} box"), LayerKind::Shape { form: Form::Rectangle, fill: Paint::Solid(fill), radius: 0.0, stroke: None }, f(x, 60.0, w, 70.0), slide(Motion::WipeRight, 0.4, 0.0), fade(0.3)),
+                    layer(&format!("{name} box"), LayerKind::Shape { form: Form::Rectangle, fill: Paint::Solid(fill), radius: 0.0, stroke: None, shadow: None }, f(x, 60.0, w, 70.0), slide(Motion::WipeRight, 0.4, 0.0), fade(0.3)),
                     layer(name, LayerKind::Text { text: text.into(), style: style(s(38.0), weight, Color::WHITE, Align::Center) }, f(x, 60.0, w, 70.0), slide(Motion::Fade, 0.3, 0.3), fade(0.2)),
                 ]
             };
@@ -158,7 +158,7 @@ pub fn new_layer(kind: &str, width: u32, height: u32) -> Layer {
     let (w, h) = (width as f32, height as f32);
     let frame = Frame { x: w * 0.25, y: h * 0.4, w: w * 0.5, h: h * 0.12 };
     let text = |_: &str| TextStyle { size: h * 0.05, align: Align::Center, ..TextStyle::default() };
-    let shape = |form: Form| LayerKind::Shape { form, fill: Paint::Solid(BAR), radius: 0.0, stroke: None };
+    let shape = |form: Form| LayerKind::Shape { form, fill: Paint::Solid(BAR), radius: 0.0, stroke: None, shadow: None };
     let mut frame = frame;
     let (name, kind) = match kind {
         "shape" | "rectangle" => ("Rectangle", shape(Form::Rectangle)),
@@ -177,7 +177,7 @@ pub fn new_layer(kind: &str, width: u32, height: u32) -> Layer {
         "parallelogram" => ("Parallelogram", shape(Form::Parallelogram { slant: h * 0.04 })),
         "line" => {
             frame = Frame { x: w * 0.3, y: h * 0.5, w: w * 0.4, h: 1.0 };
-            ("Line", LayerKind::Shape { form: Form::Line { flip: false }, fill: Paint::Solid(Color::WHITE), radius: 0.0, stroke: Some(Stroke { paint: Paint::Solid(Color::WHITE), width: (h / 270.0).max(1.0).round() }) })
+            ("Line", LayerKind::Shape { form: Form::Line { flip: false }, fill: Paint::Solid(Color::WHITE), radius: 0.0, stroke: Some(Stroke { paint: Paint::Solid(Color::WHITE), width: (h / 270.0).max(1.0).round() }), shadow: None })
         }
         "image" => {
             // Square, in the middle, until a picture is chosen.

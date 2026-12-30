@@ -381,7 +381,7 @@ mod tests {
     fn project(fade: f64) -> Project {
         let bar = |seconds_in: f64, seconds_out: f64| Layer {
             name: "Bar".into(),
-            kind: LayerKind::Shape { form: Form::Rectangle, fill: Paint::Solid(Color { r: 255, g: 255, b: 255, a: 255 }), radius: 0.0, stroke: None },
+            kind: LayerKind::Shape { form: Form::Rectangle, fill: Paint::Solid(Color { r: 255, g: 255, b: 255, a: 255 }), radius: 0.0, stroke: None, shadow: None },
             frame: Frame { x: 0.0, y: 0.0, w: 64.0, h: 36.0 },
             opacity: 1.0,
             animate_in: Animation { kind: Motion::Fade, duration: seconds_in, delay: 0.0, easing: Easing::Linear },

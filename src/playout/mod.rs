@@ -298,7 +298,7 @@ fn item_scene(project: &Project, t: &Template, item: &Item, data: &dyn Data, now
         }
         let content = match &layer.kind {
             LayerKind::Text { text, style } => Content::Text { text: fill(text, &fields, data), style: style.clone() },
-            LayerKind::Shape { form, fill, radius, stroke } => Content::Shape { form: *form, fill: *fill, radius: *radius, stroke: *stroke },
+            LayerKind::Shape { form, fill, radius, stroke, shadow } => Content::Shape { form: *form, fill: *fill, radius: *radius, stroke: *stroke, shadow: *shadow },
             LayerKind::Image { path, fit } => Content::Image { path: crate::graphic::resolve(data.folder().as_deref(), path), fit: *fit },
             LayerKind::Ticker { items, style, speed, separator } => {
                 let items = match items {
@@ -366,7 +366,7 @@ mod tests {
     fn project() -> Project {
         let bar = Layer {
             name: "Bar".into(),
-            kind: LayerKind::Shape { form: Form::Rectangle, fill: Paint::Solid(Color::BLACK), radius: 0.0, stroke: None },
+            kind: LayerKind::Shape { form: Form::Rectangle, fill: Paint::Solid(Color::BLACK), radius: 0.0, stroke: None, shadow: None },
             frame: Frame { x: 100.0, y: 800.0, w: 800.0, h: 100.0 },
             opacity: 1.0,
             animate_in: Animation { kind: Motion::SlideLeft, duration: 1.0, delay: 0.0, easing: Easing::Linear },

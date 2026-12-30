@@ -1,6 +1,7 @@
 //! Drawing a scene off screen at the canvas size, with alpha.
 
 mod draw;
+pub mod fonts;
 pub mod scene;
 mod text;
 

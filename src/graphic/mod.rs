@@ -275,6 +275,10 @@ pub enum LayerKind {
         radius: f32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         stroke: Option<Stroke>,
+        /// A shadow under it, following its form and corners. With a
+        /// fill that is clear, the shadow alone is a soft glow.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shadow: Option<Shadow>,
     },
     /// A picture file (PNG, JPEG, WebP, GIF's first frame, or SVG, drawn at
     /// the size it is shown), fitted to the frame.
@@ -440,6 +444,45 @@ pub struct TextStyle {
     /// How the text's box follows it (text and clock layers).
     #[serde(default, skip_serializing_if = "Sizing::is_fixed")]
     pub sizing: Sizing,
+    /// Room added after each letter, in thousandths of the font's size
+    /// (80 is 0.08 em); less than 0 sets letters closer.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub tracking: f32,
+    /// Drawn in capitals or as typed: the text itself is not changed.
+    #[serde(default, skip_serializing_if = "Case::is_as_typed")]
+    pub case: Case,
+}
+
+/// How text's letters are drawn, whatever was typed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Case {
+    #[default]
+    AsTyped,
+    /// All capitals.
+    Upper,
+}
+
+impl Case {
+    pub fn is_as_typed(&self) -> bool {
+        *self == Case::AsTyped
+    }
+
+    /// `text` as this case draws it.
+    pub fn apply(self, text: &str) -> std::borrow::Cow<'_, str> {
+        match self {
+            Case::Upper if text.chars().any(|c| c.is_lowercase()) => text.to_uppercase().into(),
+            _ => text.into(),
+        }
+    }
+}
+
+impl TextStyle {
+    /// The room added after each letter, in ems: 0 for a tracking that
+    /// is not a number, and kept within what can be read.
+    pub fn tracking_em(&self) -> f32 {
+        if self.tracking.is_finite() { self.tracking.clamp(-500.0, 2000.0) / 1000.0 } else { 0.0 }
+    }
 }
 
 /// How a text's box follows its text, as in design apps.
@@ -493,7 +536,7 @@ fn regular() -> u16 {
 
 impl Default for TextStyle {
     fn default() -> Self {
-        TextStyle { font: String::new(), size: 48.0, weight: 400, italic: false, fill: Paint::Solid(Color::WHITE), align: Align::Left, valign: VAlign::Middle, shadow: None, sizing: Sizing::Fixed }
+        TextStyle { font: String::new(), size: 48.0, weight: 400, italic: false, fill: Paint::Solid(Color::WHITE), align: Align::Left, valign: VAlign::Middle, shadow: None, sizing: Sizing::Fixed, tracking: 0.0, case: Case::AsTyped }
     }
 }
 
@@ -515,7 +558,7 @@ pub enum VAlign {
     Bottom,
 }
 
-/// A drop shadow behind text.
+/// A drop shadow behind text, or under a shape.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Shadow {
     pub color: Color,
@@ -1114,6 +1157,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tracking_case_and_a_shapes_shadow_are_left_out_of_files_until_set() {
+        let plain = TextStyle::default();
+        let json = serde_json::to_value(&plain).unwrap();
+        assert!(json.get("tracking").is_none() && json.get("case").is_none(), "{json}");
+        assert_eq!(serde_json::from_value::<TextStyle>(json).unwrap(), plain);
+        let set = TextStyle { tracking: -20.0, case: Case::Upper, ..TextStyle::default() };
+        let json = serde_json::to_value(&set).unwrap();
+        assert_eq!((json["tracking"].as_f64(), json["case"].as_str()), (Some(-20.0), Some("upper")));
+        assert_eq!(serde_json::from_value::<TextStyle>(json).unwrap(), set);
+        // The text is not changed: only how it is drawn.
+        assert_eq!((&*Case::Upper.apply("Straße 9"), &*Case::AsTyped.apply("Straße 9")), ("STRASSE 9", "Straße 9"));
+        assert_eq!((TextStyle { tracking: f32::NAN, ..TextStyle::default() }.tracking_em(), TextStyle { tracking: 80.0, ..TextStyle::default() }.tracking_em()), (0.0, 0.08));
+
+        let shape = |shadow| LayerKind::Shape { form: Form::Rectangle, fill: Paint::Solid(Color::WHITE), radius: 0.0, stroke: None, shadow };
+        let json = serde_json::to_value(shape(None)).unwrap();
+        assert!(json["shape"].get("shadow").is_none(), "{json}");
+        assert_eq!(serde_json::from_value::<LayerKind>(json).unwrap(), shape(None));
+        let soft = Some(Shadow { color: Color { a: 100, ..Color::BLACK }, dx: 0.0, dy: 8.0, blur: 24.0 });
+        let json = serde_json::to_value(shape(soft)).unwrap();
+        assert_eq!(json["shape"]["shadow"]["blur"].as_f64(), Some(24.0));
+        assert_eq!(serde_json::from_value::<LayerKind>(json).unwrap(), shape(soft));
+    }
+
+
+    #[test]
     fn pictures_are_stored_relative_to_the_project_file_when_they_are_in_its_folder() {
         use std::path::Path;
         let folder = Path::new("/shows/election");
@@ -1208,7 +1276,7 @@ mod tests {
     fn an_on_air_animation_is_written_only_when_a_layer_has_one() {
         let layer = |on: Cycle| Layer {
             name: "Bug".into(),
-            kind: LayerKind::Shape { form: Form::Ellipse, fill: Paint::Solid(Color::WHITE), radius: 0.0, stroke: None },
+            kind: LayerKind::Shape { form: Form::Ellipse, fill: Paint::Solid(Color::WHITE), radius: 0.0, stroke: None, shadow: None },
             frame: Frame { x: 0.0, y: 0.0, w: 10.0, h: 10.0 },
             opacity: 1.0,
             animate_in: Animation::default(),
@@ -1258,7 +1326,7 @@ mod tests {
             layers: vec![
                 Layer {
                     name: "Bar".into(),
-                    kind: LayerKind::Shape { form: Form::Rectangle, fill: Paint::Gradient { from: Color::BLACK, to: Color { a: 0, ..Color::BLACK }, angle: 0.0 }, radius: 8.0, stroke: None },
+                    kind: LayerKind::Shape { form: Form::Rectangle, fill: Paint::Gradient { from: Color::BLACK, to: Color { a: 0, ..Color::BLACK }, angle: 0.0 }, radius: 8.0, stroke: None, shadow: None },
                     frame: Frame { x: 100.0, y: 860.0, w: 900.0, h: 120.0 },
                     opacity: 1.0,
                     animate_in: Animation { kind: Motion::SlideLeft, duration: 0.5, delay: 0.0, easing: Easing::EaseOut },

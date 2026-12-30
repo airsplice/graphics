@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use crate::graphic::{Fit, Form, Frame, Paint, Stroke, TextStyle};
+use crate::graphic::{Fit, Form, Frame, Paint, Shadow, Stroke, TextStyle};
 
 /// The layers showing, bottom first.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -28,7 +28,8 @@ pub enum Content {
     /// it.
     /// Text already filled in, in its box as `style.sizing` makes it.
     Text { text: String, style: TextStyle },
-    Shape { form: Form, fill: Paint, radius: f32, stroke: Option<Stroke> },
+    /// A shape, over its shadow when it has one.
+    Shape { form: Form, fill: Paint, radius: f32, stroke: Option<Stroke>, shadow: Option<Shadow> },
     Image { path: PathBuf, fit: Fit },
     /// Items scrolling right to left, one after another with `separator`
     /// between, repeating: the first item starts at the frame's right edge

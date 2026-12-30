@@ -1,5 +1,5 @@
 //! Text for the renderer: shaped with cosmic-text from the system's
-//! fonts, rasterised once into a pixmap (shadow included) and kept while
+//! fonts and the ones the app carries, rasterised once into a pixmap (shadow included) and kept while
 //! it is drawn, so a graphic on air costs a blit a frame.
 
 use std::collections::HashMap;
@@ -38,6 +38,8 @@ struct Key {
     fill: (Color, Color, u32, bool),
     align: u8,
     valign: u8,
+    /// Letter spacing, as the bits of its ems.
+    tracking: u32,
     shadow: Option<(Color, u32, u32, u32)>,
     /// Wrapping width; none for a ticker's one line.
     width: Option<u32>,
@@ -78,7 +80,9 @@ pub(super) fn size(style: &TextStyle) -> Option<f32> {
 
 impl Text {
     pub fn new() -> Self {
-        Text { fonts: FontSystem::new(), swash: SwashCache::new(), laid: HashMap::new(), frame: 0 }
+        let mut fonts = FontSystem::new();
+        super::fonts::each(|face| fonts.db_mut().load_font_data(face));
+        Text { fonts, swash: SwashCache::new(), laid: HashMap::new(), frame: 0 }
     }
 
     /// Whether any font was found.
@@ -92,6 +96,7 @@ impl Text {
     /// not, so the pixmap reaches past the box by as far as the shadow
     /// falls.
     pub fn block(&mut self, text: &str, style: &TextStyle, w: f32, h: f32, max: (u32, u32)) -> Option<&Raster> {
+        let text = &*style.case.apply(text);
         let max = (max.0.clamp(1, MAX_SIDE), max.1.clamp(1, MAX_SIDE));
         let key = self.key(text, style, Some(w), h, max)?;
         let entry = self.entry(key.clone(), text, style)?;
@@ -118,6 +123,7 @@ impl Text {
     /// or wrapped to a width. A line high when it is empty; a pixel to
     /// spare across, so laying it out again in its width wraps nothing.
     pub fn measure(&mut self, text: &str, style: &TextStyle, width: Option<f32>) -> (f32, f32) {
+        let text = &*style.case.apply(text);
         let Some(size) = size(style) else { return (1.0, 1.0) };
         let line = size * 1.2;
         let Some(key) = self.key(text, style, width, 1.0, (MAX_SIDE, MAX_SIDE)) else { return (width.unwrap_or(1.0), line) };
@@ -128,6 +134,7 @@ impl Text {
 
     /// The advance of `text` on one line.
     pub fn width(&mut self, text: &str, style: &TextStyle, h: f32, max: (u32, u32)) -> f32 {
+        let text = &*style.case.apply(text);
         let max = (max.0.clamp(1, MAX_SIDE), max.1.clamp(1, MAX_SIDE));
         let Some(key) = self.key(text, style, None, h, max) else { return 0.0 };
         self.entry(key, text, style).map_or(0.0, |e| e.width)
@@ -138,6 +145,7 @@ impl Text {
     /// advance, so overhanging glyphs and the shadow are kept. Text is cut
     /// at the box's top and bottom; its shadow reaches past them.
     pub fn line(&mut self, text: &str, style: &TextStyle, h: f32, max: (u32, u32)) -> Option<&Raster> {
+        let text = &*style.case.apply(text);
         let max = (max.0.clamp(1, MAX_SIDE), max.1.clamp(1, MAX_SIDE));
         let key = self.key(text, style, None, h, max)?;
         let size = size(style)?;
@@ -189,6 +197,7 @@ impl Text {
             },
             align: style.align as u8,
             valign: style.valign as u8,
+            tracking: style.tracking_em().to_bits(),
             shadow: style.shadow.map(|s| (s.color, bits(s.dx), bits(s.dy), bits(s.blur))),
             width: width.map(|w| w.min(1e6).to_bits()),
             height: h.min(1e6).to_bits(),
@@ -250,16 +259,32 @@ pub(super) fn nearest_weight(fonts: &FontSystem, family: &str, wanted: u16) -> u
         .unwrap_or(wanted)
 }
 
+/// How far right of where it was laid out a line is drawn: letter
+/// spacing is room after every letter, the last one too, and a line is
+/// centred or set right by its letters, not by that last gap.
+fn track_shift(style: &TextStyle, size: f32, width: Option<f32>) -> f32 {
+    let t = style.tracking_em() * size;
+    match (width, style.align) {
+        (None, _) | (_, Align::Left) => 0.0,
+        (_, Align::Center) => t / 2.0,
+        (_, Align::Right) => t,
+    }
+}
+
 /// Shapes and lays out `text`: its glyphs placed from the box's top left,
-/// the widest line's advance and the total height.
+/// the widest line's advance and the total height. The advance is never
+/// less than the letters take: letters set closer end past their last
+/// advance, and a box as wide as that would cut the last one.
 fn shape(fonts: &mut FontSystem, text: &str, style: &TextStyle, size: f32, width: Option<f32>) -> (Vec<Glyph>, f32, f32) {
     let buffer = lay_out(fonts, text, style, size, width);
+    let shift = track_shift(style, size, width);
+    let closer = (-style.tracking_em() * size).max(0.0);
     let (mut glyphs, mut w, mut h) = (Vec::new(), 0.0f32, 0.0f32);
     for run in buffer.layout_runs() {
-        w = w.max(run.line_w);
+        w = w.max(run.line_w + if run.glyphs.is_empty() { 0.0 } else { closer });
         h = h.max(run.line_top + run.line_height);
         for g in run.glyphs {
-            let p = g.physical((0.0, run.line_y), 1.0);
+            let p = g.physical((shift, run.line_y), 1.0);
             glyphs.push(Glyph { key: p.cache_key, x: p.x, y: p.y });
         }
     }
@@ -275,10 +300,19 @@ fn lay_out(fonts: &mut FontSystem, text: &str, style: &TextStyle, size: f32, wid
     let font = style.font.trim();
     let family = if font.is_empty() { Family::SansSerif } else { Family::Name(font) };
     let weight = if font.is_empty() { style.weight.clamp(100, 900) } else { nearest_weight(fonts, font, style.weight) };
-    let attrs = Attrs::new()
+    let mut attrs = Attrs::new()
         .family(family)
         .weight(Weight(weight))
         .style(if style.italic { Style::Italic } else { Style::Normal });
+    // Figures all one width, where the face has them: a score or a clock
+    // that counts does not shuffle sideways as its digits change.
+    let mut features = cosmic_text::FontFeatures::new();
+    features.enable(cosmic_text::FeatureTag::new(b"tnum"));
+    attrs = attrs.font_features(features);
+    let em = style.tracking_em();
+    if em != 0.0 {
+        attrs = attrs.letter_spacing(em);
+    }
     let align = match (width, style.align) {
         (None, _) | (_, Align::Left) => cosmic_text::Align::Left,
         (_, Align::Center) => cosmic_text::Align::Center,
@@ -329,10 +363,14 @@ impl Text {
         weights(&self.fonts, family)
     }
 
-    /// `text` laid out as `block` draws it in a `w` by `h` box.
-    pub fn geometry(&mut self, text: &str, style: &TextStyle, w: f32, h: f32) -> Geometry {
+    /// `text` laid out as `block` draws it in a `w` by `h` box. Offsets
+    /// are into `text` as it was typed, whatever case it is drawn in.
+    pub fn geometry(&mut self, typed: &str, style: &TextStyle, w: f32, h: f32) -> Geometry {
         let Some(size) = size(style) else { return Geometry::default() };
+        let cased = style.case.apply(typed);
+        let text = &*cased;
         let buffer = lay_out(&mut self.fonts, text, style, size, Some(w.max(1.0)));
+        let shift = track_shift(style, size, Some(w));
         // Each paragraph's start in the whole text.
         let mut starts = vec![0];
         starts.extend(text.match_indices('\n').map(|(i, _)| i + 1));
@@ -341,7 +379,7 @@ impl Text {
         for run in buffer.layout_runs() {
             let para = starts.get(run.line_i).copied().unwrap_or(text.len());
             let para_end = text[para..].find('\n').map_or(text.len(), |e| para + e);
-            let clusters: Vec<Cluster> = run.glyphs.iter().map(|g| Cluster { start: para + g.start, end: para + g.end, x: g.x, w: g.w }).collect();
+            let clusters: Vec<Cluster> = run.glyphs.iter().map(|g| Cluster { start: para + g.start, end: para + g.end, x: g.x + shift, w: g.w }).collect();
             let (start, end) = match (clusters.iter().map(|c| c.start).min(), clusters.iter().map(|c| c.end).max()) {
                 (Some(a), Some(b)) => (a, b),
                 _ => (para, para_end),
@@ -369,8 +407,32 @@ impl Text {
         for l in &mut lines {
             l.top += voff;
         }
+        // Capitals can be longer than what was typed (ß is drawn SS):
+        // offsets go back to the typed text.
+        if let std::borrow::Cow::Owned(_) = cased {
+            let back = typed_offsets(typed);
+            let start = |i: usize| back.get(i).map_or(typed.len(), |b| b.0);
+            let end = |i: usize| if i == 0 { 0 } else { back.get(i - 1).map_or(typed.len(), |b| b.1) };
+            for l in &mut lines {
+                (l.start, l.end) = (start(l.start), end(l.end).max(start(l.start)));
+                for c in &mut l.clusters {
+                    (c.start, c.end) = (start(c.start), end(c.end).max(start(c.start)));
+                }
+            }
+        }
         Geometry { lines, line_height: size * 1.2 }
     }
+}
+
+/// For each byte of `typed` in capitals, the bytes of `typed` the
+/// character it belongs to was typed as: its start and end.
+fn typed_offsets(typed: &str) -> Vec<(usize, usize)> {
+    let mut back = Vec::with_capacity(typed.len());
+    for (i, c) in typed.char_indices() {
+        let drawn: usize = c.to_uppercase().map(char::len_utf8).sum();
+        back.extend(std::iter::repeat_n((i, i + c.len_utf8()), drawn));
+    }
+    back
 }
 
 /// How far past its box a style's shadow can fall on each side, in
@@ -495,7 +557,7 @@ fn each_glyph_pixel(fonts: &mut FontSystem, swash: &mut SwashCache, glyphs: &[Gl
 }
 
 /// `a` times `b`, both 0 to 255, rounded.
-fn mul(a: u8, b: u8) -> u8 {
+pub(super) fn mul(a: u8, b: u8) -> u8 {
     let t = a as u32 * b as u32 + 128;
     ((t + (t >> 8)) >> 8) as u8
 }
@@ -506,7 +568,7 @@ fn over(a: u8, b: u8) -> u8 {
 }
 
 /// Three box blurs, near enough a Gaussian.
-fn blur(alpha: &mut [u8], w: usize, h: usize, radius: usize) {
+pub(super) fn blur(alpha: &mut [u8], w: usize, h: usize, radius: usize) {
     let mut tmp = vec![0u8; alpha.len()];
     for _ in 0..3 {
         for y in 0..h {

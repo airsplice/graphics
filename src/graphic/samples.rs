@@ -100,7 +100,7 @@ impl Kit<'_> {
 
     /// A rectangle, its corners rounded by `radius` layout pixels.
     fn rect(&self, fill: Color, radius: f32) -> LayerKind {
-        LayerKind::Shape { form: Form::Rectangle, fill: Paint::Solid(fill), radius, stroke: None }
+        LayerKind::Shape { form: Form::Rectangle, fill: Paint::Solid(fill), radius, stroke: None, shadow: None }
     }
 
     /// A rectangle with fully round ends, whatever the theme's radius.
@@ -110,22 +110,22 @@ impl Kit<'_> {
 
     /// A circle, or an ellipse in a frame that is not square.
     fn disc(&self, fill: Color) -> LayerKind {
-        LayerKind::Shape { form: Form::Ellipse, fill: Paint::Solid(fill), radius: 0.0, stroke: None }
+        LayerKind::Shape { form: Form::Ellipse, fill: Paint::Solid(fill), radius: 0.0, stroke: None, shadow: None }
     }
 
     /// A block with slanted ends, leaning right by `slant` layout pixels.
     fn slant(&self, fill: Color, slant: f32) -> LayerKind {
-        LayerKind::Shape { form: Form::Parallelogram { slant: slant * self.k }, fill: Paint::Solid(fill), radius: 0.0, stroke: None }
+        LayerKind::Shape { form: Form::Parallelogram { slant: slant * self.k }, fill: Paint::Solid(fill), radius: 0.0, stroke: None, shadow: None }
     }
 
     /// An outline with nothing inside it.
     fn outline(&self, form: Form, color: Color, width: f32, radius: f32) -> LayerKind {
-        LayerKind::Shape { form, fill: Paint::Solid(Color { a: 0, ..color }), radius, stroke: Some(Stroke { paint: Paint::Solid(color), width: width * self.ky }) }
+        LayerKind::Shape { form, fill: Paint::Solid(Color { a: 0, ..color }), radius, stroke: Some(Stroke { paint: Paint::Solid(color), width: width * self.ky }), shadow: None }
     }
 
     /// A rectangle that runs from one color to another.
     fn blend(&self, from: Color, to: Color, angle: f32, radius: f32) -> LayerKind {
-        LayerKind::Shape { form: Form::Rectangle, fill: Paint::Gradient { from, to, angle }, radius, stroke: None }
+        LayerKind::Shape { form: Form::Rectangle, fill: Paint::Gradient { from, to, angle }, radius, stroke: None, shadow: None }
     }
 
     fn backdrop(&self) -> Layer {
@@ -311,7 +311,7 @@ fn streamer_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
                 k.put("Card", k.pill(t.panel), [660, 60, 600, 110], both(Motion::SlideUp, 0.0)),
                 // The badge and its star swell once as the alert lands.
                 k.on(k.put("Badge", k.disc(t.highlight), [680, 80, 70, 70], pop(0.3)), Rhythm::Pulse, 0.08, 0.6, 0.0, Repeat::Once),
-                k.on(k.put("Star", LayerKind::Shape { form: Form::Star { points: 5, inner: 0.45 }, fill: Paint::Solid(alpha(t.panel, 255)), radius: 0.0, stroke: None }, [697, 96, 36, 36], pop(0.35)), Rhythm::Pulse, 0.08, 0.6, 0.0, Repeat::Once),
+                k.on(k.put("Star", LayerKind::Shape { form: Form::Star { points: 5, inner: 0.45 }, fill: Paint::Solid(alpha(t.panel, 255)), radius: 0.0, stroke: None, shadow: None }, [697, 96, 36, 36], pop(0.35)), Rhythm::Pulse, 0.08, 0.6, 0.0, Repeat::Once),
                 k.put("Label", k.body("NEW FOLLOWER", 22.0, t.accent, Left), [774, 74, 460, 34], words(0.35)),
                 k.put("Name", k.head("{Name}", 40.0, t.text, Left), [774, 104, 460, 54], words(0.45)),
             ],
@@ -750,7 +750,7 @@ fn esports_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
                 k.put("Team", k.head("{Team}", 140.0, t.on_accent, Left), [250, 420, 1150, 180], rise(0.25)),
                 k.put("Detail", k.body("{Detail}", 38.0, t.on_accent, Left), [256, 600, 1100, 56], words(0.55)),
                 // The star beats for as long as the winner is up.
-                k.on(k.put("Star", LayerKind::Shape { form: Form::Star { points: 5, inner: 0.45 }, fill: Paint::Solid(t.on_accent), radius: 0.0, stroke: None }, [1470, 440, 180, 180], pop(0.6)), Rhythm::Pulse, 0.06, 1.5, 0.0, Repeat::Loop),
+                k.on(k.put("Star", LayerKind::Shape { form: Form::Star { points: 5, inner: 0.45 }, fill: Paint::Solid(t.on_accent), radius: 0.0, stroke: None, shadow: None }, [1470, 440, 180, 180], pop(0.6)), Rhythm::Pulse, 0.06, 1.5, 0.0, Repeat::Loop),
             ],
             fields: vec![field("Label", "WINNER"), field("Team", "TEAM ONE"), field("Detail", "2 maps to 1")],
         },
@@ -780,7 +780,7 @@ fn podcast_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
                 k.backdrop(),
                 // The ring fades and returns around the disc.
                 k.on(k.put("Ring", k.outline(Form::Ellipse, t.accent, 4.0, 0.0), [160, 200, 680, 680], (anim(Motion::Fade, 0.5, 0.3), fade(0.2))), Rhythm::Breathe, 0.6, 3.0, 0.0, Repeat::Loop),
-                k.put("Disc", LayerKind::Shape { form: Form::Ellipse, fill: Paint::Gradient { from: t.accent, to: t.highlight, angle: 45.0 }, radius: 0.0, stroke: None }, [200, 240, 600, 600], (anim(Motion::Scale, 0.5, 0.0), fade(0.25))),
+                k.put("Disc", LayerKind::Shape { form: Form::Ellipse, fill: Paint::Gradient { from: t.accent, to: t.highlight, angle: 45.0 }, radius: 0.0, stroke: None, shadow: None }, [200, 240, 600, 600], (anim(Motion::Scale, 0.5, 0.0), fade(0.25))),
                 k.put("Centre", k.disc(t.back_from), [440, 480, 120, 120], pop(0.3)),
                 k.put("Badge", k.pill(t.accent), [940, 306, 250, 52], back(Motion::WipeRight, 0.25)),
                 k.put("Badge text", k.head("EPISODE {Number}", 24.0, t.on_accent, Center), [940, 306, 250, 52], words(0.45)),
@@ -827,7 +827,7 @@ fn podcast_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
             id: "subscribe",
             name: "Subscribe",
             layers: vec![
-                k.put("Pill", LayerKind::Shape { form: Form::Rectangle, fill: Paint::Solid(t.panel), radius: 540.0 * k.ky, stroke: Some(Stroke { paint: Paint::Solid(t.accent), width: 3.0 * k.ky }) }, [680, 60, 560, 80], both(Motion::SlideUp, 0.0)),
+                k.put("Pill", LayerKind::Shape { form: Form::Rectangle, fill: Paint::Solid(t.panel), radius: 540.0 * k.ky, stroke: Some(Stroke { paint: Paint::Solid(t.accent), width: 3.0 * k.ky }), shadow: None }, [680, 60, 560, 80], both(Motion::SlideUp, 0.0)),
                 // The button swells once, a moment after it lands.
                 k.on(k.put("Button", k.pill(t.accent), [692, 72, 200, 56], pop(0.3)), Rhythm::Pulse, 0.06, 0.6, 0.4, Repeat::Once),
                 k.on(k.put("Ask", k.head("{Ask}", 26.0, t.on_accent, Center), [692, 72, 200, 56], pop(0.3)), Rhythm::Pulse, 0.06, 0.6, 0.4, Repeat::Once),
@@ -854,7 +854,7 @@ fn podcast_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
                 // Rings that swell one after another, from the disc out.
                 k.on(k.put("Outer ring", k.outline(Form::Ellipse, t.accent, 4.0, 0.0), [1040, 140, 800, 800], (anim(Motion::Scale, 0.5, 0.2), fade(0.2))), Rhythm::Pulse, 0.03, 2.4, 0.6, Repeat::Loop),
                 k.on(k.put("Inner ring", k.outline(Form::Ellipse, t.highlight, 3.0, 0.0), [1160, 260, 560, 560], (anim(Motion::Scale, 0.5, 0.1), fade(0.2))), Rhythm::Pulse, 0.03, 2.4, 0.3, Repeat::Loop),
-                k.on(k.put("Disc", LayerKind::Shape { form: Form::Ellipse, fill: Paint::Gradient { from: t.accent, to: t.highlight, angle: 45.0 }, radius: 0.0, stroke: None }, [1290, 390, 300, 300], (anim(Motion::Scale, 0.5, 0.0), fade(0.2))), Rhythm::Pulse, 0.03, 2.4, 0.0, Repeat::Loop),
+                k.on(k.put("Disc", LayerKind::Shape { form: Form::Ellipse, fill: Paint::Gradient { from: t.accent, to: t.highlight, angle: 45.0 }, radius: 0.0, stroke: None, shadow: None }, [1290, 390, 300, 300], (anim(Motion::Scale, 0.5, 0.0), fade(0.2))), Rhythm::Pulse, 0.03, 2.4, 0.0, Repeat::Loop),
                 k.put("Title", pinned(k.big("{Title}", 96.0, Left), VAlign::Bottom), [140, 330, 860, 250], rise(0.3)),
                 k.put("Next pill", k.outline(Form::Rectangle, t.accent, 3.0, 540.0 * k.ky), [140, 620, 600, 72], back(Motion::WipeRight, 0.45)),
                 k.put("Next", k.body("{Next}", 30.0, t.text, Center), [160, 620, 560, 72], words(0.65)),
@@ -941,7 +941,7 @@ fn conference_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
             id: "qa",
             name: "Questions",
             layers: vec![
-                k.put("Box", LayerKind::Shape { form: Form::Rectangle, fill: Paint::Solid(t.panel), radius: k.r(0.5), stroke: Some(Stroke { paint: Paint::Solid(t.accent), width: 3.0 * k.ky }) }, [1304, 810, 520, 150], both(Motion::SlideRight, 0.0)),
+                k.put("Box", LayerKind::Shape { form: Form::Rectangle, fill: Paint::Solid(t.panel), radius: k.r(0.5), stroke: Some(Stroke { paint: Paint::Solid(t.accent), width: 3.0 * k.ky }), shadow: None }, [1304, 810, 520, 150], both(Motion::SlideRight, 0.0)),
                 k.put("Ask", k.head("{Ask}", 34.0, t.text, Left), [1338, 828, 460, 50], words(0.3)),
                 k.put("How", k.body("{How}", 30.0, t.highlight, Left), [1338, 886, 460, 46], words(0.4)),
             ],
@@ -986,7 +986,7 @@ fn worship_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
     let t = k.t;
     use Align::{Center, Left, Right};
     let slow = |delay: f64| (anim(Motion::Fade, 0.6, delay), fade(0.3));
-    let diamond = LayerKind::Shape { form: Form::Polygon { sides: 4 }, fill: Paint::Solid(t.accent), radius: 0.0, stroke: None };
+    let diamond = LayerKind::Shape { form: Form::Polygon { sides: 4 }, fill: Paint::Solid(t.accent), radius: 0.0, stroke: None, shadow: None };
     let made = vec![
         Made {
             id: "welcome",
