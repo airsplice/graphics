@@ -89,7 +89,7 @@ animations, an optional `on` animation played while it is on air, and one of:
 | Key | Holds |
 |---|---|
 | `text` | `text` (with placeholders) and a `style` |
-| `shape` | `fill` (a paint: `solid: color`, or `gradient: {from, to, angle}`, angle in degrees, 0 left to right, 90 top to bottom), and optionally `form`, `radius` (a rectangle's corners) and `stroke: {paint, width}` (inside the edge; files from before gradient outlines have `color` in place of `paint`, read as solid) |
+| `shape` | `fill` (a paint: `solid: color`, or `gradient: {from, to, angle}`, angle in degrees, 0 left to right, 90 top to bottom), and optionally `form`, `radius` (a rectangle's corners), `stroke: {paint, width}` (inside the edge; files from before gradient outlines have `color` in place of `paint`, read as solid) and `shadow: {color, dx, dy, blur}` (below) |
 | `image` | `path` (a PNG, JPEG, WebP, GIF or SVG file; a relative path is from the project file's folder, and a picture in that folder or under it is saved that way, written with `/`, so the folder can be moved to another computer; an absolute path is read as written. Saved to another folder, a relative path is written for the new folder, so the picture is still found) and `fit` (`contain`, `cover` or `stretch`) |
 | `ticker` | `items` (`lines: text`, one item a line, or `feed: Feed:ref`), a `style`, `speed` (pixels a second) and a `separator` |
 | `clock` | `clock` (`time_of_day: {format}`, `countdown: {seconds, format}` or `count_up: {format}`) and a `style` |
@@ -101,17 +101,38 @@ bottom left to its top right; drawn with its `stroke`), `polygon: {sides}`
 inner corners are) or `parallelogram: {slant}` (pixels its top edge sits
 right of its bottom, left when negative). Each fills its frame.
 
+A shape's `shadow` is drawn under it, in its form and with its corners:
+`color`, `dx` and `dy` (pixels it is moved right and down, left and up
+when negative) and `blur` (pixels, 0 for a hard edge). It is absent when
+the shape casts none. A shape whose fill is clear, with a blurred shadow,
+is a glow. A line draws no shadow.
+
 A style has `size` (pixels), `weight` (100 to 900), `color` (a color, or
 `gradient: {from, to, angle}` across the text's box), `align`
 (`left`, `center`, `right`), `valign` (`top`, `middle`, `bottom`), and
 optionally `font` (a family; absent for the system's sans serif),
-`italic`, `shadow: {color, dx, dy, blur}` and, for text and clocks,
-`sizing`: absent for a fixed box (the frame: text wraps to its width and
+`italic`, `shadow: {color, dx, dy, blur}`, `tracking`, `case` and, for
+text and clocks, `sizing`: absent for a fixed box (the frame: text wraps to its width and
 is cut at its edges), `auto_width` (on its lines as typed, as wide and
 high as the text, pinned in the frame by `align` and `valign`) or
 `auto_height` (wrapped to the frame's width, as high as the text, pinned
 by `valign`). Colors are written
 `#RRGGBBAA`; `#RRGGBB` is read as opaque.
+
+`tracking` is the room added after each letter, in thousandths of the
+style's `size`: 80 is 0.08 em, and a number below 0 sets letters closer.
+It is absent for 0, and drawn within -500 to 2000. `case` is `upper` to
+draw the text in capitals, and absent (or `as_typed`) to draw it as
+typed; the `text` in the file, and a field's value, stay as typed. Both
+count when text is measured, so a box sized to its text fits what is
+drawn. Figures are drawn at one width where the font has such figures
+(OpenType `tnum`), so a clock or a score keeps its place as it changes.
+
+A `font` can name a family on the computer or one built into the app:
+`Barlow` (weights 400, 500, 600, 700), `Barlow Condensed` (500, 600, 700,
+800, and 700 and 800 in italic) or `Spectral` (400, 500, 600, and 400 in
+italic). The built-in families are drawn the same on macOS, Windows and
+Linux.
 
 A clock's format uses `HH` or `H` (hours), `hh` or `h` (12-hour), `mm` or
 `m`, `ss` or `s`, `f` (tenths) and `a` (AM or PM); anything else is

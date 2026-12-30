@@ -57,10 +57,10 @@ edge for its usual size. The sizes are kept.
 The layers list shows each layer's kind, with an eye to hide it and a
 lock to keep it from being picked; drag to restack, double-click to
 rename. The inspector sets the rest: position and size (drag a label such
-as X across to change it), the font from those on the computer in its own
-face, weight and size, bold, italic and alignment, colors from a picker
-(text, a shape's fill and its outline each one color or a gradient, set
-the same way),
+as X across to change it), the font from those built in and those on the
+computer in its own face, weight and size, bold, italic and alignment,
+letter spacing and capitals, colors from a picker (text, a shape's fill
+and its outline each one color or a gradient, set the same way),
 shadow and outline, and how the layer comes in and goes out:
 
 | Motion | Does |
@@ -72,6 +72,30 @@ shadow and outline, and how the layer comes in and goes out:
 | Scale | grows from (or shrinks to) its centre |
 
 with a length, a delay (to stagger layers) and an easing.
+
+**Type.** Three typefaces are built into the app, so a graphic set in them
+looks the same on macOS, Windows and Linux with nothing installed. They
+are in the font menu with the computer's own fonts:
+
+| Family | Weights |
+|---|---|
+| Barlow | Regular, Medium, Semibold, Bold |
+| Barlow Condensed | Medium, Semibold, Bold, Extra Bold; Bold and Extra Bold in italic |
+| Spectral | Regular, Medium, Semibold; Regular in italic |
+
+Text, tickers and clocks have a Spacing and a Case row in the inspector.
+Spacing is the room added after each letter, in thousandths of the font's
+size: 80 opens capitals out as a strap's label wants, and a number below
+0 sets letters closer. It takes -200 to 1000. Case draws the text in
+capitals or as typed; the text itself, and what a field or a feed gives
+it, is not changed. Figures are drawn at one width wherever the font has
+such figures, so a clock or a score does not shift as its numbers change.
+
+**Shadows.** Text and shapes cast a shadow, switched on in the inspector's
+Shadow section, with a color, an offset across and down, and a blur. A
+shape's shadow follows its form and its corners, and starts as a soft
+drop under it. A shape with a clear fill and a blurred shadow is a glow.
+A line casts none.
 
 Between the two, a layer can do something while it is on air, picked in
 the inspector's On air row:
@@ -308,6 +332,15 @@ misread, and a file without graphics in it is not opened. See
   sequencer path has not received real MIDI.
 - Spout has been type-checked for Windows but not run.
 - Two copies running on one computer share under the same output name.
+
+## Typefaces
+
+Barlow and Barlow Condensed (Copyright 2017 The Barlow Project Authors)
+and Spectral (Copyright 2017 The Spectral Project Authors) are built into
+the app under the SIL Open Font License 1.1. Each family's licence is
+beside its files in `assets/fonts`, and
+[assets/fonts/README.md](assets/fonts/README.md) says where they came
+from.
 
 ## Development
 
