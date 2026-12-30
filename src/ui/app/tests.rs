@@ -644,7 +644,7 @@ fn samples_are_chosen_by_set_and_theme_opened_and_added(cx: &mut gpui::TestAppCo
     click(cx, "open-samples");
     assert!(cx.debug_bounds("samples").is_some());
     settle(&view, cx, 0.1);
-    assert_eq!(view.read_with(cx, |s, _| s.samples.as_ref().map(|c| c.previews.len())), Some(10), "the streamer set, drawn small");
+    assert_eq!(view.read_with(cx, |s, _| s.samples.as_ref().map(|c| c.previews.len())), Some(12), "the streamer set, drawn small");
     click(cx, "sample-set-Sports");
     click(cx, "sample-theme-Crimson");
     settle(&view, cx, 0.2);

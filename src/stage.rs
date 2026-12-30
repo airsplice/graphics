@@ -567,11 +567,11 @@ mod tests {
                 Content::Ticker { elapsed, .. } => Some(*elapsed),
                 _ => None,
             }));
-            read.push(texts(&frame.scene).into_iter().find(|t| t.starts_with("LIVE")).unwrap_or_default());
+            read.push(texts(&frame.scene).into_iter().find(|t| t.starts_with("0:")).unwrap_or_default());
         }
         assert!(scrolled.len() >= 170, "{}", scrolled.len());
         assert!(scrolled.windows(2).all(|w| (w[1] - w[0] - 1.0 / 60.0).abs() < 1e-9), "a frame's worth further at every frame");
-        let live = |secs: f64| crate::playout::format("LIVE H:mm:ss", secs, false);
+        let live = |secs: f64| crate::playout::format("H:mm:ss", secs, false);
         assert_eq!([&read[89], &read[149], &read[179]], [&live(1.0), &live(2.0), &live(3.0)], "the timer reads its time at each frame");
     }
 
