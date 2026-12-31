@@ -55,14 +55,20 @@ docker run --rm -v "$PWD/graphics:/work/graphics" \
 
 A change to airsplice-common's crates also needs that repository's gates.
 
-Each sample set in each theme, drawn as a contact sheet over a
-checkerboard with each graphic's name above it, to look at (a set and a
-theme to draw only those, `all` for every one; `seconds` to draw each that
-long into playing it once and not fully in; `columns` for how many go
-side by side, 3 when left out):
+Each sample set in each theme, drawn as a contact sheet with each
+graphic's name above it, to look at (a set and a theme to draw only
+those, `all` for every one; `seconds` to draw each that long into playing
+it once and not fully in, anything that is not a number for fully in;
+`columns` for how many go side by side, 3 when left out). `plate` is what
+the graphics are drawn over: `checker` (a grey checkerboard, to see the
+alpha), or `bright` or `dark`, two pictures made in the example that
+stand in for video, one bright and busy and one dark: a lower third has
+to read over both. With an `id` (or `each`), graphics are written one to
+a file at the full 1920 by 1080, and `both` as the plate writes one over
+each:
 
 ```sh
-cargo run --release --example samples -- <folder> [set] [theme] [seconds] [columns]
+cargo run --release --example samples -- <folder> [set] [theme] [seconds] [columns] [plate] [id]
 ```
 
 The renderer's timings at 1920×1080:

@@ -46,7 +46,7 @@ impl Dice {
 
 /// A grey checkerboard.
 fn checker() -> Plate {
-    (0..W * H).map(|i| if ((i % W) / 48 + (i / W) / 48) % 2 == 0 { [90.0; 3] } else { [120.0; 3] }).collect()
+    (0..W * H).map(|i| if ((i % W) / 48 + (i / W) / 48).is_multiple_of(2) { [90.0; 3] } else { [120.0; 3] }).collect()
 }
 
 /// A picture out of focus, as the back of a studio or a stadium is: soft

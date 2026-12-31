@@ -152,26 +152,49 @@ to use as they are or change, each with a rundown that plays them in the
 order a show runs. Pick a set and a theme, see every graphic drawn small,
 then open them as a new project or add them to this one.
 
+The samples are made the way a network's graphics are: on a 4 pixel grid
+inside the title-safe area, in the typefaces the app carries (heavy
+condensed headlines against small, widely spaced capital labels, nothing
+under 24 pixels, figures all one width), on panels that run from light to
+dark with a line of light on their top edge and a soft shadow under them,
+so they read over a bright, busy picture and over a dark one. Tabs ride
+the edge of the bar they flag, and every text is on a panel at a contrast
+of 4.5 to 1 or better. Tests hold every sample to those rules.
+
 | Set | Its look | Graphics |
 |---|---|---|
-| Streamer | round and friendly: pills, discs, soft cards | Starting soon (a countdown on a card), Be right back, Thanks for watching (a split screen), new follower alert, socials tag, now playing, webcam frame, topic card, stream timer with a live dot, schedule ticker |
-| News | square and solid: two-tier straps, tabs, hard wipes | name strap with a role tab, breaking, headlines ticker, location bug with a live dot, full-screen headline, quote card, clock, two-way |
-| Sports | blocks and numerals: team-color chips, score cells | stacked scorebug with a game clock, player strap with a number block, goal, final score, player stats table, up next |
-| Esports | everything leans: slanted blocks that nest | versus (two angled halves), match bar, caster strap, player cam tag, break countdown, winner |
-| Podcast | pills, discs and rings | episode title, guest pills left and right, chapter, subscribe, on air with a recording dot, end card |
-| Conference | type and thin rules, no heavy panels | session title, speaker strap, agenda (times in a column), questions, break countdown, sponsor thanks, Wi-Fi |
-| Worship | centred, soft and quiet: washes in place of boxes | welcome, lyrics, scripture, speaker strap, notices ticker, countdown |
+| Streamer | round and friendly: pills, discs, soft cards with a key shape riding their edge | Starting soon (a countdown on a card), Be right back, Thanks for watching, new follower alert, new subscriber alert, socials tag, now playing with level bars, webcam frame, topic card, stream timer with a live dot, schedule ticker, chat box frame |
+| News | dense and square: a key down the left of every strap, tabs riding the top edge of their bar | two-line name strap, breaking bar with its tab, headlines ticker with a cap and a clock cell, location bug with a live dot, full-screen headline beside a field of the key color, quote card, clock, two-way with matched tags |
+| Sports | bold condensed capitals and big numerals: score cells cut out of light, a chip of each side's color | scorebug with a period, a game clock and a flag that hangs under it, player strap with a number block taller than its bar, goal sting, full-time board, match stats with bars each way from the middle, up next |
+| Esports | everything leans: italic capitals, parallelograms with hard cuts, glows | versus split on the diagonal, match bar with series pips, caster strap, player cam tag, break with a countdown, winner |
+| Podcast | warm and editorial: serif names, a disc overlapping the end of each strap, thin rules | episode title, guest straps left and right, topic bar, quote card, sponsor read card, on air with a recording light and a timer, end card |
+| Conference | restrained and typographic: a serif, hairline rules and one thin key line, generous space | session title, speaker strap with the company in its own cell, agenda (times in a column), holding slide with a countdown, questions prompt, sponsors in tiers |
+| Worship | calm and centred: a serif, a small diamond and a short rule, light behind the words | welcome, lyrics as a lower third and full screen, scripture (a long verse stays readable), reading strap, speaker strap, giving and notices card, countdown |
 
 Every set also shows what layers can do while on air, so a sample opened
-in Design has In, On air and Out bars in its timeline: a live or recording
-dot that pulses, a Breaking tab, a goal and a follower badge that pulse
-once as they land, waiting dots that bob one after another, bars and
-hairlines that sway, rings and ornaments that breathe.
+in Design has In, On air and Out bars in its timeline: a live dot or a
+recording light that beats, a Breaking tab and a flag that breathe, a
+score and a follower badge that swell once as they land, waiting dots and
+level bars that bob one after another, stripes that sway, rings and light
+that breathe. Words to be read never move.
 
 Themes: Midnight, Daylight, Neon, Mono, Sunset, Forest, Ocean, Crimson,
-Gold and Pastel. Every theme's text is checked to read clearly (WCAG
-contrast) on its panels and backdrops. Full screens go on layer 1, so each
+Gold and Pastel. A theme is a package and not a change of color: a
+neutral for panels (near black or near white, lighter at the top), the
+line of light on their edge and the shadow under them, one key color
+running between two shades of one hue, one highlight for the thing to
+look at and what is written on it, how heavy headlines are, how widely
+small labels are spaced, and how round corners are. Every theme's text is
+checked to read clearly (WCAG contrast, 4.5 to 1) on its panels, its key,
+its highlight and its backdrops. Full screens go on layer 1, so each
 replaces the last; straps, cards and bugs stack above.
+
+Some samples changed what they are, and with it their fields: the sports
+stats table now compares the two sides (`Stat 1` to `Stat 4`, `Home 1` to
+`Home 4`, `Away 1` to `Away 4`), the podcast chapter is `topic`, the
+conference break is a holding slide with a countdown and its sponsor
+thanks is in tiers (`Tier 1` to `Tier 3`, `Sponsors 1` to `Sponsors 3`),
+and the worship notices ticker became the giving and notices card.
 
 **Fields.** Text with `{Name}` in it shows the value an item gives Name.
 A template's fields are the names its text uses; each has a default.
