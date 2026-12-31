@@ -523,12 +523,17 @@ impl Studio {
     /// A shape's form: what it is turned into keeps its colors.
     pub(in crate::ui) fn set_form(&mut self, to: crate::graphic::Form, cx: &mut Context<Self>) {
         self.edit_layer(cx, |l| {
-            if let LayerKind::Shape { form, stroke, fill, .. } = &mut l.kind {
+            if let LayerKind::Shape { form, stroke, fill, shadow, .. } = &mut l.kind {
                 // The same kind again keeps its numbers.
                 if std::mem::discriminant(form) == std::mem::discriminant(&to) {
                     return;
                 }
                 *form = to;
+                // A line casts no shadow: one left on it would be kept in
+                // the file, never drawn and with nowhere to take it off.
+                if to.is_line() {
+                    *shadow = None;
+                }
                 // A line is drawn with its outline: it takes the fill's color.
                 if to.is_line() && stroke.is_none() {
                     *stroke = Some(crate::graphic::Stroke { paint: *fill, width: 4.0 });

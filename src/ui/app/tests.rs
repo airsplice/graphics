@@ -1929,6 +1929,13 @@ fn a_shape_casts_a_shadow_set_like_texts_and_a_line_casts_none(cx: &mut gpui::Te
     assert_eq!((shadow(&view, cx), view.read_with(cx, |s, _| s.color(Hue::Shadow))), (None, None));
     cx.simulate_keystrokes("secondary-z");
     assert_eq!(shadow(&view, cx).map(|s| s.color), Some(red));
+    // Made a line, it has none: a line casts no shadow, and one kept on it
+    // could not be seen or taken off.
+    view.update(cx, |s, cx| s.set_form(crate::graphic::Form::Line { flip: false }, cx));
+    let kept = |view: &gpui::Entity<Studio>, cx: &mut VisualTestContext| view.read_with(cx, |s, _| s.current_layer().map(|l| matches!(l.kind, LayerKind::Shape { shadow: Some(_), .. })));
+    assert_eq!(kept(&view, cx), Some(false));
+    cx.simulate_keystrokes("secondary-z");
+    assert_eq!(kept(&view, cx), Some(true), "and undoing brings the shape and its shadow back");
     // Text keeps the tight shadow it had.
     view.update(cx, |s, cx| {
         s.add_layer("text", cx);

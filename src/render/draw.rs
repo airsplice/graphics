@@ -51,6 +51,8 @@ struct ShadowKey {
     radius: u32,
     blur: u32,
     color: Color,
+    /// Where the shape is cut out of it, when it is: the shadow's offset.
+    cut: Option<(u32, u32)>,
 }
 
 /// A shape's shadow as a premultiplied pixmap, drawn small when the blur
@@ -70,6 +72,18 @@ struct Cast {
 /// numbers.
 fn cast(shadow: Option<graphic::Shadow>) -> Option<graphic::Shadow> {
     shadow.filter(|s| s.color.a > 0 && s.dx.is_finite() && s.dy.is_finite() && s.dx.abs() < FAR && s.dy.abs() < FAR)
+}
+
+/// Whether a shape's shadow is cut out under the shape: under a fill
+/// that is partly see-through, where the shadow would show through and
+/// grey it. A solid fill hides it anyway, and a clear one is how a glow is
+/// made: there the shadow is all there is to see.
+fn cuts_shadow(fill: graphic::Paint) -> bool {
+    let part = |c: Color| c.a > 0 && c.a < 255;
+    match fill {
+        graphic::Paint::Solid(c) => part(c),
+        graphic::Paint::Gradient { from, to, .. } => part(from) || part(to),
+    }
 }
 
 /// A shadow's blur as a box radius, as text's shadows take it.
@@ -281,7 +295,7 @@ impl Renderer {
         let Some(visible) = visible else { return false };
         // A shape's shadow goes under it, and falls outside its frame: a
         // wipe shows it as far past the wipe's edge as it reaches.
-        if let Content::Shape { form, radius, shadow, .. } = &layer.content
+        if let Content::Shape { form, radius, shadow, fill, .. } = &layer.content
             && line.is_none()
             && let Some(shadow) = cast(*shadow)
         {
@@ -291,7 +305,7 @@ impl Renderer {
                 Some(c) => sane_frame(c).and_then(|c| Rect::from_xywh(c.x - reach - shadow.dx.abs(), c.y - reach - shadow.dy.abs(), c.w + 2.0 * (reach + shadow.dx.abs()), c.h + 2.0 * (reach + shadow.dy.abs()))).and_then(|c| self.clip_mask(canvas.width(), canvas.height(), c)).map(Some),
             };
             if let Some(mask) = mask {
-                self.shadow(canvas, f, *form, *radius, shadow, transform, look.opacity.min(1.0), mask.as_ref());
+                self.shadow(canvas, f, *form, *radius, shadow, cuts_shadow(*fill), transform, look.opacity.min(1.0), mask.as_ref());
                 if mask.is_some() {
                     self.mask = mask;
                 }
@@ -336,7 +350,7 @@ impl Renderer {
 
     /// Draws the shadow of a shape in `f`, from the ones kept or made now.
     #[allow(clippy::too_many_arguments)]
-    fn shadow(&mut self, canvas: &mut Pixmap, f: Frame, form: Form, radius: f32, shadow: graphic::Shadow, transform: Transform, opacity: f32, mask: Option<&Mask>) {
+    fn shadow(&mut self, canvas: &mut Pixmap, f: Frame, form: Form, radius: f32, shadow: graphic::Shadow, cut: bool, transform: Transform, opacity: f32, mask: Option<&Mask>) {
         let radius = if radius.is_finite() { radius.clamp(0.0, f.w.min(f.h) / 2.0) } else { 0.0 };
         let form_key = match form {
             Form::Rectangle => (0, 0, 0),
@@ -346,12 +360,12 @@ impl Renderer {
             Form::Star { points, inner } => (3, points, inner.to_bits()),
             Form::Parallelogram { slant } => (4, slant.to_bits(), 0),
         };
-        let key = ShadowKey { form: form_key, size: (f.w.to_bits(), f.h.to_bits()), radius: radius.to_bits(), blur: blur_radius(&shadow) as u32, color: shadow.color };
+        let key = ShadowKey { form: form_key, size: (f.w.to_bits(), f.h.to_bits()), radius: radius.to_bits(), blur: blur_radius(&shadow) as u32, color: shadow.color, cut: cut.then(|| (shadow.dx.to_bits(), shadow.dy.to_bits())) };
         let frame = self.frame;
         let cast = match self.shadows.entry(key) {
             std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
             std::collections::hash_map::Entry::Vacant(e) => {
-                let Some(made) = make_shadow(f, form, radius, &shadow) else { return };
+                let Some(made) = make_shadow(f, form, radius, &shadow, cut) else { return };
                 e.insert(made)
             }
         };
@@ -441,8 +455,9 @@ fn rounded(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
     p.finish()
 }
 
-/// The shadow of a shape in `f`, blurred, in the shadow's color.
-fn make_shadow(f: Frame, form: Form, radius: f32, shadow: &graphic::Shadow) -> Option<Cast> {
+/// The shadow of a shape in `f`, blurred, in the shadow's color; with
+/// `cut`, without the part the shape itself lies over.
+fn make_shadow(f: Frame, form: Form, radius: f32, shadow: &graphic::Shadow, cut: bool) -> Option<Cast> {
     let r = blur_radius(shadow);
     let pad = shadow_reach(shadow);
     // A blur this wide or wider is made at a part of the size, keeping at
@@ -460,6 +475,16 @@ fn make_shadow(f: Frame, form: Form, radius: f32, shadow: &graphic::Shadow) -> O
     let small = (r as f32 / scale).round() as usize;
     if small > 0 {
         text::blur(mask.data_mut(), w as usize, h as usize, small);
+    }
+    if cut {
+        // The shape is where the shadow came from, moved back by the
+        // shadow's offset.
+        let mut over = Mask::new(w, h)?;
+        let at = form_path(form, Frame { x: pad - shadow.dx, y: pad - shadow.dy, w: f.w, h: f.h }, radius)?;
+        over.fill_path(&at, FillRule::Winding, true, Transform::from_scale(1.0 / scale, 1.0 / scale));
+        for (a, &o) in mask.data_mut().iter_mut().zip(over.data()) {
+            *a = text::mul(*a, 255 - o);
+        }
     }
     let mut pixmap = Pixmap::new(w, h)?;
     let c = shadow.color;
@@ -1372,6 +1397,38 @@ mod tests {
         assert!((px(&p, 125, 90)[3] as i32 - 128).abs() <= 2);
         let none = render(vec![layer(f, shadowed(RED, Shadow { color: Color { a: 0, ..BLUE }, ..hard }, Form::Rectangle, 0.0))], 200, 160);
         assert_eq!(ink(&none), Some((40, 40, 119, 79)));
+    }
+
+    #[test]
+    fn a_shadow_does_not_show_through_a_fill_that_is_partly_see_through() {
+        let f = frame(40.0, 40.0, 80.0, 40.0);
+        let soft = Shadow { color: BLUE, dx: 0.0, dy: 8.0, blur: 12.0 };
+        let glass = Color { a: 128, ..RED };
+        let p = render(vec![layer(f, shadowed(glass, soft, Form::Rectangle, 0.0))], 200, 160);
+        let plain = render(vec![layer(f, Content::Shape { form: Form::Rectangle, fill: Fill::Solid(glass), radius: 0.0, stroke: None, shadow: None })], 200, 160);
+        assert_eq!(px(&p, 80, 56), px(&plain, 80, 56), "the fill is as it is with no shadow");
+        assert!(px(&p, 80, 86)[3] > 0 && px(&p, 80, 86)[0] == 255, "the shadow is still under its edge");
+        // Hard and moved: only the part past the shape is left.
+        let hard = Shadow { color: BLUE, dx: 10.0, dy: 20.0, blur: 0.0 };
+        let p = render(vec![layer(f, shadowed(glass, hard, Form::Rectangle, 0.0))], 200, 160);
+        assert_eq!(px(&p, 100, 70), px(&plain, 100, 70));
+        assert_eq!(px(&p, 125, 90), [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn a_letters_overhang_is_drawn_past_its_box_and_not_cut() {
+        // Heavy italic capitals lean past the advance they are measured
+        // by: sized to itself, the last letter is whole.
+        let style = TextStyle { font: "Barlow Condensed".into(), weight: 800, italic: true, size: 160.0, align: Align::Left, sizing: Sizing::AutoWidth, ..TextStyle::default() };
+        let mut r = renderer();
+        let boxed = r.text_frame("TWO", &style, frame(0.0, 20.0, 700.0, 200.0));
+        let scene = |style: &TextStyle, f: Frame| Scene { layers: vec![layer(f, Content::Text { text: "TWO".into(), style: style.clone() })] };
+        let sized = r.render(&scene(&style, frame(0.0, 20.0, 700.0, 200.0)), 800, 240);
+        // The same line in a box with room to spare is the whole of it.
+        let roomy = r.render(&scene(&TextStyle { sizing: Sizing::Fixed, ..style.clone() }, frame(0.0, 20.0, 700.0, 200.0)), 800, 240);
+        assert_eq!(ink(&sized), ink(&roomy), "nothing is cut: {boxed:?}");
+        let (_, _, right, _) = ink(&sized).unwrap();
+        assert!(right as f32 > boxed.x + boxed.w, "the O leans past the box: {right} past {}", boxed.x + boxed.w);
     }
 
     #[test]

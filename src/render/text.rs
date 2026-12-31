@@ -92,9 +92,9 @@ impl Text {
     }
 
     /// Text wrapped to `w`, aligned in a `w` by `h` box (at most `max`), as
-    /// a pixmap: text that spills out of the box is cut, but its shadow is
-    /// not, so the pixmap reaches past the box by as far as the shadow
-    /// falls.
+    /// a pixmap: text that spills out of the box above or below is cut,
+    /// but a letter's overhang at its sides and its shadow are not, so the
+    /// pixmap reaches past the box by as far as those go.
     pub fn block(&mut self, text: &str, style: &TextStyle, w: f32, h: f32, max: (u32, u32)) -> Option<&Raster> {
         let text = &*style.case.apply(text);
         let max = (max.0.clamp(1, MAX_SIDE), max.1.clamp(1, MAX_SIDE));
@@ -104,11 +104,16 @@ impl Text {
             let voff = valign_offset(style.valign, h, entry.height);
             let bw = (w.ceil() as u32).min(max.0);
             let bh = (h.ceil() as u32).min(max.1);
-            let p = Pads::of(style);
+            // Lines are wrapped to the box, so across it only a letter's
+            // overhang can pass its sides (an italic's lean, a heavy round
+            // letter set right): that is drawn, not cut, with room for it.
+            let lean = (style.size.min(MAX_SIZE) * 0.3).ceil() as u32;
+            let mut p = Pads::of(style);
+            (p.left, p.right) = (p.left + lean, p.right + lean);
             let rw = (bw + p.left + p.right).min(MAX_SIDE);
             let rh = (bh + p.top + p.bottom).min(MAX_SIDE);
             let (l, t) = (p.left as i32, p.top as i32);
-            let clip = (l as i64, t as i64, (l as i64 + bw as i64), (t as i64 + bh as i64));
+            let clip = ((l as i64 - lean as i64), t as i64, (l as i64 + bw as i64 + lean as i64), (t as i64 + bh as i64));
             let glyphs = std::mem::take(&mut entry.glyphs);
             let across = Frame { x: l as f32, y: t as f32, w, h };
             let raster = rasterise(&mut self.fonts, &mut self.swash, &glyphs, style, across, -l, -voff - t, rw, rh, clip).map(|pixmap| Raster { pixmap, x: -l, y: -t });
