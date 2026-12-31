@@ -21,7 +21,7 @@
 use airsplice_graphics::graphic::samples::{Set, sample};
 use airsplice_graphics::graphic::text::NoData;
 use airsplice_graphics::graphic::theme::THEMES;
-use airsplice_graphics::graphic::{Align, Color, Frame, Paint, TextStyle};
+use airsplice_graphics::graphic::{Align, Color, Frame, LayerKind, Paint, TextStyle};
 use airsplice_graphics::playout::Playout;
 use airsplice_graphics::render::scene::{Content, Drawn, Look, Scene};
 use airsplice_graphics::render::{Picture, Renderer};
@@ -135,9 +135,19 @@ fn main() {
         for theme in &themes {
             let project = sample(*set, theme, W, H);
             let draw = |renderer: &mut Renderer, id: &str| {
-                let scene = match at {
-                    Some(s) => Playout::rehearse(&project, id, None, &NoData, s, 13.0 * 3600.0),
-                    None => Playout::still(&project, id, None, &NoData, 13.0 * 3600.0),
+                // A ticker has nothing to show as it comes in: one is drawn
+                // as it is well into its run on air, with its band full.
+                let runs = project.template(id).filter(|t| t.layers.iter().any(|l| matches!(l.kind, LayerKind::Ticker { .. })));
+                let scene = match (at, runs) {
+                    (Some(s), _) => Playout::rehearse(&project, id, None, &NoData, s, 13.0 * 3600.0),
+                    (None, Some(t)) => {
+                        let mut with = project.clone();
+                        with.rundown.push(project.item_for(t));
+                        let mut on = Playout::default();
+                        on.take(&with, with.rundown.len() - 1, 0.0);
+                        on.scene(&with, &NoData, 14.0, 13.0 * 3600.0)
+                    }
+                    (None, None) => Playout::still(&project, id, None, &NoData, 13.0 * 3600.0),
                 };
                 renderer.render(&scene, W, H)
             };

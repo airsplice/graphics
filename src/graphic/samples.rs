@@ -215,6 +215,15 @@ impl Kit<'_> {
         self.shape(form, Paint::Solid(Color { a: 0, ..color }), 0.0).shadow(Shadow { color, dx: 0.0, dy: 0.0, blur: blur * self.ky })
     }
 
+    /// Light on a backdrop, behind words: faint, so that it lifts the
+    /// backdrop and never comes near the color of what is read over it.
+    /// On a dark theme it is the key color, thin; on a light one it is the
+    /// panels' white, since a tint under dark text only dirties the page.
+    fn light(&self, form: Form, blur: f32) -> LayerKind {
+        let color = if self.t.is_dark() { alpha(self.t.accent, 56) } else { alpha(self.t.panel_top, 200) };
+        self.glow(form, color, blur)
+    }
+
     /// A parallelogram's form, leaning right by `slant` layout pixels.
     fn lean(&self, slant: f32) -> Form {
         Form::Parallelogram { slant: slant * self.k }
@@ -438,14 +447,14 @@ fn streamer_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
             .collect()
     };
     let mut playing = vec![
-        k.put("Card", card(), [1264, 824, 560, 136], both(Motion::SlideRight, 0.0)),
-        k.put("Tile", k.key(r), [1284, 844, 96, 96], pop(0.2)),
+        k.put("Card", card(), [1424, 824, 400, 136], both(Motion::SlideRight, 0.0)),
+        k.put("Tile", k.key(r), [1444, 844, 96, 96], pop(0.2)),
     ];
-    playing.extend(levels(1304, 864));
+    playing.extend(levels(1464, 864));
     playing.extend([
-        k.put("Label", k.label("Now playing", 24.0, t.highlight, Left), [1404, 836, 400, 36], words(0.3)),
-        k.put("Song", k.head("{Song}", 44.0, t.text, Left), [1404, 868, 400, 52], words(0.35)),
-        k.put("Artist", k.body("{Artist}", 24.0, t.soft, Left), [1404, 916, 400, 32], words(0.4)),
+        k.put("Label", k.label("Now playing", 24.0, t.highlight, Left), [1564, 836, 240, 36], words(0.3)),
+        k.put("Song", k.head("{Song}", 44.0, t.text, Left), [1564, 868, 240, 52], words(0.35)),
+        k.put("Artist", k.body("{Artist}", 24.0, t.soft, Left), [1564, 916, 240, 32], words(0.4)),
     ]);
     let made = vec![
         Made {
@@ -453,19 +462,19 @@ fn streamer_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
             name: "Starting soon",
             layers: vec![
                 k.backdrop(),
-                k.put("Glow", k.glow(Form::Ellipse, t.accent, 280.0), [1160, 300, 560, 480], (fade(0.6), fade(0.2))),
-                k.put("Label pill", k.key(540.0 * k.ky), [96, 300, 272, 56], back(Motion::WipeRight, 0.1)),
-                k.put("Label", k.label("{Label}", 26.0, t.on_accent, Center), [96, 300, 272, 56], words(0.3)),
-                k.put("Title", k.head("{Title}", 168.0, t.text, Left).top(), [96, 372, 960, 420], rise(0.2)),
-                k.put("Handle pill", pill(), [96, 800, 480, 64], back(Motion::WipeRight, 0.4)),
-                k.put("Handle dot", k.disc(t.highlight), [112, 816, 32, 32], pop(0.55)),
-                k.put("Handle", k.body("{Handle}", 30.0, t.text, Left), [160, 800, 400, 64], words(0.55)),
+                k.put("Glow", k.light(Form::Ellipse, 280.0), [1160, 300, 560, 480], (fade(0.6), fade(0.2))),
+                k.put("Label pill", k.key(540.0 * k.ky), [96, 356, 272, 56], back(Motion::WipeRight, 0.1)),
+                k.put("Label", k.label("{Label}", 26.0, t.on_accent, Center), [96, 356, 272, 56], words(0.3)),
+                k.put("Title", k.head("{Title}", 168.0, t.text, Left).top(), [96, 428, 960, 420], rise(0.2)),
+                k.put("Handle pill", pill(), [96, 660, 256, 64], back(Motion::WipeRight, 0.4)),
+                k.put("Handle dot", k.disc(t.highlight), [112, 676, 32, 32], pop(0.55)),
+                k.put("Handle", k.body("{Handle}", 30.0, t.text, Left), [160, 660, 176, 64], words(0.55)),
                 k.put("Timer card", card(), [1160, 300, 664, 480], (anim(Motion::Scale, 0.4, 0.0), fade(0.2))),
-                k.put("Timer head", k.key(r), [1160, 300, 664, 96], back(Motion::WipeDown, 0.15)),
-                k.put("Timer label", k.label("Starts in", 30.0, t.on_accent, Center), [1160, 300, 664, 96], words(0.35)),
+                k.put("Timer head", k.key(540.0 * k.ky).shadow(k.drop()), [1380, 272, 224, 56], pop(0.2)),
+                k.put("Timer label", k.label("Starts in", 26.0, t.on_accent, Center), [1380, 272, 224, 56], words(0.35)),
                 // The numerals swell a little, slowly: the screen is alive.
-                k.on(k.put("Countdown", k.clock(Clock::Countdown { seconds: 300.0, format: "m:ss".into() }, 240.0, t.text, Center).weight(800), [1160, 420, 664, 300], words(0.4)), Rhythm::Pulse, 0.03, 2.0, 0.0, Repeat::Loop),
-                k.put("Timer line", k.pill(t.highlight), [1412, 724, 160, 8], pop(0.55)),
+                k.on(k.put("Countdown", k.clock(Clock::Countdown { seconds: 300.0, format: "m:ss".into() }, 240.0, t.text, Center).weight(800), [1160, 372, 664, 300], words(0.4)), Rhythm::Pulse, 0.03, 2.0, 0.0, Repeat::Loop),
+                k.put("Timer line", k.pill(t.highlight), [1412, 692, 160, 8], pop(0.55)),
             ],
             fields: vec![field("Label", "Going live"), field("Title", "Starting soon"), field("Handle", "@yourname")],
         },
@@ -474,7 +483,7 @@ fn streamer_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
             name: "Be right back",
             layers: vec![
                 k.backdrop(),
-                k.put("Glow", k.glow(Form::Ellipse, t.accent, 280.0), [560, 340, 800, 400], (fade(0.6), fade(0.2))),
+                k.put("Glow", k.light(Form::Ellipse, 280.0), [560, 340, 800, 400], (fade(0.6), fade(0.2))),
                 k.put("Card", card(), [360, 280, 1200, 520], (anim(Motion::Scale, 0.4, 0.0), fade(0.2))),
                 k.put("Badge", k.key(540.0 * k.ky).shadow(k.drop()), [848, 248, 224, 64], pop(0.2)),
                 k.put("Badge label", k.label("Paused", 26.0, t.on_accent, Center), [848, 248, 224, 64], words(0.35)),
@@ -492,14 +501,14 @@ fn streamer_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
             name: "Thanks for watching",
             layers: vec![
                 k.backdrop(),
-                k.put("Glow", k.glow(Form::Ellipse, t.accent, 280.0), [96, 240, 720, 400], (fade(0.6), fade(0.2))),
+                k.put("Glow", k.light(Form::Ellipse, 280.0), [96, 240, 720, 400], (fade(0.6), fade(0.2))),
                 k.put("Title", k.head("{Title}", 168.0, t.text, Left).top(), [96, 224, 1000, 420], rise(0.2)),
                 k.put("Title line", k.pill(t.highlight), [96, 648, 160, 12], pop(0.45)),
                 k.put("Handle", k.body("{Handle}", 40.0, t.soft, Left), [96, 692, 900, 56], words(0.5)),
-                k.put("Next card", card(), [1224, 384, 600, 312], both(Motion::SlideRight, 0.1)),
-                k.put("Next head", k.key(r), [1224, 384, 600, 80], back(Motion::WipeDown, 0.25)),
-                k.put("Next label", k.label("Next stream", 28.0, t.on_accent, Left), [1264, 384, 520, 80], words(0.4)),
-                k.put("Next stream", k.head("{Next stream}", 88.0, t.text, Left).top(), [1264, 484, 520, 200], words(0.45)),
+                k.put("Next card", card(), [1224, 384, 600, 248], both(Motion::SlideRight, 0.1)),
+                k.put("Next head", k.key(540.0 * k.ky).shadow(k.drop()), [1264, 356, 224, 56], pop(0.25)),
+                k.put("Next label", k.label("Next stream", 24.0, t.on_accent, Center), [1264, 356, 224, 56], words(0.4)),
+                k.put("Next stream", k.head("{Next stream}", 88.0, t.text, Left), [1264, 428, 520, 188], words(0.45)),
             ],
             fields: vec![field("Title", "Thanks for watching"), field("Next stream", "Friday, 8 pm"), field("Handle", "@yourname")],
         },
@@ -507,12 +516,12 @@ fn streamer_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
             id: "follower",
             name: "New follower",
             layers: vec![
-                k.put("Card", pill(), [656, 56, 608, 112], both(Motion::SlideUp, 0.0)),
+                k.put("Card", pill(), [764, 56, 392, 112], both(Motion::SlideUp, 0.0)),
                 // The badge and its star swell once as the alert lands.
-                k.on(k.put("Badge", k.disc(t.highlight), [672, 72, 80, 80], pop(0.25)), Rhythm::Pulse, 0.08, 0.6, 0.0, Repeat::Once),
-                k.on(k.put("Star", star(t.on_highlight), [692, 92, 40, 40], pop(0.3)), Rhythm::Pulse, 0.08, 0.6, 0.1, Repeat::Once),
-                k.put("Label", k.label("New follower", 24.0, t.highlight, Left), [776, 68, 448, 40], words(0.3)),
-                k.put("Name", k.head("{Name}", 48.0, t.text, Left), [776, 100, 448, 56], words(0.38)),
+                k.on(k.put("Badge", k.disc(t.highlight), [780, 72, 80, 80], pop(0.25)), Rhythm::Pulse, 0.08, 0.6, 0.0, Repeat::Once),
+                k.on(k.put("Star", star(t.on_highlight), [800, 92, 40, 40], pop(0.3)), Rhythm::Pulse, 0.08, 0.6, 0.1, Repeat::Once),
+                k.put("Label", k.label("New follower", 24.0, t.highlight, Left), [884, 68, 240, 40], words(0.3)),
+                k.put("Name", k.head("{Name}", 48.0, t.text, Left), [884, 100, 240, 56], words(0.38)),
             ],
             fields: vec![field("Name", "Someone")],
         },
@@ -520,14 +529,13 @@ fn streamer_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
             id: "subscriber",
             name: "New subscriber",
             layers: vec![
-                k.put("Glow", k.glow(Form::Rectangle, t.accent, 80.0), [640, 72, 640, 144], (fade(0.5), fade(0.15))),
-                k.put("Card", card(), [640, 56, 640, 176], (anim(Motion::Scale, 0.35, 0.0), fade(0.2))),
-                k.put("Months tile", k.key(r), [656, 72, 144, 144], pop(0.2)),
-                k.on(k.put("Months", k.figure("{Months}", 96.0, t.on_accent, Center), [656, 68, 144, 112], pop(0.3)), Rhythm::Pulse, 0.08, 0.6, 0.0, Repeat::Once),
-                k.put("Months label", k.label("Months", 24.0, t.on_accent, Center).track(40.0), [656, 172, 144, 36], words(0.35)),
-                k.put("Label", k.label("New subscriber", 24.0, t.highlight, Left), [832, 76, 432, 40], words(0.3)),
-                k.put("Name", k.head("{Name}", 60.0, t.text, Left), [832, 112, 432, 68], words(0.38)),
-                k.put("Note", k.body("{Note}", 26.0, t.soft, Left), [832, 180, 432, 36], words(0.45)),
+                k.put("Card", card(), [688, 56, 544, 176], (anim(Motion::Scale, 0.35, 0.0), fade(0.2))),
+                k.put("Months tile", k.key(r), [704, 72, 144, 144], pop(0.2)),
+                k.on(k.put("Months", k.figure("{Months}", 96.0, t.on_accent, Center), [704, 68, 144, 112], pop(0.3)), Rhythm::Pulse, 0.08, 0.6, 0.0, Repeat::Once),
+                k.put("Months label", k.label("Months", 24.0, t.on_accent, Center).track(40.0), [704, 172, 144, 36], words(0.35)),
+                k.put("Label", k.label("New subscriber", 24.0, t.highlight, Left), [880, 76, 336, 40], words(0.3)),
+                k.put("Name", k.head("{Name}", 60.0, t.text, Left), [880, 112, 336, 68], words(0.38)),
+                k.put("Note", k.body("{Note}", 26.0, t.soft, Left), [880, 180, 336, 36], words(0.45)),
             ],
             fields: vec![field("Name", "Someone"), field("Months", "3"), field("Note", "Thank you for the support")],
         },
@@ -535,10 +543,10 @@ fn streamer_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
             id: "socials",
             name: "Socials",
             layers: vec![
-                k.put("Tag", pill(), [96, 896, 496, 64], back(Motion::WipeRight, 0.0)),
+                k.put("Tag", pill(), [96, 896, 392, 64], back(Motion::WipeRight, 0.0)),
                 k.put("Badge", k.disc(t.accent), [104, 904, 48, 48], pop(0.2)),
                 k.put("At", k.figure("@", 32.0, t.on_accent, Center), [104, 904, 48, 48], pop(0.25)),
-                k.put("Handle", k.body("{Handle}", 30.0, t.text, Left), [168, 896, 400, 64], words(0.3)),
+                k.put("Handle", k.body("{Handle}", 30.0, t.text, Left), [168, 896, 304, 64], words(0.3)),
             ],
             fields: vec![field("Handle", "yourname everywhere")],
         },
@@ -547,6 +555,8 @@ fn streamer_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
             id: "webcam",
             name: "Webcam frame",
             layers: vec![
+                // A dark line round the frame keeps it off a bright picture.
+                k.put("Frame edge", k.rect(alpha(t.accent, 0), r).line(alpha(t.shadow, 160), 4.0 * k.ky), [1340, 52, 488, 280], (anim(Motion::Scale, 0.35, 0.0), fade(0.2))),
                 k.put("Frame", k.rect(alpha(t.accent, 0), r).line(t.accent, 8.0 * k.ky), [1344, 56, 480, 272], (anim(Motion::Scale, 0.35, 0.0), fade(0.2))),
                 k.put("Name tag", k.key(540.0 * k.ky).shadow(k.drop()), [1368, 300, 240, 48], pop(0.25)),
                 k.put("Name", k.label("{Name}", 24.0, t.on_accent, Center).track(40.0), [1368, 300, 240, 48], words(0.35)),
@@ -557,12 +567,12 @@ fn streamer_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
             id: "topic",
             name: "Topic",
             layers: vec![
-                k.put("Card", card(), [96, 832, 880, 128], back(Motion::WipeRight, 0.0)),
+                k.put("Card", card(), [96, 832, 592, 128], back(Motion::WipeRight, 0.0)),
                 k.put("Side", k.key(r), [96, 832, 24, 128], tab(Motion::WipeDown, 0.1)),
-                k.put("Label pill", k.rect(t.highlight, 540.0 * k.ky).shadow(k.drop()), [144, 808, 208, 44], pop(0.2)),
-                k.put("Label", k.label("{Label}", 24.0, t.on_highlight, Center).track(60.0), [144, 808, 208, 44], words(0.3)),
-                k.put("Topic", k.head("{Topic}", 60.0, t.text, Left), [144, 852, 808, 64], words(0.3)),
-                k.put("Detail", k.body("{Detail}", 28.0, t.soft, Left), [144, 912, 808, 36], words(0.38)),
+                k.put("Label pill", k.rect(t.highlight, 540.0 * k.ky).shadow(k.drop()), [144, 800, 208, 44], pop(0.2)),
+                k.put("Label", k.label("{Label}", 24.0, t.on_highlight, Center).track(60.0), [144, 800, 208, 44], words(0.3)),
+                k.put("Topic", k.head("{Topic}", 60.0, t.text, Left), [144, 856, 520, 64], words(0.3)),
+                k.put("Detail", k.body("{Detail}", 28.0, t.soft, Left), [144, 916, 520, 36], words(0.38)),
             ],
             fields: vec![field("Label", "Topic"), field("Topic", "What we're doing today"), field("Detail", "Come hang out")],
         },
@@ -593,10 +603,9 @@ fn streamer_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
             name: "Chat box frame",
             layers: vec![
                 k.put("Box", k.rect(alpha(t.panel, 224), r).shadow(k.drop()), [1424, 384, 400, 448], both(Motion::SlideRight, 0.0)),
-                k.put("Outline", k.rect(alpha(t.accent, 0), r).line(t.edge, 4.0 * k.ky), [1424, 384, 400, 448], both(Motion::SlideRight, 0.0)),
-                k.put("Head", k.key(r), [1424, 384, 400, 56], both(Motion::SlideRight, 0.05)),
-                k.put("Label", k.label("{Label}", 24.0, t.on_accent, Left), [1448, 384, 280, 56], words(0.3)),
-                k.on(k.put("Dot", k.disc(t.on_accent), [1776, 400, 24, 24], pop(0.3)), Rhythm::Breathe, 0.6, 1.6, 0.0, Repeat::Loop),
+                k.put("Outline", k.rect(alpha(t.accent, 0), r).line(t.accent, 4.0 * k.ky), [1424, 384, 400, 448], both(Motion::SlideRight, 0.0)),
+                k.put("Head", k.key(540.0 * k.ky).shadow(k.drop()), [1448, 360, 160, 48], pop(0.2)),
+                k.put("Label", k.label("{Label}", 24.0, t.on_accent, Center), [1448, 360, 160, 48], words(0.3)),
             ],
             fields: vec![field("Label", "Chat")],
         },
@@ -632,12 +641,12 @@ fn news_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
             id: "name",
             name: "Name strap",
             layers: vec![
-                k.put("Name bar", k.panel(r), [112, 836, 784, 76], back(Motion::WipeRight, 0.0)),
-                k.put("Edge", k.edge(), [112, 836, 784, 4], back(Motion::WipeRight, 0.0)),
-                k.put("Title bar", k.key(r).shadow(k.drop()), [112, 912, 592, 48], back(Motion::WipeRight, 0.08)),
+                k.put("Name bar", k.panel(r), [112, 836, 512, 76], back(Motion::WipeRight, 0.0)),
+                k.put("Edge", k.edge(), [112, 836, 512, 4], back(Motion::WipeRight, 0.0)),
+                k.put("Title bar", k.key(r).shadow(k.drop()), [112, 912, 512, 48], back(Motion::WipeRight, 0.08)),
                 k.put("Key", k.rect(t.highlight, 0.0), [96, 836, 16, 124], tab(Motion::WipeDown, 0.05)),
-                k.put("Name", k.head("{Name}", 60.0, t.text, Left), [136, 836, 744, 76], words(0.25)),
-                k.put("Title", k.label("{Title}", 26.0, t.on_accent, Left), [136, 912, 552, 48], words(0.33)),
+                k.put("Name", k.head("{Name}", 60.0, t.text, Left), [136, 836, 464, 76], words(0.25)),
+                k.put("Title", k.label("{Title}", 26.0, t.on_accent, Left), [136, 912, 464, 48], words(0.33)),
             ],
             fields: vec![field("Name", "Name Surname"), field("Title", "Title, Organisation")],
         },
@@ -650,8 +659,8 @@ fn news_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
                 // The line under the bar and the tab breathe in turn: it
                 // is still happening.
                 k.on(k.put("Key line", k.key(0.0), [96, 952, 1728, 8], tab(Motion::WipeRight, 0.1)), Rhythm::Breathe, 0.5, 1.6, 0.8, Repeat::Loop),
-                k.on(k.put("Tab", k.rect(t.highlight, r).shadow(k.drop()), [96, 812, 272, 56], tab(Motion::WipeUp, 0.1)), Rhythm::Breathe, 0.25, 1.6, 0.0, Repeat::Loop),
-                k.put("Label", k.caps("{Label}", 36.0, t.on_highlight, Center).track(40.0), [96, 812, 272, 56], words(0.25)),
+                k.on(k.put("Tab", k.rect(t.highlight, r).shadow(k.drop()), [96, 812, 208, 56], tab(Motion::WipeUp, 0.1)), Rhythm::Breathe, 0.25, 1.6, 0.0, Repeat::Loop),
+                k.put("Label", k.caps("{Label}", 36.0, t.on_highlight, Left).track(40.0), [128, 812, 152, 56], words(0.25)),
                 k.put("Headline", k.caps("{Headline}", 60.0, t.text, Left), [128, 864, 1664, 88], words(0.3)),
             ],
             fields: vec![field("Label", "BREAKING"), field("Headline", "The headline goes here")],
@@ -661,14 +670,18 @@ fn news_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
             name: "Headlines ticker",
             layers: vec![
                 k.put("Band", k.panel(0.0), [0, 960, 1920, 120], both(Motion::SlideDown, 0.0)),
+                // The strip under the row, to the foot of the screen, is a
+                // shade deeper: the row stands on it.
+                k.put("Base", k.rect(t.panel, 0.0), [0, 1024, 1920, 56], both(Motion::SlideDown, 0.0)),
+                k.put("Base line", k.key(0.0), [0, 1024, 1920, 4], both(Motion::SlideDown, 0.05)),
                 k.put("Edge", k.edge(), [0, 960, 1920, 4], both(Motion::SlideDown, 0.0)),
-                k.put("Items", LayerKind::Ticker { items: TickerItems::Lines("{Items}".into()), style: k.style(t.text_font, 32.0, 500, t.text, Left), speed: 150.0 * k.k, separator: "     •     ".into() }, [320, 960, 1312, 64], words(0.3)),
+                k.put("Items", LayerKind::Ticker { items: TickerItems::Lines("{Items}".into()), style: k.style(t.text_font, 32.0, 600, t.text, Left), speed: 150.0 * k.k, separator: "     •     ".into() }, [320, 960, 1312, 64], words(0.3)),
                 k.put("Cap", k.key(0.0), [0, 960, 296, 64], both(Motion::SlideLeft, 0.1)),
                 k.on(k.put("Cap chip", k.rect(t.highlight, 0.0), [296, 960, 8, 64], tab(Motion::WipeDown, 0.3)), Rhythm::Breathe, 0.6, 2.0, 0.0, Repeat::Loop),
                 k.put("Label", k.caps("{Label}", 34.0, t.on_accent, Left).track(40.0), [96, 960, 192, 64], words(0.3)),
                 k.put("Clock cell", k.inset(0.0), [1632, 964, 288, 60], both(Motion::SlideRight, 0.1)),
                 k.put("Clock rule", k.rect(t.highlight, 0.0), [1632, 964, 4, 60], tab(Motion::WipeDown, 0.3)),
-                k.put("Clock", k.clock(Clock::TimeOfDay { format: "HH:mm".into() }, 38.0, t.text, Left), [1664, 960, 160, 64], words(0.35)),
+                k.put("Clock", k.clock(Clock::TimeOfDay { format: "HH:mm".into() }, 38.0, t.text, Center), [1636, 960, 188, 64], words(0.35)),
             ],
             fields: vec![field("Label", "LATEST"), field("Items", "First headline\nSecond headline\nThird headline")],
         },
@@ -676,13 +689,13 @@ fn news_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
             id: "location",
             name: "Location",
             layers: vec![
-                k.put("Place bar", k.panel(r), [208, 56, 400, 48], back(Motion::WipeRight, 0.1)),
+                k.put("Place bar", k.panel(r), [208, 56, 232, 48], back(Motion::WipeRight, 0.1)),
                 k.put("Live tab", k.rect(t.highlight, r).shadow(k.drop()), [96, 56, 116, 48], back(Motion::WipeRight, 0.0)),
                 // The dot beats while the place is live.
-                k.on(k.put("Dot", k.disc(t.on_highlight), [108, 72, 16, 16], pop(0.25)), Rhythm::Pulse, 0.3, 1.2, 0.0, Repeat::Loop),
-                k.put("Live", k.label("LIVE", 24.0, t.on_highlight, Left).track(60.0), [132, 56, 76, 48], words(0.25)),
-                k.put("Place", k.caps("{Place}", 32.0, t.text, Left).track(30.0), [232, 56, 360, 48], words(0.3)),
-                k.put("Key line", k.key(0.0), [96, 104, 512, 4], tab(Motion::WipeRight, 0.15)),
+                k.on(k.put("Dot", k.disc(t.on_highlight), [116, 72, 16, 16], pop(0.25)), Rhythm::Pulse, 0.3, 1.2, 0.0, Repeat::Loop),
+                k.put("Live", k.caps("LIVE", 30.0, t.on_highlight, Left).track(40.0), [140, 56, 60, 48], words(0.25)),
+                k.put("Place", k.caps("{Place}", 32.0, t.text, Left).track(30.0), [232, 56, 192, 48], words(0.3)),
+                k.put("Key line", k.key(0.0), [96, 104, 344, 4], tab(Motion::WipeRight, 0.15)),
             ],
             fields: vec![field("Place", "City, Country")],
         },
@@ -694,15 +707,14 @@ fn news_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
                 // A field of the key color cut on the diagonal, off the
                 // right of the screen: where a picture would sit over
                 // the presenter's shoulder.
-                k.put("Field glow", k.glow(k.lean(200.0), t.accent, 120.0), [1040, 0, 400, 1080], (fade(0.6), fade(0.2))),
                 k.put("Field", k.key(0.0), [1240, 0, 680, 1080], both(Motion::SlideRight, 0.0)),
                 k.put("Field cut", k.key(0.0).form(k.lean(200.0)), [1040, 0, 400, 1080], both(Motion::SlideRight, 0.0)),
                 k.put("Field band", k.rect(alpha(t.on_accent, 40), 0.0).form(k.lean(200.0)), [1240, 0, 320, 1080], both(Motion::SlideRight, 0.1)),
-                k.put("Tab", k.rect(t.highlight, r), [96, 216, 240, 52], tab(Motion::WipeRight, 0.2)),
-                k.put("Label", k.caps("{Label}", 34.0, t.on_highlight, Center).track(40.0), [96, 216, 240, 52], words(0.35)),
-                k.put("Headline", k.caps("{Headline}", 136.0, t.text, Left).top(), [96, 296, 1000, 336], rise(0.3)),
-                k.rule("Rule", t.highlight, [96, 660, 160, 8], 0.5),
-                k.put("Summary", k.body("{Summary}", 40.0, t.soft, Left).top(), [96, 700, 944, 120], words(0.6)),
+                k.put("Tab", k.rect(t.highlight, r), [96, 276, 240, 52], tab(Motion::WipeRight, 0.2)),
+                k.put("Label", k.caps("{Label}", 34.0, t.on_highlight, Center).track(40.0), [96, 276, 240, 52], words(0.35)),
+                k.put("Headline", k.caps("{Headline}", 136.0, t.text, Left).top(), [96, 356, 800, 336], rise(0.3)),
+                k.rule("Rule", t.highlight, [96, 720, 160, 8], 0.5),
+                k.put("Summary", k.body("{Summary}", 40.0, t.soft, Left).top(), [96, 760, 944, 120], words(0.6)),
             ],
             fields: vec![field("Label", "TOP STORY"), field("Headline", "The headline goes here"), field("Summary", "One line on what happened")],
         },
@@ -711,18 +723,18 @@ fn news_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
             name: "Quote",
             layers: vec![
                 k.backdrop(),
-                k.put("Card", k.panel(r), [240, 248, 1440, 520], back(Motion::WipeRight, 0.0)),
-                k.put("Edge", k.edge(), [240, 248, 1440, 4], back(Motion::WipeRight, 0.0)),
-                k.put("Key", k.key(0.0), [240, 248, 16, 520], tab(Motion::WipeDown, 0.1)),
+                k.put("Card", k.panel(r), [240, 340, 1440, 480], back(Motion::WipeRight, 0.0)),
+                k.put("Edge", k.edge(), [240, 340, 1440, 4], back(Motion::WipeRight, 0.0)),
+                k.put("Key", k.key(0.0), [240, 340, 16, 480], tab(Motion::WipeDown, 0.1)),
                 // The mark breaks the card's top edge.
-                k.put("Mark block", k.rect(t.highlight, r).shadow(k.drop()), [320, 200, 112, 96], tab(Motion::WipeUp, 0.15)),
-                k.put("Mark", k.figure("“", 160.0, t.on_highlight, Center), [320, 232, 112, 96], pop(0.3)),
-                k.put("Quote", k.serif("{Quote}", 60.0, t.text, Left).top(), [320, 344, 1280, 232], words(0.35)),
-                k.rule("Rule", t.highlight, [320, 628, 96, 4], 0.5),
-                k.put("Who", k.caps("{Who}", 40.0, t.text, Left).track(20.0), [320, 652, 880, 56], words(0.55)),
-                k.put("Role", k.caps("{Role}", 28.0, t.soft, Left).weight(500).track(60.0), [320, 708, 880, 36], words(0.6)),
+                k.put("Mark block", k.rect(t.highlight, r).shadow(k.drop()), [320, 292, 112, 96], tab(Motion::WipeUp, 0.15)),
+                k.put("Mark", k.serif("“", 176.0, t.on_highlight, Center).weight(700), [320, 328, 112, 96], pop(0.3)),
+                k.put("Quote", k.serif("{Quote}", 60.0, t.text, Left).top(), [320, 436, 1280, 160], words(0.35)),
+                k.rule("Rule", t.highlight, [320, 648, 96, 4], 0.5),
+                k.put("Who", k.caps("{Who}", 40.0, t.text, Left).track(20.0), [320, 672, 880, 56], words(0.55)),
+                k.put("Role", k.caps("{Role}", 30.0, t.soft, Left).weight(600).track(60.0), [320, 728, 880, 40], words(0.6)),
             ],
-            fields: vec![field("Quote", "Words someone said, in full and as they said them, set large enough to read from across the room."), field("Who", "Name Surname"), field("Role", "Title, Organisation")],
+            fields: vec![field("Quote", "Words someone said, in full and as they said them, set large enough to read across the room."), field("Who", "Name Surname"), field("Role", "Title, Organisation")],
         },
         Made {
             id: "clock",
@@ -740,18 +752,18 @@ fn news_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
             id: "two-way",
             name: "Two-way",
             layers: vec![
-                k.put("Left bar", k.panel(r), [96, 884, 640, 76], back(Motion::WipeRight, 0.0)),
-                k.put("Left edge", k.edge(), [96, 884, 640, 4], back(Motion::WipeRight, 0.0)),
-                k.put("Left tab", k.key(r).shadow(k.drop()), [96, 844, 320, 44], tab(Motion::WipeUp, 0.1)),
-                k.put("Left key", k.rect(t.highlight, 0.0), [96, 956, 640, 4], tab(Motion::WipeRight, 0.15)),
-                k.put("Left place", k.label("{Left place}", 24.0, t.on_accent, Left), [120, 844, 280, 44], words(0.25)),
-                k.put("Left name", k.head("{Left name}", 52.0, t.text, Left), [120, 884, 592, 72], words(0.3)),
-                k.put("Right bar", k.panel(r), [1184, 884, 640, 76], back(Motion::WipeLeft, 0.0)),
-                k.put("Right edge", k.edge(), [1184, 884, 640, 4], back(Motion::WipeLeft, 0.0)),
-                k.put("Right tab", k.key(r).shadow(k.drop()), [1504, 844, 320, 44], tab(Motion::WipeUp, 0.1)),
-                k.put("Right key", k.rect(t.highlight, 0.0), [1184, 956, 640, 4], tab(Motion::WipeLeft, 0.15)),
-                k.put("Right place", k.label("{Right place}", 24.0, t.on_accent, Right), [1520, 844, 280, 44], words(0.25)),
-                k.put("Right name", k.head("{Right name}", 52.0, t.text, Right), [1208, 884, 592, 72], words(0.3)),
+                k.put("Left bar", k.panel(r), [96, 884, 384, 76], back(Motion::WipeRight, 0.0)),
+                k.put("Left edge", k.edge(), [96, 884, 384, 4], back(Motion::WipeRight, 0.0)),
+                k.put("Left tab", k.key(r).shadow(k.drop()), [96, 844, 140, 44], tab(Motion::WipeUp, 0.1)),
+                k.put("Left key", k.rect(t.highlight, 0.0), [96, 956, 384, 4], tab(Motion::WipeRight, 0.15)),
+                k.put("Left place", k.label("{Left place}", 24.0, t.on_accent, Left).track(80.0), [120, 844, 96, 44], words(0.25)),
+                k.put("Left name", k.head("{Left name}", 52.0, t.text, Left), [120, 884, 336, 72], words(0.3)),
+                k.put("Right bar", k.panel(r), [1440, 884, 384, 76], back(Motion::WipeLeft, 0.0)),
+                k.put("Right edge", k.edge(), [1440, 884, 384, 4], back(Motion::WipeLeft, 0.0)),
+                k.put("Right tab", k.key(r).shadow(k.drop()), [1588, 844, 236, 44], tab(Motion::WipeUp, 0.1)),
+                k.put("Right key", k.rect(t.highlight, 0.0), [1440, 956, 384, 4], tab(Motion::WipeLeft, 0.15)),
+                k.put("Right place", k.label("{Right place}", 24.0, t.on_accent, Right).track(80.0), [1608, 844, 192, 44], words(0.25)),
+                k.put("Right name", k.head("{Right name}", 52.0, t.text, Right), [1464, 884, 336, 72], words(0.3)),
             ],
             fields: vec![field("Left name", "Presenter Name"), field("Left place", "Studio"), field("Right name", "Reporter Name"), field("Right place", "City, Country")],
         },
@@ -778,15 +790,15 @@ fn news_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
 fn sports_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
     let t = k.t;
     use Align::{Center, Left, Right};
-    let r = k.r(0.25);
+    // Square throughout: no corner is rounded.
+    let r = 0.0_f32;
     let cell = |name: &str, frame: [i32; 4], delay: f64| k.put(name, k.rect(t.text, 0.0), frame, tab(Motion::WipeDown, delay));
     let mut stats = vec![
         k.backdrop(),
         k.put("Card", k.panel(r), [240, 152, 1440, 776], back(Motion::WipeDown, 0.0)),
-        k.put("Edge", k.edge(), [240, 152, 1440, 4], back(Motion::WipeDown, 0.0)),
-        k.put("Head", k.key(0.0), [240, 156, 1440, 120], back(Motion::WipeRight, 0.1)),
+        k.put("Head", k.key(0.0), [240, 152, 1440, 124], back(Motion::WipeRight, 0.1)),
         k.put("Title", k.caps("{Title}", 72.0, t.on_accent, Left), [288, 156, 900, 120], words(0.3)),
-        k.put("Home chip", k.rect(t.accent, 0.0).line(t.text, 4.0), [288, 316, 32, 32], pop(0.35)),
+        k.put("Home chip", k.key(0.0), [288, 316, 32, 32], pop(0.35)),
         k.put("Home", k.caps("{Home}", 44.0, t.text, Left), [336, 304, 480, 56], words(0.35)),
         k.put("Away chip", k.rect(t.highlight, 0.0), [1600, 316, 32, 32], pop(0.35)),
         k.put("Away", k.caps("{Away}", 44.0, t.text, Right), [1104, 304, 480, 56], words(0.35)),
@@ -802,6 +814,7 @@ fn sports_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
             k.put(&format!("Home {n}"), k.figure(&format!("{{Home {n}}}"), 72.0, t.text, Left), [288, y, 240, 72], words(d)),
             k.put(&format!("Stat {n}"), k.label(&format!("{{Stat {n}}}"), 28.0, t.soft, Center), [660, y, 600, 72], words(d)),
             k.put(&format!("Away {n}"), k.figure(&format!("{{Away {n}}}"), 72.0, t.text, Right), [1392, y, 240, 72], words(d)),
+            k.put(&format!("Track {n}"), k.rect(alpha(t.soft, 40), 0.0), [528, y + 80, 864, 12], words(d)),
             k.put(&format!("Home bar {n}"), k.key(0.0), [956 - hw, y + 80, hw, 12], (anim(Motion::WipeLeft, 0.5, d + 0.1), fade(0.15))),
             k.put(&format!("Away bar {n}"), k.rect(t.highlight, 0.0), [964, y + 80, aw, 12], (anim(Motion::WipeRight, 0.5, d + 0.1), fade(0.15))),
         ]);
@@ -812,23 +825,23 @@ fn sports_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
             id: "scorebug",
             name: "Scorebug",
             layers: vec![
-                k.put("Bar", k.panel(r), [96, 56, 600, 64], back(Motion::WipeRight, 0.0)),
-                k.put("Edge", k.edge(), [96, 56, 600, 4], back(Motion::WipeRight, 0.0)),
+                k.put("Bar", k.panel(r), [96, 56, 608, 64], back(Motion::WipeRight, 0.0)),
+                k.put("Edge", k.edge(), [96, 56, 608, 4], back(Motion::WipeRight, 0.0)),
                 k.put("Home chip", k.key(0.0), [96, 56, 12, 64], tab(Motion::WipeDown, 0.1)),
                 k.put("Home", k.caps("{Home}", 42.0, t.text, Left), [124, 56, 104, 64], words(0.25)),
                 cell("Home cell", [232, 56, 72, 64], 0.15),
                 // A score swells once as it lands, the away side's a beat
                 // after the home side's.
                 k.on(k.put("Home score", k.figure("{Home score}", 52.0, t.panel, Center), [232, 56, 72, 64], words(0.3)), Rhythm::Pulse, 0.08, 0.6, 0.0, Repeat::Once),
-                k.put("Away chip", k.rect(t.highlight, 0.0), [308, 56, 12, 64], tab(Motion::WipeDown, 0.15)),
-                k.put("Away", k.caps("{Away}", 42.0, t.text, Left), [336, 56, 104, 64], words(0.3)),
+                k.put("Away chip", k.rect(t.highlight, 0.0), [304, 56, 12, 64], tab(Motion::WipeDown, 0.15)),
+                k.put("Away", k.caps("{Away}", 42.0, t.text, Left), [332, 56, 104, 64], words(0.3)),
                 cell("Away cell", [444, 56, 72, 64], 0.2),
                 k.on(k.put("Away score", k.figure("{Away score}", 52.0, t.panel, Center), [444, 56, 72, 64], words(0.35)), Rhythm::Pulse, 0.08, 0.6, 0.2, Repeat::Once),
                 k.put("Period", k.label("{Period}", 24.0, t.highlight, Center).track(40.0), [524, 56, 64, 64], words(0.35)),
-                k.put("Clock", k.clock(Clock::CountUp { format: "mm:ss".into() }, 38.0, t.text, Center), [588, 56, 104, 64], words(0.35)),
+                k.put("Clock", k.clock(Clock::CountUp { format: "mm:ss".into() }, 38.0, t.text, Center), [592, 56, 104, 64], words(0.35)),
                 // The flag hangs under the bar and breathes while it flies.
-                k.on(k.put("Flag", k.rect(t.highlight, r).shadow(k.drop()), [96, 120, 236, 40], tab(Motion::WipeDown, 0.3)), Rhythm::Breathe, 0.3, 1.4, 0.4, Repeat::Loop),
-                k.put("Flag label", k.label("{Flag}", 24.0, t.on_highlight, Center).track(60.0), [96, 120, 236, 40], words(0.45)),
+                k.on(k.put("Flag", k.rect(t.highlight, r).shadow(k.drop()), [96, 120, 208, 40], tab(Motion::WipeDown, 0.3)), Rhythm::Breathe, 0.3, 1.4, 0.4, Repeat::Loop),
+                k.put("Flag label", k.label("{Flag}", 24.0, t.on_highlight, Center).track(60.0), [96, 120, 208, 40], words(0.45)),
             ],
             fields: vec![field("Home", "HOM"), field("Home score", "0"), field("Away", "AWY"), field("Away score", "0"), field("Period", "1ST"), field("Flag", "ADVANTAGE")],
         },
@@ -836,14 +849,14 @@ fn sports_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
             id: "player",
             name: "Player strap",
             layers: vec![
-                k.put("Bar", k.panel(r), [232, 840, 728, 120], back(Motion::WipeRight, 0.05)),
-                k.put("Edge", k.edge(), [232, 840, 728, 4], back(Motion::WipeRight, 0.05)),
-                k.put("Foot", k.rect(t.highlight, 0.0), [232, 952, 728, 8], tab(Motion::WipeRight, 0.15)),
+                k.put("Bar", k.panel(r), [232, 840, 400, 120], back(Motion::WipeRight, 0.05)),
+                k.put("Edge", k.edge(), [232, 840, 400, 4], back(Motion::WipeRight, 0.05)),
+                k.put("Foot", k.rect(t.highlight, 0.0), [232, 952, 400, 8], tab(Motion::WipeRight, 0.15)),
                 // The number block stands taller than the bar.
-                k.put("Number block", k.key(r).shadow(k.drop()), [96, 816, 136, 144], back(Motion::WipeUp, 0.0)),
-                k.put("Number", k.figure("{Number}", 112.0, t.on_accent, Center), [96, 816, 136, 144], words(0.2)),
-                k.put("Player", k.caps("{Player}", 64.0, t.text, Left), [260, 844, 680, 68], words(0.25)),
-                k.put("Position", k.label("{Position}", 26.0, t.soft, Left), [260, 908, 680, 36], words(0.32)),
+                k.put("Number block", k.key(0.0).shadow(k.drop()), [96, 816, 136, 144], back(Motion::WipeUp, 0.0)),
+                k.put("Number", k.figure("{Number}", 104.0, t.on_accent, Center), [96, 816, 136, 144], words(0.2)),
+                k.put("Player", k.caps("{Player}", 64.0, t.text, Left), [260, 844, 352, 68], words(0.25)),
+                k.put("Position", k.label("{Position}", 26.0, t.soft, Left), [260, 908, 352, 36], words(0.32)),
             ],
             fields: vec![field("Number", "10"), field("Player", "Player Name"), field("Position", "Forward  •  Team")],
         },
@@ -853,14 +866,16 @@ fn sports_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
             layers: vec![
                 k.put("Band", k.panel(0.0), [0, 784, 1920, 176], both(Motion::SlideLeft, 0.0)),
                 k.put("Band top", k.rect(t.highlight, 0.0), [0, 776, 1920, 8], both(Motion::SlideRight, 0.05)),
-                k.put("Block", k.key(0.0).form(k.lean(48.0)), [0, 784, 760, 176], both(Motion::SlideLeft, 0.08)),
+                // The block runs off the left of the screen: a square start under its leaning one.
+                k.put("Block start", k.key(0.0), [0, 784, 96, 176], both(Motion::SlideLeft, 0.08)),
+                k.put("Block", k.key(0.0).form(k.lean(48.0)), [0, 784, 520, 176], both(Motion::SlideLeft, 0.08)),
                 // Two stripes beside the block run on while it is up.
-                k.on(k.put("Stripe 1", k.rect(t.highlight, 0.0).form(k.lean(48.0)), [736, 784, 72, 176], both(Motion::SlideLeft, 0.14)), Rhythm::Sway, 12.0, 0.8, 0.0, Repeat::Loop),
-                k.on(k.put("Stripe 2", k.rect(alpha(t.highlight, 120), 0.0).form(k.lean(48.0)), [784, 784, 72, 176], both(Motion::SlideLeft, 0.18)), Rhythm::Sway, 12.0, 0.8, 0.15, Repeat::Loop),
+                k.on(k.put("Stripe 1", k.rect(t.highlight, 0.0).form(k.lean(48.0)), [496, 784, 72, 176], both(Motion::SlideLeft, 0.14)), Rhythm::Sway, 12.0, 0.8, 0.0, Repeat::Loop),
+                k.on(k.put("Stripe 2", k.rect(t.text, 0.0).form(k.lean(48.0)), [560, 784, 24, 176], both(Motion::SlideLeft, 0.18)), Rhythm::Sway, 12.0, 0.8, 0.15, Repeat::Loop),
                 // The word lands with a swell.
-                k.on(k.put("Label", k.caps("{Label}", 152.0, t.on_accent, Left).weight(800), [96, 784, 620, 176], (anim(Motion::Scale, 0.3, 0.2), fade(0.12))), Rhythm::Pulse, 0.06, 0.5, 0.0, Repeat::Once),
-                k.put("Player", k.caps("{Player}", 72.0, t.text, Left), [904, 800, 920, 80], words(0.35)),
-                k.put("Minute", k.label("{Minute}", 30.0, t.highlight, Left), [904, 888, 920, 44], words(0.42)),
+                k.on(k.put("Label", k.caps("{Label}", 152.0, t.on_accent, Left).weight(800), [96, 784, 380, 176], (anim(Motion::Scale, 0.3, 0.2), fade(0.12))), Rhythm::Pulse, 0.06, 0.5, 0.0, Repeat::Once),
+                k.put("Player", k.caps("{Player}", 72.0, t.text, Left), [664, 804, 920, 80], words(0.35)),
+                k.put("Minute", k.label("{Minute}", 30.0, t.highlight, Left), [664, 892, 920, 44], words(0.42)),
             ],
             fields: vec![field("Label", "GOAL!"), field("Player", "Player Name"), field("Minute", "23'  •  Home 1, Away 0")],
         },
@@ -869,21 +884,22 @@ fn sports_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
             name: "Final score",
             layers: vec![
                 k.backdrop(),
-                k.put("Glow", k.glow(Form::Ellipse, t.accent, 240.0), [560, 340, 800, 300], (fade(0.6), fade(0.2))),
-                k.put("Board", k.panel(r), [200, 280, 1520, 472], back(Motion::WipeRight, 0.0)),
-                k.put("Edge", k.edge(), [200, 280, 1520, 4], back(Motion::WipeRight, 0.0)),
-                k.put("Home chip", k.key(0.0), [200, 280, 24, 368], tab(Motion::WipeDown, 0.15)),
-                k.put("Away chip", k.rect(t.highlight, 0.0), [1696, 280, 24, 368], tab(Motion::WipeDown, 0.15)),
-                k.put("Tab", k.rect(t.highlight, r).shadow(k.drop()), [776, 232, 368, 64], tab(Motion::WipeUp, 0.15)),
-                k.put("Label", k.caps("{Label}", 44.0, t.on_highlight, Center).track(40.0), [776, 232, 368, 64], words(0.3)),
-                k.put("Home", k.caps("{Home}", 104.0, t.text, Right), [248, 344, 432, 240], words(0.35)),
-                cell("Home cell", [720, 344, 216, 240], 0.2),
-                k.put("Home score", k.figure("{Home score}", 216.0, t.panel, Center), [720, 344, 216, 240], (anim(Motion::Scale, 0.3, 0.4), fade(0.12))),
-                cell("Away cell", [984, 344, 216, 240], 0.25),
-                k.put("Away score", k.figure("{Away score}", 216.0, t.panel, Center), [984, 344, 216, 240], (anim(Motion::Scale, 0.3, 0.5), fade(0.12))),
-                k.put("Away", k.caps("{Away}", 104.0, t.text, Left), [1240, 344, 432, 240], words(0.35)),
-                k.put("Foot", k.inset(0.0), [200, 648, 1520, 104], back(Motion::WipeRight, 0.1)),
-                k.put("Venue", k.label("{Venue}", 30.0, t.soft, Center), [248, 648, 1424, 104], words(0.55)),
+                k.put("Glow", k.light(Form::Ellipse, 240.0), [560, 380, 800, 300], (fade(0.6), fade(0.2))),
+                k.put("Board", k.panel(r), [200, 320, 1520, 472], back(Motion::WipeRight, 0.0)),
+                k.put("Edge", k.edge(), [200, 320, 1520, 4], back(Motion::WipeRight, 0.0)),
+                k.put("Home chip", k.key(0.0), [200, 320, 24, 368], tab(Motion::WipeDown, 0.15)),
+                k.put("Away chip", k.rect(t.highlight, 0.0), [1696, 320, 24, 368], tab(Motion::WipeDown, 0.15)),
+                k.put("Tab", k.rect(t.highlight, r).shadow(k.drop()), [776, 272, 368, 64], tab(Motion::WipeUp, 0.15)),
+                k.put("Label", k.caps("{Label}", 44.0, t.on_highlight, Center).track(40.0), [776, 272, 368, 64], words(0.3)),
+                k.put("Home", k.caps("{Home}", 104.0, t.text, Right), [248, 384, 432, 240], words(0.35)),
+                cell("Home cell", [720, 384, 216, 240], 0.2),
+                k.put("Home score", k.figure("{Home score}", 216.0, t.panel, Center), [720, 384, 216, 240], (anim(Motion::Scale, 0.3, 0.4), fade(0.12))),
+                cell("Away cell", [984, 384, 216, 240], 0.25),
+                k.put("Away score", k.figure("{Away score}", 216.0, t.panel, Center), [984, 384, 216, 240], (anim(Motion::Scale, 0.3, 0.5), fade(0.12))),
+                k.put("Away", k.caps("{Away}", 104.0, t.text, Left), [1240, 384, 432, 240], words(0.35)),
+                k.put("Foot", k.inset(0.0), [200, 688, 1520, 104], back(Motion::WipeRight, 0.1)),
+                k.put("Foot rule", k.rect(alpha(t.soft, 60), 0.0), [224, 688, 1472, 2], back(Motion::WipeRight, 0.1)),
+                k.put("Venue", k.label("{Venue}", 30.0, t.soft, Center), [248, 688, 1424, 104], words(0.55)),
             ],
             fields: vec![field("Label", "FULL TIME"), field("Home", "HOME"), field("Home score", "0"), field("Away", "AWAY"), field("Away score", "0"), field("Venue", "Stadium name  •  Attendance 24,000")],
         },
@@ -895,8 +911,9 @@ fn sports_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
                 k.put("Card", k.panel(r), [96, 768, 880, 192], back(Motion::WipeRight, 0.0)),
                 k.put("Edge", k.edge(), [96, 768, 880, 4], back(Motion::WipeRight, 0.0)),
                 k.put("Foot", k.inset(0.0), [96, 896, 880, 64], back(Motion::WipeRight, 0.08)),
-                k.put("Tab", k.rect(t.highlight, r).shadow(k.drop()), [96, 720, 224, 52], tab(Motion::WipeUp, 0.12)),
-                k.put("Label", k.caps("{Label}", 34.0, t.on_highlight, Center).track(40.0), [96, 720, 224, 52], words(0.25)),
+                k.put("Foot rule", k.rect(alpha(t.soft, 60), 0.0), [96, 896, 880, 2], back(Motion::WipeRight, 0.08)),
+                k.put("Tab", k.rect(t.highlight, r).shadow(k.drop()), [96, 720, 192, 52], tab(Motion::WipeUp, 0.12)),
+                k.put("Label", k.caps("{Label}", 34.0, t.on_highlight, Left).track(40.0), [136, 720, 128, 52], words(0.25)),
                 k.put("Home chip", k.key(0.0), [96, 772, 12, 124], tab(Motion::WipeDown, 0.15)),
                 k.put("Home", k.caps("{Home}", 72.0, t.text, Left), [136, 772, 336, 124], words(0.3)),
                 k.put("V block", k.rect(t.text, 0.0), [504, 800, 64, 64], pop(0.3)),
@@ -930,7 +947,7 @@ fn esports_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
     let slab = |slant: f32| k.panel(0.0).form(k.lean(slant));
     let cut = |slant: f32| k.key(0.0).form(k.lean(slant));
     let hot = |slant: f32| k.rect(t.highlight, 0.0).form(k.lean(slant));
-    let pip = |name: &str, x: i32, lit: bool, delay: f64| k.put(name, k.rect(if lit { t.highlight } else { alpha(t.soft, 90) }, 0.0).form(k.lean(8.0)), [x, 136, 40, 12], pop(delay));
+    let pip = |name: &str, x: i32, lit: bool, delay: f64| k.put(name, k.rect(if lit { t.highlight } else { alpha(t.soft, 90) }, 0.0).form(k.lean(8.0)), [x, 88, 40, 12], pop(delay));
     let made = vec![
         Made {
             id: "versus",
@@ -945,16 +962,16 @@ fn esports_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
                 k.put("Split", hot(320.0), [1008, 0, 344, 1080], both(Motion::SlideUp, 0.1)),
                 k.put("Split shade", k.blend(t.back_from, t.back_to, 90.0, 0.0).form(k.lean(320.0)), [1032, 0, 344, 1080], both(Motion::SlideDown, 0.1)),
                 k.put("Team 1", k.caps("{Team 1}", 168.0, t.on_accent, Left).italic().weight(800), [96, 280, 760, 200], both(Motion::SlideLeft, 0.2)),
-                k.put("Tag 1", k.label("{Tag 1}", 30.0, t.on_accent, Left), [96, 476, 640, 44], words(0.45)),
+                k.put("Tag 1", k.label("{Tag 1}", 30.0, t.on_accent, Left), [108, 476, 640, 44], words(0.45)),
                 k.put("Team 2", k.caps("{Team 2}", 168.0, t.text, Right).italic().weight(800), [1064, 560, 760, 200], both(Motion::SlideRight, 0.2)),
                 k.put("Tag 2", k.label("{Tag 2}", 30.0, t.soft, Right), [1184, 756, 640, 44], words(0.45)),
                 // The badge in the middle beats.
-                k.on(k.put("VS glow", k.glow(k.lean(40.0), t.highlight, 96.0), [848, 456, 224, 168], pop(0.35)), Rhythm::Breathe, 0.5, 1.6, 0.0, Repeat::Loop),
+                k.on(k.put("VS glow", k.glow(k.lean(40.0), t.highlight, 48.0), [848, 456, 224, 168], pop(0.35)), Rhythm::Breathe, 0.5, 1.6, 0.0, Repeat::Loop),
                 k.on(k.put("VS block", hot(40.0), [848, 456, 224, 168], pop(0.35)), Rhythm::Pulse, 0.05, 1.6, 0.0, Repeat::Loop),
                 k.put("VS", k.figure("VS", 120.0, t.on_highlight, Center).italic(), [848, 456, 224, 168], pop(0.45)),
-                k.put("Event bar", slab(24.0), [96, 904, 720, 72], back(Motion::WipeRight, 0.3)),
+                k.put("Event bar", slab(24.0), [96, 904, 656, 72], back(Motion::WipeRight, 0.3)),
                 k.put("Event key", hot(24.0), [96, 904, 48, 72], tab(Motion::WipeRight, 0.4)),
-                k.put("Event", k.label("{Event}", 28.0, t.text, Left), [168, 904, 620, 72], words(0.5)),
+                k.put("Event", k.label("{Event}", 28.0, t.text, Left).track(80.0), [168, 904, 548, 72], words(0.5)),
             ],
             fields: vec![field("Team 1", "TEAM ONE"), field("Tag 1", "Upper bracket"), field("Team 2", "TEAM TWO"), field("Tag 2", "Lower bracket"), field("Event", "Grand final  •  Best of three")],
         },
@@ -962,7 +979,6 @@ fn esports_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
             id: "scorebug",
             name: "Match bar",
             layers: vec![
-                k.put("Glow", k.glow(k.lean(24.0), t.accent, 64.0), [824, 56, 272, 72], (fade(0.5), fade(0.15))),
                 k.put("Left bar", slab(24.0), [432, 56, 520, 72], both(Motion::SlideLeft, 0.0)),
                 k.put("Right bar", slab(24.0), [968, 56, 520, 72], both(Motion::SlideRight, 0.0)),
                 k.put("Left key", cut(24.0), [432, 56, 40, 72], tab(Motion::WipeRight, 0.15)),
@@ -976,12 +992,12 @@ fn esports_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
                 k.on(k.put("Score 2", k.figure("{Score 2}", 72.0, t.panel, Center).italic(), [984, 56, 88, 80], words(0.4)), Rhythm::Pulse, 0.08, 0.6, 0.2, Repeat::Once),
                 // Series pips: lit for a map won. Light the next by
                 // giving it the lit one's fill.
-                pip("Pip 1.1", 664, true, 0.45),
-                pip("Pip 1.2", 712, false, 0.5),
-                pip("Pip 1.3", 760, false, 0.55),
-                pip("Pip 2.1", 1120, true, 0.45),
-                pip("Pip 2.2", 1168, false, 0.5),
-                pip("Pip 2.3", 1216, false, 0.55),
+                pip("Pip 1.1", 496, true, 0.45),
+                pip("Pip 1.2", 544, false, 0.5),
+                pip("Pip 1.3", 592, false, 0.55),
+                pip("Pip 2.1", 1288, true, 0.45),
+                pip("Pip 2.2", 1336, false, 0.5),
+                pip("Pip 2.3", 1384, false, 0.55),
                 k.put("Map tab", slab(12.0), [840, 136, 240, 40], tab(Motion::WipeDown, 0.3)),
                 k.put("Map", k.label("{Map}", 24.0, t.highlight, Center).track(60.0), [840, 136, 240, 40], words(0.45)),
             ],
@@ -992,12 +1008,12 @@ fn esports_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
             name: "Caster strap",
             layers: vec![
                 k.put("Glow", k.glow(k.lean(32.0), t.accent, 56.0), [96, 868, 96, 92], (fade(0.5), fade(0.15))),
-                k.put("Bar", slab(32.0), [128, 868, 720, 92], both(Motion::SlideLeft, 0.0)),
+                k.put("Bar", slab(32.0), [128, 868, 480, 92], both(Motion::SlideLeft, 0.0)),
                 k.put("Key", cut(32.0), [96, 868, 96, 92], both(Motion::SlideLeft, 0.08)),
                 k.put("Key cut", hot(32.0), [176, 868, 44, 92], both(Motion::SlideLeft, 0.14)),
-                k.put("Role tab", hot(16.0).shadow(k.drop()), [232, 828, 320, 44], tab(Motion::WipeRight, 0.2)),
-                k.put("Role", k.label("{Role}", 24.0, t.on_highlight, Left).track(60.0), [260, 828, 276, 44], words(0.35)),
-                k.put("Name", k.caps("{Name}", 60.0, t.text, Left).italic(), [248, 868, 580, 92], words(0.3)),
+                k.put("Role tab", hot(16.0).shadow(k.drop()), [228, 828, 220, 44], tab(Motion::WipeRight, 0.2)),
+                k.put("Role", k.label("{Role}", 24.0, t.on_highlight, Left).track(60.0), [252, 828, 188, 44], words(0.35)),
+                k.put("Name", k.caps("{Name}", 60.0, t.text, Left).italic(), [248, 868, 340, 92], words(0.3)),
             ],
             fields: vec![field("Name", "Caster Name"), field("Role", "Play by play")],
         },
@@ -1005,11 +1021,11 @@ fn esports_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
             id: "player",
             name: "Player cam tag",
             layers: vec![
-                k.put("Bar", slab(20.0), [96, 904, 500, 56], both(Motion::SlideLeft, 0.0)),
+                k.put("Bar", slab(20.0), [96, 904, 380, 56], both(Motion::SlideLeft, 0.0)),
                 k.put("Team block", cut(20.0).shadow(k.drop()), [96, 896, 148, 64], both(Motion::SlideLeft, 0.08)),
                 k.put("Team", k.caps("{Team}", 36.0, t.on_accent, Center).italic(), [100, 896, 132, 64], words(0.25)),
-                k.put("Player", k.caps("{Player}", 40.0, t.text, Left).italic(), [264, 904, 320, 56], words(0.3)),
-                k.put("Foot", hot(4.0), [236, 952, 360, 8], tab(Motion::WipeRight, 0.2)),
+                k.put("Player", k.caps("{Player}", 40.0, t.text, Left).italic(), [264, 904, 200, 48], words(0.3)),
+                k.put("Foot", hot(4.0), [236, 952, 240, 8], tab(Motion::WipeRight, 0.2)),
             ],
             fields: vec![field("Team", "ONE"), field("Player", "PlayerOne")],
         },
@@ -1019,6 +1035,8 @@ fn esports_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
             layers: vec![
                 k.backdrop(),
                 k.put("Band glow", k.glow(k.lean(160.0), t.accent, 120.0), [0, 384, 1920, 312], (fade(0.6), fade(0.15))),
+                // The band runs off the left of the screen: a square start under its leaning one.
+                k.put("Band start", k.panel(0.0), [0, 384, 200, 312], both(Motion::SlideLeft, 0.0)),
                 k.put("Band", slab(160.0), [0, 384, 1920, 312], both(Motion::SlideLeft, 0.0)),
                 // Three cuts at the band's end run on, one after another.
                 k.on(k.put("Cut 1", cut(160.0), [1296, 384, 280, 312], both(Motion::SlideRight, 0.1)), Rhythm::Sway, -16.0, 1.2, 0.0, Repeat::Loop),
@@ -1028,7 +1046,7 @@ fn esports_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
                 k.put("Label", k.caps("{Label}", 36.0, t.on_highlight, Center).italic().track(40.0), [176, 344, 240, 56], words(0.4)),
                 k.put("Title", k.caps("{Title}", 136.0, t.text, Left).italic().weight(800), [200, 404, 1100, 180], both(Motion::SlideLeft, 0.25)),
                 k.put("Next", k.label("{Next}", 30.0, t.soft, Left), [200, 596, 760, 48], words(0.5)),
-                k.put("Timer", k.clock(Clock::Countdown { seconds: 300.0, format: "m:ss".into() }, 72.0, t.highlight, Right).italic(), [960, 584, 300, 80], words(0.55)),
+                k.put("Timer", k.clock(Clock::Countdown { seconds: 300.0, format: "m:ss".into() }, 120.0, t.highlight, Right).italic(), [920, 468, 340, 144], words(0.55)),
             ],
             fields: vec![field("Label", "BREAK"), field("Title", "Back soon"), field("Next", "Next  •  Map two")],
         },
@@ -1042,8 +1060,8 @@ fn esports_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
                 k.put("Slab", slab(120.0), [224, 376, 1472, 328], both(Motion::SlideLeft, 0.08)),
                 k.put("Tab", hot(24.0).shadow(k.drop()), [376, 328, 320, 72], tab(Motion::WipeRight, 0.25)),
                 k.on(k.put("Label", k.caps("{Label}", 48.0, t.on_highlight, Center).italic().track(60.0), [376, 328, 320, 72], words(0.4)), Rhythm::Pulse, 0.06, 0.6, 0.2, Repeat::Once),
-                k.put("Team", k.caps("{Team}", 200.0, t.text, Center).italic().weight(800), [320, 400, 1280, 232], (anim(Motion::Scale, 0.35, 0.3), fade(0.12))),
-                k.put("Detail", k.label("{Detail}", 32.0, t.highlight, Center), [320, 628, 1280, 52], words(0.55)),
+                k.put("Team", k.caps("{Team}", 200.0, t.text, Center).italic().weight(800), [312, 392, 1280, 232], (anim(Motion::Scale, 0.35, 0.3), fade(0.12))),
+                k.put("Detail", k.label("{Detail}", 32.0, t.highlight, Center), [320, 620, 1280, 52], words(0.55)),
             ],
             fields: vec![field("Label", "WINNER"), field("Team", "TEAM ONE"), field("Detail", "2 maps to 1")],
         },
@@ -1076,14 +1094,12 @@ fn podcast_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
         let (side, wipe, slide) = if left { (Left, Motion::WipeRight, Motion::SlideLeft) } else { (Right, Motion::WipeLeft, Motion::SlideRight) };
         let x = |from_left: i32, w: i32| if left { 96 + from_left } else { 1824 - from_left - w };
         vec![
-            k.put("Card", k.panel(r), [x(64, 720), 852, 720, 108], back(wipe, 0.05)),
-            k.put("Edge", k.edge(), [x(64, 720), 852, 720, 4], back(wipe, 0.05)),
-            k.put("Foot", k.rect(t.highlight, 0.0), [x(164, 96), 956, 96, 4], tab(wipe, 0.3)),
+            k.put("Card", k.panel(r), [x(64, 480), 852, 480, 108], back(wipe, 0.05)),
             k.put("Disc", orb(), [x(0, 136), 832, 136, 136], (anim(Motion::Scale, 0.35, 0.0), fade(0.15))),
             k.put("Ring", ring(t.on_accent, 4.0), [x(16, 104), 848, 104, 104], pop(0.15)),
             k.put("Dot", k.disc(t.on_accent), [x(52, 32), 884, 32, 32], pop(0.2)),
-            k.put("Name", k.serif("{Name}", 52.0, t.text, side).weight(600), [x(164, 596), 856, 596, 64], (anim(slide, 0.3, 0.2), fade(0.12))),
-            k.put("About", k.label("{About}", 24.0, t.soft, side), [x(164, 596), 916, 596, 36], words(0.3)),
+            k.put("Name", k.serif("{Name}", 52.0, t.text, side).weight(600), [x(164, 356), 856, 356, 64], (anim(slide, 0.3, 0.2), fade(0.12))),
+            k.put("About", k.label("{About}", 24.0, t.soft, side), [x(164, 356), 916, 356, 36], words(0.3)),
         ]
     };
     let made = vec![
@@ -1092,7 +1108,7 @@ fn podcast_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
             name: "Episode title",
             layers: vec![
                 k.backdrop(),
-                k.put("Glow", k.glow(Form::Ellipse, t.accent, 240.0), [1240, 280, 520, 520], (fade(0.6), fade(0.2))),
+                k.put("Glow", k.light(Form::Ellipse, 240.0), [1240, 280, 520, 520], (fade(0.6), fade(0.2))),
                 // The rings breathe out from the disc, one after another.
                 k.on(k.put("Ring 2", ring(t.soft, 2.0), [1176, 216, 648, 648], pop(0.3)), Rhythm::Breathe, 0.6, 3.0, 0.5, Repeat::Loop),
                 k.on(k.put("Ring 1", ring(t.soft, 2.0), [1256, 296, 488, 488], pop(0.2)), Rhythm::Breathe, 0.6, 3.0, 0.0, Repeat::Loop),
@@ -1111,24 +1127,22 @@ fn podcast_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
             id: "topic",
             name: "Topic bar",
             layers: vec![
-                k.put("Bar", k.panel(r), [96, 868, 1040, 92], back(Motion::WipeRight, 0.0)),
-                k.put("Edge", k.edge(), [96, 868, 1040, 4], back(Motion::WipeRight, 0.0)),
+                k.put("Bar", k.panel(r), [96, 868, 656, 92], back(Motion::WipeRight, 0.0)),
                 k.put("Chapter tile", k.key(r), [96, 868, 112, 92], tab(Motion::WipeRight, 0.1)),
                 k.put("Chapter", k.serif("{Chapter}", 56.0, t.on_accent, Center).weight(600), [96, 868, 112, 92], words(0.25)),
-                k.put("Label", k.label("Topic", 24.0, t.highlight, Left), [240, 872, 240, 36], words(0.3)),
-                k.put("Title", k.serif("{Title}", 40.0, t.text, Left), [240, 904, 872, 48], words(0.35)),
+                k.put("Label", k.label("Topic", 24.0, t.highlight, Left), [240, 876, 240, 36], words(0.3)),
+                k.put("Title", k.serif("{Title}", 40.0, t.text, Left), [240, 908, 488, 48], words(0.35)),
             ],
-            fields: vec![field("Chapter", "01"), field("Title", "Chapter title")],
+            fields: vec![field("Chapter", "01"), field("Title", "The thing we get into next")],
         },
         Made {
             id: "quote",
             name: "Quote card",
             layers: vec![
-                k.put("Card", k.panel(r), [96, 616, 1200, 344], back(Motion::WipeUp, 0.0)),
-                k.put("Edge", k.edge(), [96, 616, 1200, 4], back(Motion::WipeUp, 0.0)),
+                k.put("Card", k.panel(r), [96, 616, 1136, 344], back(Motion::WipeUp, 0.0)),
                 k.put("Mark disc", orb(), [144, 568, 96, 96], pop(0.2)),
                 k.put("Mark", k.serif("“", 120.0, t.on_accent, Center).weight(600), [144, 592, 96, 96], pop(0.3)),
-                k.put("Quote", k.serif("{Quote}", 48.0, t.text, Left).italic().weight(400).top(), [144, 688, 1104, 180], words(0.35)),
+                k.put("Quote", k.serif("{Quote}", 48.0, t.text, Left).italic().weight(400).top(), [144, 688, 1040, 180], words(0.35)),
                 k.rule("Rule", t.highlight, [144, 884, 96, 4], 0.45),
                 k.put("Who", k.label("{Who}", 26.0, t.soft, Left), [264, 868, 800, 36], words(0.5)),
             ],
@@ -1138,14 +1152,13 @@ fn podcast_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
             id: "sponsor",
             name: "Sponsor read",
             layers: vec![
-                k.put("Card", k.panel(r), [1224, 584, 600, 376], both(Motion::SlideRight, 0.0)),
-                k.put("Edge", k.edge(), [1224, 584, 600, 4], both(Motion::SlideRight, 0.0)),
-                k.put("Label", k.label("{Label}", 24.0, t.highlight, Left), [1264, 608, 520, 40], words(0.3)),
-                k.rule("Rule", t.soft, [1264, 656, 520, 2], 0.3),
-                k.put("Sponsor", k.serif("{Sponsor}", 72.0, t.text, Left).weight(600), [1264, 672, 520, 96], words(0.35)),
-                k.put("Offer", k.body("{Offer}", 28.0, t.soft, Left).top(), [1264, 776, 520, 80], words(0.42)),
-                k.put("Code pill", k.key(540.0 * k.ky), [1264, 880, 320, 56], pop(0.45)),
-                k.put("Code", k.label("{Code}", 26.0, t.on_accent, Center), [1264, 880, 320, 56], words(0.55)),
+                k.put("Card", k.panel(r), [1224, 600, 600, 360], both(Motion::SlideRight, 0.0)),
+                k.put("Label", k.label("{Label}", 24.0, t.highlight, Left), [1264, 624, 520, 40], words(0.3)),
+                k.rule("Rule", t.soft, [1264, 672, 520, 2], 0.3),
+                k.put("Sponsor", k.serif("{Sponsor}", 72.0, t.text, Left).weight(600), [1264, 688, 520, 96], words(0.35)),
+                k.put("Offer", k.body("{Offer}", 28.0, t.soft, Left).top(), [1264, 792, 520, 72], words(0.42)),
+                k.put("Code pill", k.key(540.0 * k.ky), [1264, 872, 320, 56], pop(0.45)),
+                k.put("Code", k.label("{Code}", 26.0, t.on_accent, Center), [1264, 872, 320, 56], words(0.55)),
             ],
             fields: vec![field("Label", "Supported by"), field("Sponsor", "Sponsor Name"), field("Offer", "A line about the offer, as it is read out."), field("Code", "Code SHOW")],
         },
@@ -1153,13 +1166,13 @@ fn podcast_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
             id: "on-air",
             name: "On air",
             layers: vec![
-                k.put("Tag", k.panel(540.0 * k.ky), [96, 56, 376, 56], both(Motion::SlideUp, 0.0)),
+                k.put("Tag", k.panel(540.0 * k.ky), [96, 56, 344, 56], both(Motion::SlideUp, 0.0)),
                 // The light beats inside a ring that breathes.
                 k.on(k.put("Halo", k.glow(Form::Ellipse, t.highlight, 24.0), [116, 72, 24, 24], pop(0.25)), Rhythm::Breathe, 0.7, 1.6, 0.4, Repeat::Loop),
                 k.on(k.put("Light", k.disc(t.highlight), [116, 72, 24, 24], pop(0.25)), Rhythm::Pulse, 0.2, 1.6, 0.0, Repeat::Loop),
-                k.put("Label", k.label("{Label}", 24.0, t.text, Left), [156, 56, 188, 56], words(0.3)),
-                k.put("Divider", k.rect(t.soft, 0.0), [352, 72, 2, 24], words(0.3)),
-                k.put("Time", k.clock(Clock::CountUp { format: "mm:ss".into() }, 32.0, t.text, Center), [356, 56, 108, 56], words(0.35)),
+                k.put("Label", k.label("{Label}", 24.0, t.text, Left).track(80.0), [156, 56, 156, 56], words(0.3)),
+                k.put("Divider", k.rect(t.soft, 0.0), [320, 72, 2, 24], words(0.3)),
+                k.put("Time", k.clock(Clock::CountUp { format: "mm:ss".into() }, 32.0, t.text, Center), [324, 56, 108, 56], words(0.35)),
             ],
             fields: vec![field("Label", "Recording")],
         },
@@ -1168,14 +1181,14 @@ fn podcast_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
             name: "End card",
             layers: vec![
                 k.backdrop(),
-                k.put("Glow", k.glow(Form::Ellipse, t.accent, 240.0), [700, 180, 520, 320], (fade(0.6), fade(0.2))),
-                k.put("Disc", orb(), [896, 216, 128, 128], (anim(Motion::Scale, 0.4, 0.0), fade(0.2))),
-                k.put("Ring", ring(t.on_accent, 4.0), [916, 236, 88, 88], pop(0.2)),
-                k.put("Dot", k.disc(t.on_accent), [944, 264, 32, 32], pop(0.25)),
-                k.put("Title", k.serif("{Title}", 128.0, t.text, Center), [160, 392, 1600, 168], rise(0.3)),
-                k.rule("Rule", t.highlight, [912, 592, 96, 4], 0.5),
-                k.put("Next", k.label("{Next}", 30.0, t.soft, Center), [160, 628, 1600, 48], words(0.55)),
-                k.put("Where", k.body("{Where}", 36.0, t.text, Center), [160, 692, 1600, 56], words(0.6)),
+                k.put("Glow", k.light(Form::Ellipse, 240.0), [700, 236, 520, 200], (fade(0.6), fade(0.2))),
+                k.put("Disc", orb(), [896, 272, 128, 128], (anim(Motion::Scale, 0.4, 0.0), fade(0.2))),
+                k.put("Ring", ring(t.on_accent, 4.0), [916, 292, 88, 88], pop(0.2)),
+                k.put("Dot", k.disc(t.on_accent), [944, 320, 32, 32], pop(0.25)),
+                k.put("Title", k.serif("{Title}", 128.0, t.text, Center), [160, 448, 1600, 168], rise(0.3)),
+                k.rule("Rule", t.highlight, [912, 648, 96, 4], 0.5),
+                k.put("Next", k.label("{Next}", 30.0, t.soft, Center), [160, 684, 1600, 48], words(0.55)),
+                k.put("Where", k.body("{Where}", 36.0, t.text, Center), [160, 748, 1600, 56], words(0.6)),
             ],
             fields: vec![field("Title", "Thanks for listening"), field("Next", "New episodes every week"), field("Where", "Subscribe wherever you listen")],
         },
@@ -1204,7 +1217,7 @@ fn conference_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
     let hair = alpha(t.soft, 120);
     let mut agenda = vec![
         k.backdrop(),
-        k.put("Key line", k.key(0.0), [96, 120, 4, 840], tab(Motion::WipeDown, 0.0)),
+        k.put("Key line", k.key(0.0), [96, 120, 4, 832], tab(Motion::WipeDown, 0.0)),
         k.put("Label", k.label("{Label}", 28.0, t.highlight, Left), [144, 120, 800, 40], words(0.15)),
         k.put("Title", k.serif("{Title}", 104.0, t.text, Left), [144, 168, 1200, 136], rise(0.2)),
     ];
@@ -1230,11 +1243,11 @@ fn conference_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
                 k.put("Track", k.label("{Track}", 28.0, t.highlight, Left), [144, 240, 800, 40], words(0.15)),
                 k.put("Time", k.body("{Time}", 40.0, t.text, Right).weight(600), [1424, 232, 400, 56], words(0.2)),
                 k.rule("Top rule", hair, [144, 304, 1680, 2], 0.2),
-                k.put("Session", k.serif("{Session}", 136.0, t.text, Left).top(), [144, 336, 1560, 340], rise(0.3)),
+                k.put("Session", k.serif("{Session}", 136.0, t.text, Left).top(), [144, 336, 1480, 340], rise(0.3)),
                 k.rule("Foot rule", hair, [144, 712, 1680, 2], 0.45),
                 k.put("Speaker", k.serif("{Speaker}", 52.0, t.text, Left).weight(600), [144, 736, 1000, 72], words(0.55)),
                 k.put("Company", k.label("{Company}", 26.0, t.soft, Left), [144, 804, 1000, 36], words(0.6)),
-                k.put("Event", k.label("{Event}", 26.0, t.soft, Right), [1224, 752, 600, 40], words(0.6)),
+                k.put("Event", k.label("{Event}", 26.0, t.soft, Right), [1224, 804, 600, 36], words(0.6)),
             ],
             fields: vec![field("Track", "Main stage"), field("Time", "10:30"), field("Session", "The title of the session, as printed"), field("Speaker", "Speaker Name"), field("Company", "Role, Company"), field("Event", "Event name 2026")],
         },
@@ -1242,13 +1255,13 @@ fn conference_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
             id: "speaker",
             name: "Speaker strap",
             layers: vec![
-                k.put("Panel", k.panel(0.0), [96, 832, 1008, 128], back(Motion::WipeRight, 0.0)),
-                k.put("Edge", k.edge(), [96, 832, 1008, 2], back(Motion::WipeRight, 0.0)),
+                k.put("Panel", k.panel(0.0), [96, 832, 632, 128], back(Motion::WipeRight, 0.0)),
+                k.put("Edge", k.edge(), [96, 832, 632, 2], back(Motion::WipeRight, 0.0)),
                 k.put("Key line", k.key(0.0), [96, 832, 4, 128], tab(Motion::WipeDown, 0.1)),
-                k.put("Name", k.serif("{Name}", 56.0, t.text, Left).weight(600), [132, 840, 660, 72], words(0.25)),
-                k.put("Role", k.label("{Role}", 24.0, t.soft, Left), [132, 908, 660, 36], words(0.32)),
-                k.put("Divider", k.rect(hair, 0.0), [816, 856, 2, 80], tab(Motion::WipeDown, 0.25)),
-                k.put("Company", k.label("{Company}", 26.0, t.highlight, Left).track(60.0), [848, 856, 232, 80], words(0.4)),
+                k.put("Name", k.serif("{Name}", 56.0, t.text, Left).weight(600), [132, 840, 376, 72], words(0.25)),
+                k.put("Role", k.label("{Role}", 24.0, t.soft, Left), [132, 908, 376, 36], words(0.32)),
+                k.put("Divider", k.rect(hair, 0.0), [532, 856, 2, 80], tab(Motion::WipeDown, 0.25)),
+                k.put("Company", k.label("{Company}", 26.0, t.highlight, Left).track(60.0), [564, 856, 136, 80], words(0.4)),
             ],
             fields: vec![field("Name", "Speaker Name"), field("Role", "Job title"), field("Company", "Company")],
         },
@@ -1258,16 +1271,16 @@ fn conference_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
             name: "Holding slide",
             layers: vec![
                 k.backdrop(),
-                k.rule("Top rule", hair, [560, 296, 800, 2], 0.1),
-                k.put("Label", k.label("{Label}", 28.0, t.highlight, Center), [560, 316, 800, 48], words(0.2)),
-                k.put("Title", k.serif("{Title}", 136.0, t.text, Center), [160, 380, 1600, 176], rise(0.25)),
+                k.rule("Top rule", hair, [520, 276, 880, 2], 0.1),
+                k.put("Label", k.label("{Label}", 28.0, t.highlight, Center), [560, 296, 800, 48], words(0.2)),
+                k.put("Title", k.serif("{Title}", 136.0, t.text, Center), [160, 360, 1600, 176], rise(0.25)),
                 // The time left swells a little, slowly, and the marks
                 // either side of it breathe in turn.
-                k.on(k.put("Timer", LayerKind::Clock { clock: Clock::Countdown { seconds: 900.0, format: "mm:ss".into() }, style: k.style(t.text_font, 112.0, 600, t.highlight, Center) }, [660, 580, 600, 144], words(0.45)), Rhythm::Pulse, 0.02, 2.0, 0.0, Repeat::Loop),
-                k.on(k.put("Mark left", k.rect(t.accent, 0.0).form(Form::Polygon { sides: 4 }), [620, 640, 24, 24], pop(0.5)), Rhythm::Breathe, 0.6, 2.0, 0.0, Repeat::Loop),
-                k.on(k.put("Mark right", k.rect(t.accent, 0.0).form(Form::Polygon { sides: 4 }), [1276, 640, 24, 24], pop(0.5)), Rhythm::Breathe, 0.6, 2.0, 1.0, Repeat::Loop),
-                k.rule("Foot rule", hair, [560, 756, 800, 2], 0.5),
-                k.put("Next", k.body("{Next}", 36.0, t.soft, Center), [360, 780, 1200, 56], words(0.6)),
+                k.on(k.put("Timer", LayerKind::Clock { clock: Clock::Countdown { seconds: 900.0, format: "mm:ss".into() }, style: k.style(t.text_font, 112.0, 600, t.highlight, Center) }, [660, 560, 600, 144], words(0.45)), Rhythm::Pulse, 0.02, 2.0, 0.0, Repeat::Loop),
+                k.on(k.put("Mark left", k.rect(t.accent, 0.0).form(Form::Polygon { sides: 4 }), [744, 620, 24, 24], pop(0.5)), Rhythm::Breathe, 0.6, 2.0, 0.0, Repeat::Loop),
+                k.on(k.put("Mark right", k.rect(t.accent, 0.0).form(Form::Polygon { sides: 4 }), [1152, 620, 24, 24], pop(0.5)), Rhythm::Breathe, 0.6, 2.0, 1.0, Repeat::Loop),
+                k.rule("Foot rule", hair, [520, 736, 880, 2], 0.5),
+                k.put("Next", k.body("{Next}", 36.0, t.soft, Center), [360, 760, 1200, 56], words(0.6)),
             ],
             fields: vec![field("Label", "Short break"), field("Title", "We resume in"), field("Next", "Next: workshops in rooms 1 to 4")],
         },
@@ -1275,26 +1288,26 @@ fn conference_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
             id: "qa",
             name: "Questions",
             layers: vec![
-                k.put("Panel", k.panel(0.0), [96, 744, 800, 216], back(Motion::WipeUp, 0.0)),
-                k.put("Edge", k.edge(), [96, 744, 800, 2], back(Motion::WipeUp, 0.0)),
+                k.put("Panel", k.panel(0.0), [96, 744, 592, 216], back(Motion::WipeUp, 0.0)),
+                k.put("Edge", k.edge(), [96, 744, 592, 2], back(Motion::WipeUp, 0.0)),
                 k.put("Key line", k.key(0.0), [96, 744, 4, 216], tab(Motion::WipeDown, 0.1)),
                 // Two marks beside the label breathe in turn: questions are
                 // open.
-                k.on(k.put("Mark 1", k.rect(t.accent, 0.0).form(Form::Polygon { sides: 4 }), [832, 772, 16, 16], pop(0.3)), Rhythm::Breathe, 0.6, 2.0, 0.0, Repeat::Loop),
-                k.on(k.put("Mark 2", k.rect(t.accent, 0.0).form(Form::Polygon { sides: 4 }), [856, 772, 16, 16], pop(0.35)), Rhythm::Breathe, 0.6, 2.0, 1.0, Repeat::Loop),
-                k.put("Label", k.label("{Label}", 24.0, t.highlight, Left), [132, 760, 600, 40], words(0.25)),
-                k.put("Ask", k.serif("{Ask}", 72.0, t.text, Left).weight(600), [132, 800, 740, 88], words(0.3)),
-                k.rule("Rule", hair, [132, 896, 732, 2], 0.35),
-                k.put("How", k.body("{How}", 30.0, t.soft, Left), [132, 904, 740, 48], words(0.42)),
+                k.on(k.put("Mark 1", k.rect(t.accent, 0.0).form(Form::Polygon { sides: 4 }), [616, 772, 16, 16], pop(0.3)), Rhythm::Breathe, 0.6, 2.0, 0.0, Repeat::Loop),
+                k.on(k.put("Mark 2", k.rect(t.accent, 0.0).form(Form::Polygon { sides: 4 }), [640, 772, 16, 16], pop(0.35)), Rhythm::Breathe, 0.6, 2.0, 1.0, Repeat::Loop),
+                k.put("Label", k.label("{Label}", 24.0, t.highlight, Left), [132, 760, 400, 40], words(0.25)),
+                k.put("Ask", k.serif("{Ask}", 72.0, t.text, Left).weight(600), [132, 800, 532, 88], words(0.3)),
+                k.rule("Rule", hair, [132, 896, 524, 2], 0.35),
+                k.put("How", k.body("{How}", 30.0, t.soft, Left), [132, 904, 532, 48], words(0.42)),
             ],
-            fields: vec![field("Label", "Q and A"), field("Ask", "Your questions"), field("How", "Ask at event.example/ask")],
+            fields: vec![field("Label", "Questions"), field("Ask", "Your questions"), field("How", "Ask at event.example/ask")],
         },
         Made {
             id: "thanks",
             name: "Sponsors",
             layers: vec![
                 k.backdrop(),
-                k.put("Key line", k.key(0.0), [96, 120, 4, 840], tab(Motion::WipeDown, 0.0)),
+                k.put("Key line", k.key(0.0), [96, 120, 4, 776], tab(Motion::WipeDown, 0.0)),
                 k.put("Label", k.label("{Label}", 28.0, t.highlight, Left), [144, 120, 800, 40], words(0.15)),
                 k.put("Title", k.serif("{Title}", 88.0, t.text, Left), [144, 168, 1600, 120], rise(0.2)),
                 k.rule("Rule 1", hair, [144, 336, 1680, 2], 0.3),
@@ -1315,9 +1328,9 @@ fn conference_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
                 field("Tier 1", "Headline"),
                 field("Sponsors 1", "Sponsor One"),
                 field("Tier 2", "Gold"),
-                field("Sponsors 2", "Sponsor Two   Sponsor Three"),
+                field("Sponsors 2", "Sponsor Two  •  Sponsor Three"),
                 field("Tier 3", "Supporting"),
-                field("Sponsors 3", "Sponsor Four   Sponsor Five   Sponsor Six   Sponsor Seven"),
+                field("Sponsors 3", "Sponsor Four  •  Sponsor Five  •  Sponsor Six  •  Sponsor Seven"),
                 field("Note", "And to everyone who came"),
             ],
         },
@@ -1356,19 +1369,17 @@ fn worship_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
     };
     let mut welcome = vec![
         k.backdrop(),
-        // Light behind the words, breathing slowly, and a wider light
-        // behind that a beat after.
-        k.on(k.put("Far light", k.glow(Form::Ellipse, t.accent, 320.0), [480, 300, 960, 400], slow(0.0)), Rhythm::Breathe, 0.4, 3.0, 1.5, Repeat::Loop),
-        k.on(k.put("Light", k.glow(Form::Ellipse, t.highlight, 200.0), [760, 440, 400, 120], slow(0.1)), Rhythm::Breathe, 0.4, 3.0, 0.0, Repeat::Loop),
-        k.put("Label", k.label("{Label}", 28.0, t.highlight, Center).track(k.t.label_tracking + 80.0), [360, 312, 1200, 48], slow(0.3)),
+        // Light behind the words, breathing slowly.
+        k.on(k.put("Far light", k.light(Form::Ellipse, 320.0), [480, 300, 960, 400], slow(0.0)), Rhythm::Breathe, 0.4, 3.0, 1.5, Repeat::Loop),
+        k.put("Label", k.label("{Label}", 30.0, t.highlight, Center).track(k.t.label_tracking + 80.0), [360, 312, 1200, 48], slow(0.3)),
         k.put("Title", k.serif("{Title}", 184.0, t.text, Center), [160, 372, 1600, 236], slow(0.4)),
     ];
     welcome.extend(ornament(960, 640, t.highlight, 0.7));
     welcome.push(k.put("Subtitle", k.serif("{Subtitle}", 48.0, t.soft, Center).italic().weight(400), [360, 684, 1200, 72], slow(0.9)));
     let mut scripture = vec![
         k.backdrop(),
-        k.put("Light", k.glow(Form::Ellipse, t.accent, 320.0), [480, 300, 960, 400], slow(0.0)),
-        k.put("Verse", k.serif("{Verse}", 64.0, t.text, Center), [280, 216, 1360, 480], slow(0.3)),
+        k.put("Light", k.light(Form::Ellipse, 320.0), [480, 300, 960, 400], slow(0.0)),
+        k.put("Verse", k.serif("{Verse}", 64.0, t.text, Center), [320, 216, 1280, 480], slow(0.3)),
     ];
     scripture.extend(ornament(960, 736, t.highlight, 0.6));
     scripture.extend([
@@ -1377,30 +1388,26 @@ fn worship_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
     ]);
     let mut lyrics_full = vec![
         k.backdrop(),
-        k.put("Light", k.glow(Form::Ellipse, t.accent, 320.0), [480, 300, 960, 400], slow(0.0)),
+        k.put("Light", k.light(Form::Ellipse, 320.0), [480, 300, 960, 400], slow(0.0)),
         k.put("Lines", k.serif("{Lines}", 84.0, t.text, Center), [160, 216, 1600, 560], slow(0.2)),
     ];
-    lyrics_full.extend(ornament(960, 848, t.soft, 0.5));
-    lyrics_full.push(k.put("Song", k.label("{Song}", 24.0, t.soft, Center), [360, 884, 1200, 36], slow(0.6)));
-    let mut speaker = vec![
+    lyrics_full.extend(ornament(960, 840, t.highlight, 0.5));
+    lyrics_full.push(k.put("Song", k.label("{Song}", 28.0, t.soft, Center), [360, 876, 1200, 44], slow(0.6)));
+    let speaker = vec![
         k.put("Panel", k.panel(r), [520, 840, 880, 120], (anim(Motion::Fade, 0.4, 0.0), fade(0.3))),
-        k.put("Edge", k.edge(), [536, 840, 848, 2], (anim(Motion::Fade, 0.4, 0.0), fade(0.3))),
         k.put("Name", k.serif("{Name}", 56.0, t.text, Center).weight(600), [544, 844, 832, 72], slow(0.2)),
         k.put("Role", k.label("{Role}", 24.0, t.soft, Center), [544, 912, 832, 36], slow(0.3)),
         k.put("Left mark", diamond(t.highlight), [552, 892, 16, 16], pop(0.35)),
         k.put("Right mark", diamond(t.highlight), [1352, 892, 16, 16], pop(0.35)),
     ];
-    speaker.insert(0, k.put("Light", k.glow(Form::Rectangle, alpha(t.accent, 160), 64.0), [600, 872, 720, 72], slow(0.0)));
     let made = vec![
         Made { id: "welcome", name: "Welcome", layers: welcome, fields: vec![field("Label", "Sunday service"), field("Title", "Welcome"), field("Subtitle", "We're glad you're here")] },
         Made {
             id: "lyrics",
             name: "Lyrics, lower third",
             layers: vec![
-                k.put("Panel", k.panel(r), [240, 808, 1440, 152], (anim(Motion::Fade, 0.4, 0.0), fade(0.3))),
-                k.put("Edge", k.edge(), [256, 808, 1408, 2], (anim(Motion::Fade, 0.4, 0.0), fade(0.3))),
-                k.put("Lines", k.serif("{Lines}", 48.0, t.text, Center), [280, 816, 1360, 136], slow(0.15)),
-                k.put("Foot", k.rect(t.highlight, 0.0), [912, 956, 96, 4], (anim(Motion::WipeRight, 0.5, 0.3), fade(0.3))),
+                k.put("Panel", k.panel(r), [400, 808, 1120, 152], (anim(Motion::Fade, 0.4, 0.0), fade(0.3))),
+                k.put("Lines", k.serif("{Lines}", 48.0, t.text, Center), [440, 816, 1040, 136], slow(0.15)),
             ],
             fields: vec![field("Lines", "First line of the verse\nSecond line of the verse")],
         },
@@ -1410,12 +1417,11 @@ fn worship_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
             id: "reference",
             name: "Reading strap",
             layers: vec![
-                k.put("Panel", k.panel(r), [96, 848, 640, 112], (anim(Motion::Fade, 0.4, 0.0), fade(0.3))),
-                k.put("Edge", k.edge(), [112, 848, 608, 2], (anim(Motion::Fade, 0.4, 0.0), fade(0.3))),
+                k.put("Panel", k.panel(r), [96, 848, 464, 112], (anim(Motion::Fade, 0.4, 0.0), fade(0.3))),
                 k.put("Tile", k.key(r), [96, 848, 112, 112], (anim(Motion::Fade, 0.4, 0.1), fade(0.3))),
                 k.put("Tile mark", diamond(t.on_accent), [136, 888, 32, 32], pop(0.3)),
-                k.put("Label", k.label("{Label}", 24.0, t.highlight, Left), [240, 856, 472, 36], slow(0.2)),
-                k.put("Reference", k.serif("{Reference}", 52.0, t.text, Left).weight(600), [240, 888, 472, 64], slow(0.3)),
+                k.put("Label", k.label("{Label}", 24.0, t.highlight, Left), [240, 856, 296, 36], slow(0.2)),
+                k.put("Reference", k.serif("{Reference}", 52.0, t.text, Left).weight(600), [240, 888, 296, 64], slow(0.3)),
             ],
             fields: vec![field("Label", "Reading"), field("Reference", "Book 1:1-12")],
         },
@@ -1425,11 +1431,10 @@ fn worship_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
             name: "Giving and notices",
             layers: vec![
                 k.put("Card", k.panel(r), [1184, 560, 640, 400], (anim(Motion::Fade, 0.4, 0.0), fade(0.3))),
-                k.put("Edge", k.edge(), [1200, 560, 608, 2], (anim(Motion::Fade, 0.4, 0.0), fade(0.3))),
                 k.put("Label", k.label("{Label}", 24.0, t.highlight, Center), [1224, 584, 560, 40], slow(0.2)),
                 k.put("Title", k.serif("{Title}", 64.0, t.text, Center).weight(600), [1224, 628, 560, 84], slow(0.3)),
                 k.put("Mark", diamond(t.highlight), [1496, 724, 16, 16], pop(0.4)),
-                k.put("Detail", k.serif("{Detail}", 30.0, t.soft, Center).top(), [1240, 756, 528, 88], slow(0.45)),
+                k.put("Detail", k.serif("{Detail}", 30.0, t.soft, Center).top(), [1272, 756, 464, 88], slow(0.45)),
                 k.put("How pill", k.key(540.0 * k.ky), [1304, 872, 400, 56], slow(0.5)),
                 k.put("How", k.label("{How}", 24.0, t.on_accent, Center).track(40.0), [1304, 872, 400, 56], slow(0.6)),
             ],
@@ -1440,7 +1445,7 @@ fn worship_set(k: &Kit) -> (Vec<Made>, Vec<Planned>) {
             name: "Countdown",
             layers: vec![
                 k.backdrop(),
-                k.on(k.put("Far light", k.glow(Form::Ellipse, t.accent, 320.0), [480, 300, 960, 400], slow(0.0)), Rhythm::Breathe, 0.4, 3.0, 1.0, Repeat::Loop),
+                k.on(k.put("Far light", k.light(Form::Ellipse, 320.0), [480, 300, 960, 400], slow(0.0)), Rhythm::Breathe, 0.4, 3.0, 1.0, Repeat::Loop),
                 k.put("Title", k.serif("{Title}", 56.0, t.soft, Center).italic().weight(400), [360, 300, 1200, 80], slow(0.2)),
                 // The numerals swell a little with each breath of the light.
                 k.on(k.put("Timer", LayerKind::Clock { clock: Clock::Countdown { seconds: 600.0, format: "m:ss".into() }, style: k.style(t.serif, 264.0, 500, t.text, Center) }, [460, 388, 1000, 320], slow(0.3)), Rhythm::Pulse, 0.02, 3.0, 0.0, Repeat::Loop),

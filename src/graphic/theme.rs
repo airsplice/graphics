@@ -144,7 +144,7 @@ pub const THEMES: [Theme; 10] = [
         label_tracking: 140.0,
         radius: 0.0,
     },
-    // Black and white: charcoal panels, white keys, square corners and widely spaced labels.
+    // Black and white: charcoal panels, grey keys under white, square corners and widely spaced labels.
     Theme {
         name: "Mono",
         back_from: c(0x0b0b0cff),
@@ -155,8 +155,8 @@ pub const THEMES: [Theme; 10] = [
         edge: c(0xffffff30),
         text: c(0xffffffff),
         soft: c(0xb8b8bcff),
-        accent: c(0xe6e6e8ff),
-        accent_to: c(0xcfcfd2ff),
+        accent: c(0xa0a0a6ff),
+        accent_to: c(0x8a8a90ff),
         on_accent: c(0x0b0b0cff),
         highlight: c(0xffffffff),
         on_highlight: c(0x0b0b0cff),
@@ -264,7 +264,7 @@ pub const THEMES: [Theme; 10] = [
         label_tracking: 110.0,
         radius: 2.0,
     },
-    // Awards night: near-black panels, gold keys and pale gold, with wide small capitals.
+    // Awards night: near-black panels, bronze keys under bright gold, with wide small capitals.
     Theme {
         name: "Gold",
         back_from: c(0x0b0a08ff),
@@ -275,9 +275,9 @@ pub const THEMES: [Theme; 10] = [
         edge: c(0xf3d27a4d),
         text: c(0xf7f1e3ff),
         soft: c(0xc9bd9cff),
-        accent: c(0xd4af37ff),
-        accent_to: c(0xbc962cff),
-        on_accent: c(0x14100aff),
+        accent: c(0x86630fff),
+        accent_to: c(0x6b4e0bff),
+        on_accent: c(0xf7f1e3ff),
         highlight: c(0xf3d27aff),
         on_highlight: c(0x14100aff),
         shadow: c(0x00000080),
